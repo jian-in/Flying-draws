@@ -11,6 +11,7 @@ import {
   toAcpMcpServers,
   type AcpContentBlock,
   type AcpPermissionRequest,
+  type AcpPromptResult,
   type AcpSessionResult,
   type AcpSessionUpdate
 } from './acpClient.ts'
@@ -219,11 +220,12 @@ function normalizeAcpConfigOptions(raw: unknown): AcpConfigOption[] | undefined 
       }
     }
     visitOptions(obj.options)
+    const defaultValue = id === 'mode' || obj.category === 'mode' ? '' : (options[0]?.value ?? '')
     out.push({
       id,
       name: typeof obj.name === 'string' && obj.name ? obj.name : id,
       ...(typeof obj.category === 'string' ? { category: obj.category } : {}),
-      currentValue: typeof obj.currentValue === 'string' ? obj.currentValue : (options[0]?.value ?? ''),
+      currentValue: typeof obj.currentValue === 'string' ? obj.currentValue : defaultValue,
       options
     })
   }
@@ -644,6 +646,8 @@ export class AgentService extends EventEmitter {
   private acpCancelRequested = false
   /** 正在收尾的 ACP 轮次：代理已经结束这一轮（或请求报错），宿主还在等图片、结算快照、落盘 */
   private acpFinishingRunId: string | null = null
+  /** 当前轮次的宿主收尾（不含等待代理回复），退出应用时等它结算、落盘。 */
+  private runSettlement: Promise<void> | null = null
   /** 本轮规划里代理发过结构化计划（哪怕后来撤回成空列表）：收尾时只认结构化步骤，不拿回复顶替 */
   private acpPlanSeen = false
   /** 本轮规划里代理已经交了计划（替用户答了「继续规划」）：代理随后以 cancelled 结束这一轮，也按交了计划收尾 */
@@ -655,6 +659,7 @@ export class AgentService extends EventEmitter {
   private acpCancelTimer: ReturnType<typeof setTimeout> | null = null
   /** 宿主为拟计划切进规划模式前的模式；不是宿主切的就是 null */
   private acpPrePlanMode: string | null = null
+  private acpModeUpdates = 0
   /** 工具调用里见过的完整参数，审批请求没带参数时用它算匹配键 */
   private acpToolInputs = new Map<string, { kind?: string; title?: string; rawInput: unknown }>()
   private pendingAcpPermissions = new Map<string, {
@@ -1149,24 +1154,20 @@ export class AgentService extends EventEmitter {
       if (this.currentEngine() !== 'acp') throw new Error('当前不是 ACP 模式')
       if (!this.sessionId) throw new Error('ACP 会话尚未就绪')
       const hasConfigOpt = Boolean(this.state.acp?.configOptions?.some(o => o.id === configId))
-      const planTarget = acpPlanTarget(this.state.acp)
       const isModeOption = configId === 'mode'
         || this.state.acp?.configOptions?.some(o => o.id === configId && o.category === 'mode')
-        || (planTarget?.via === 'config' && planTarget.configId === configId)
-      let nextOptions = this.state.acp?.configOptions
-      if (configId === 'mode' && !hasConfigOpt) {
-        await this.acpHost().setMode(this.sessionId, value)
-      } else {
-        const res = await this.acpHost().setConfigOption(this.sessionId, configId, value)
-        nextOptions = normalizeAcpConfigOptions(res?.configOptions) ?? nextOptions
+      if (isModeOption) {
+        await this.switchAcpMode(hasConfigOpt ? { via: 'config', configId } : { via: 'mode' }, value)
+        this.acpPrePlanMode = null
+        return
       }
-      // 用户明确选了模式：以后确认执行、发新任务都按这个模式来，不再切回进入规划前记下的模式
-      if (isModeOption) this.acpPrePlanMode = null
+      const res = await this.acpHost().setConfigOption(this.sessionId, configId, value)
+      const nextOptions = normalizeAcpConfigOptions(res?.configOptions) ?? this.state.acp?.configOptions
       const modeOpt = nextOptions?.find(o => o.id === 'mode' || o.category === 'mode')
       this.state.acp = {
         ...(this.state.acp ?? { name: this.acpConfig.label || 'Antigravity' }),
         ...(nextOptions ? { configOptions: nextOptions } : {}),
-        ...(modeOpt?.currentValue ? { currentModeId: modeOpt.currentValue } : configId === 'mode' ? { currentModeId: value } : {})
+        ...(modeOpt?.currentValue ? { currentModeId: modeOpt.currentValue } : {})
       }
       if (this.acpModelViaConfigId && configId === this.acpModelViaConfigId) {
         this.state.model = value
@@ -1195,13 +1196,13 @@ export class AgentService extends EventEmitter {
     this.changed()
     try {
       const engine = this.currentEngine()
+      // 两种后端可能共用工作目录。旧 ACP 仍在运行时，切到 Fuxi 也要等它退出。
+      this.acpStuck = this.acpStuck.filter(client => !client.hasExited)
+      if (this.acpStuck.length) {
+        const pids = this.acpStuck.map(client => client.pid).filter(Boolean).join('、')
+        throw new Error(`上一次没能结束的代理进程${pids ? `（PID ${pids}）` : ''}还在运行；请先在任务管理器里结束它，再重新连接。`)
+      }
       if (engine === 'acp') {
-        // 普通重连、保存设置后重连、切预设都走这里：没能结束的旧代理还活着就不启动新代理
-        this.acpStuck = this.acpStuck.filter(client => client.alive)
-        if (this.acpStuck.length) {
-          const pids = this.acpStuck.map(client => client.pid).filter(Boolean).join('、')
-          throw new Error(`上一次没能结束的代理进程${pids ? `（PID ${pids}）` : ''}还在运行；请先在任务管理器里结束它，再重新连接。`)
-        }
         if (!this.acpClient?.alive) {
           // 旧版留下的自定义命令、手改过的设置文件：第一次启动前同样要用户确认
           const wasTrusted = this.acpTrusted.length
@@ -1238,7 +1239,7 @@ export class AgentService extends EventEmitter {
             // 已经收到的回复和思考并入正文，断线后照样留在记录里；正在收尾的那一轮由收尾自己落盘、放开任务
             const interrupted = this.interruptRuns('ACP 连接已中断，尚未确认的工具结果保持未知；计划需要重新确认。', finishing)
             this.changed()
-            if (!finishing) void this.settleInterruptedRuns(interrupted)
+            if (!finishing) this.runSettlement = this.settleInterruptedRuns(interrupted).catch(error => this.report(error))
           })
           await client.start()
         }
@@ -1323,6 +1324,11 @@ export class AgentService extends EventEmitter {
     if ((active.engine ?? 'fuxi') !== engine) return undefined
     if (engine === 'acp' && (active.acpPreset ?? 'antigravity') !== this.currentAcpPreset()) return undefined
     return active
+  }
+  private async lockMissingWorkspace(item: AgentWorkItem): Promise<boolean> {
+    if (await stat(item.cwd).then(info => info.isDirectory(), () => false)) return false
+    this.markReadOnly(item.board, item, item.cwd)
+    return true
   }
   /**
    * 任务的工作目录已不存在：只读显示它的记录，不在别的目录里接着它的会话。
@@ -1553,11 +1559,14 @@ export class AgentService extends EventEmitter {
   async openTask(id: string): Promise<void> {
     return this.withTransition(async () => {
       this.requireIdle()
-      // 原会话没恢复、或只能只读查看时，再点这项任务就是重试（比如工作目录已经放回原处）
-      if (id === this.state.activeItemId && this.state.connection === 'ready' && this.state.acpResume?.itemId !== id && this.state.readOnlyTask?.itemId !== id) return
       const item = this.state.items.find(item => item.id === id)
       if (!item) throw new Error('没有找到这项任务')
       if (item.archived) throw new Error('这项任务所属的画板已删除，记录已归档')
+      // 已打开的任务也重新检查目录；原会话没恢复或此前只读时继续走下面的恢复流程。
+      if (id === this.state.activeItemId && this.state.connection === 'ready' && this.state.acpResume?.itemId !== id && this.state.readOnlyTask?.itemId !== id) {
+        await this.lockMissingWorkspace(item)
+        return
+      }
       const itemEngine: AgentEngine = item.engine === 'acp' ? 'acp' : 'fuxi'
       const itemPreset: AcpPresetId | undefined = itemEngine === 'acp' ? (item.acpPreset ?? 'antigravity') : undefined
       const presetMismatch = itemEngine === 'acp' && itemPreset !== this.currentAcpPreset()
@@ -1589,16 +1598,12 @@ export class AgentService extends EventEmitter {
         await this.stopBackends()
         await this.persistHostSettings()
       }
+      if (this.connecting) await this.connecting.catch(() => undefined)
       // 先选中这项任务：记录在本机，代理或内核连不上、启动失败也照样能看
       this.state.activeItemId = item.id
       this.changed()
       // 工作目录已经不在：只能只读查看，不必为它启动或连接代理
-      if (item.cwd && !(await stat(item.cwd).then(info => info.isDirectory(), () => false))) {
-        // 等正在进行的连接先结束，免得它打开工作区后把这里的只读状态覆盖掉
-        if (this.connecting) await this.connecting.catch(() => undefined)
-        this.markReadOnly(item.board, item, item.cwd)
-        return
-      }
+      if (await this.lockMissingWorkspace(item)) return
       await this.connect(item.board, { item, forceOpen: true })
     })
   }
@@ -1679,13 +1684,14 @@ export class AgentService extends EventEmitter {
     // 这块画板上选着的是只读任务：直接说明，不必为它启动或连接代理
     if (this.state.readOnlyTask && this.item()?.board === board) this.requireWritableTask()
     await this.connect(board)
+    let item = this.preferredItem(board)
+    if (item && !this.state.readOnlyTask) await this.lockMissingWorkspace(item)
     // 只读查看先说清楚：这项任务本身就不能接着发，和模型设没设好无关
     this.requireWritableTask()
     if (this.state.setupNeeded) throw new Error('请先设置模型')
     const engine = this.currentEngine()
     const preset = engine === 'acp' ? this.currentAcpPreset() : undefined
-    let item = this.item()
-    if (!item || item.board !== board || (item.engine ?? 'fuxi') !== engine || (engine === 'acp' && (item.acpPreset ?? 'antigravity') !== preset)) {
+    if (!item) {
       item = { id: randomUUID(), board, cwd: this.state.workspace, sessionId: this.sessionId, title: '', engine, ...(preset ? { acpPreset: preset } : {}), runs: [] }
       this.state.items.push(item)
       this.state.activeItemId = item.id
@@ -1872,21 +1878,32 @@ export class AgentService extends EventEmitter {
     if (target.via === 'config') {
       const res = await acp.setConfigOption(this.sessionId, target.configId, value)
       const next = normalizeAcpConfigOptions(res?.configOptions)
+      const reported = Array.isArray(res?.configOptions)
+        ? next?.find(opt => opt.id === target.configId)?.currentValue
+        : this.acpCurrentMode(target)
       if (this.state.acp) {
-        this.state.acp.configOptions = next
-          ?? this.state.acp.configOptions?.map(opt => opt.id === target.configId ? { ...opt, currentValue: value } : opt)
-        this.state.acp.currentModeId = value
+        if (Array.isArray(res?.configOptions)) {
+          this.state.acp.configOptions = next
+          this.state.model = syncModelFromConfigOptions(next, this.state.choices, this.state.model)
+        }
+        this.state.acp.currentModeId = reported
       }
+      this.changed()
+      if (reported !== value) throw new Error(`代理回报的当前模式为「${reported || '未知'}」，预期为「${value}」`)
     } else {
+      const previousUpdates = this.acpModeUpdates
       await acp.setMode(this.sessionId, value)
+      // set_mode 的成功应答本身没有模式字段。若同时收到了模式通知，以代理明确回报的值为准。
+      const reported = this.acpModeUpdates === previousUpdates ? value : this.state.acp?.currentModeId
+      if (reported !== value) throw new Error(`代理回报的当前模式为「${reported || '未知'}」，预期为「${value}」`)
       if (this.state.acp) {
         this.state.acp.currentModeId = value
         this.state.acp.configOptions = this.state.acp.configOptions?.map(opt =>
           opt.id === 'mode' || opt.category === 'mode' ? { ...opt, currentValue: value } : opt
         )
       }
+      this.changed()
     }
-    this.changed()
   }
   /**
    * 拟计划：先切进代理的规划模式，切成功才发目标。确认执行（或规划后直接发新任务）：切回进入规划前的模式。
@@ -1904,11 +1921,17 @@ export class AgentService extends EventEmitter {
       this.acpPrePlanMode = current ?? acpFallbackMode(this.state.acp, target) ?? null
       return
     }
-    if (!target) { this.acpPrePlanMode = null; return }
+    if (!target) {
+      const current = this.state.acp?.currentModeId
+      if (mode === 'execute' && (!current || current === ACP_PLAN_MODE)) throw new Error('没能确认代理已退出规划模式，本轮没有发送。')
+      this.acpPrePlanMode = null
+      return
+    }
     const current = this.acpCurrentMode(target)
     // 只在代理还停在规划模式时替用户切回；代理自己退出了规划、或用户之后改过模式，都以当前模式为准
     if (current !== undefined && current !== ACP_PLAN_MODE) { this.acpPrePlanMode = null; return }
-    const restore = this.acpPrePlanMode ?? (mode === 'execute' && current === ACP_PLAN_MODE ? acpFallbackMode(this.state.acp, target) : undefined)
+    const restore = this.acpPrePlanMode ?? (mode === 'execute' ? acpFallbackMode(this.state.acp, target) : undefined)
+    if (mode === 'execute' && !restore) throw new Error('没能退出规划模式，代理没有提供可切换的执行模式，本轮没有发送。')
     if (!restore || restore === current) { this.acpPrePlanMode = null; return }
     try { await this.switchAcpMode(target, restore) }
     catch (error) { throw new Error(`没能退出规划模式、切回「${restore}」（${error instanceof Error ? error.message : String(error)}），本轮没有发送。`) }
@@ -1928,7 +1951,7 @@ export class AgentService extends EventEmitter {
     this.state.error = error.message
     const interrupted = this.interruptRuns('内核连接已中断，尚未确认的工具结果保持未知；计划需要重新确认。')
     this.changed()
-    void this.settleInterruptedRuns(interrupted)
+    this.runSettlement = this.settleInterruptedRuns(interrupted).catch(error => this.report(error))
   }
   /**
    * 连接断开：进行中和待确认的轮次标成中断，已经收到的回复和思考并入正文；
@@ -1968,9 +1991,11 @@ export class AgentService extends EventEmitter {
       }
     } finally {
       // 先把中断轮次的最终记录写进磁盘，再放开任务
-      await this.persist().catch(error => this.report(error))
-      this.state.busy = false
-      this.changed()
+      try { await this.persist() }
+      finally {
+        this.state.busy = false
+        this.changed()
+      }
     }
   }
   private clearAcpCancelTimer(): void {
@@ -1987,22 +2012,28 @@ export class AgentService extends EventEmitter {
     run.thinkingDraft = ''
   }
   private async runAcpPrompt(acp: AcpClient, sessionId: string, run: AgentRun, blocks: AcpContentBlock[]): Promise<void> {
-    let result: { stopReason?: string; usage?: Record<string, unknown> } | undefined
-    let failure: unknown
-    let failed = false
-    try { result = await acp.prompt(sessionId, blocks) } catch (error) { failure = error; failed = true }
+    let result: AcpPromptResult | undefined
+    let failure: Error | undefined
+    try {
+      result = await acp.prompt(sessionId, blocks)
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error('ACP 请求失败')
+    }
     // 这一轮已经被断线处理或超时放弃接管：不再碰它
     if (this.activeAcpRunId !== run.id) return
     // 从这里起由收尾认领这一轮：等图片和快照期间连接断了，断线处理不把它当中断、也不替它放开任务；
     // 停止和超时放弃也不再插手。免得旧轮收尾时清掉已经开始的新一轮
     this.acpFinishingRunId = run.id
+    this.runSettlement = this.finishAcpRun(run, result, failure, this.acpCancelRequested)
+  }
+  private async finishAcpRun(run: AgentRun, result: AcpPromptResult | undefined, failure: Error | undefined, cancelled: boolean): Promise<void> {
     try {
       this.clearAcpCancelTimer()
       this.flushDrafts(run)
       // 请求报错时代理也可能已经改过文件：照常结算快照。没收到完成事件的工具保持原状态（显示为未完成），不按成功算
       if (this.imageWrites.size) await Promise.allSettled([...this.imageWrites])
       if (run.baseline && !run.roundChanges) await this.finishBaseline(run).catch(error => this.report(error))
-      if (!failed) {
+      if (!failure) {
         if (result?.usage && typeof result.usage === 'object') {
           const u = result.usage as Record<string, unknown>
           const spent = typeof u.totalTokens === 'number'
@@ -2012,8 +2043,8 @@ export class AgentService extends EventEmitter {
         }
         const rawStop = typeof result?.stopReason === 'string' && result.stopReason ? result.stopReason : 'end_turn'
         // 交了计划后代理自己以 cancelled 结束（Claude 收到「继续规划」会中断这一轮）：不是用户停的，按规划完成收尾
-        const stopReason = rawStop === 'cancelled' && this.acpPlanPresented && !this.acpCancelRequested ? 'end_turn' : rawStop
-        if (this.acpCancelRequested || stopReason === 'cancelled') {
+        const stopReason = rawStop === 'cancelled' && this.acpPlanPresented && !cancelled ? 'end_turn' : rawStop
+        if (cancelled || stopReason === 'cancelled') {
           run.status = 'cancelled'
           run.error = undefined
         } else if (stopReason !== 'end_turn') {
@@ -2038,12 +2069,12 @@ export class AgentService extends EventEmitter {
           if (visual.compareImageId) run.compareImageId = visual.compareImageId
           if (visual.warning) run.verificationWarning = visual.warning
         }
-      } else if (this.acpCancelRequested) {
+      } else if (cancelled) {
         run.status = 'cancelled'
         run.error = undefined
       } else {
         run.status = 'failed'
-        run.error = failure instanceof Error ? failure.message : 'ACP 请求失败'
+        run.error = failure.message
       }
     } catch (error) {
       // 收尾本身出错也要结束这一轮，不能让任务一直挂着
@@ -2129,6 +2160,7 @@ export class AgentService extends EventEmitter {
       return
     }
     if (kind === 'current_mode_update' && typeof update.currentModeId === 'string') {
+      this.acpModeUpdates++
       if (this.state.acp) {
         this.state.acp.currentModeId = update.currentModeId
         if (this.state.acp.configOptions) {
@@ -2146,7 +2178,10 @@ export class AgentService extends EventEmitter {
       const modeOpt = nextOptions.find(o => o.id === 'mode' || o.category === 'mode')
       if (this.state.acp) {
         this.state.acp.configOptions = nextOptions
-        if (modeOpt?.currentValue) this.state.acp.currentModeId = modeOpt.currentValue
+        if (modeOpt?.currentValue) {
+          this.acpModeUpdates++
+          this.state.acp.currentModeId = modeOpt.currentValue
+        }
       }
       if (this.acpModelViaConfigId) {
         const modelOpt = nextOptions.find(o => o.id === this.acpModelViaConfigId)
@@ -2277,11 +2312,13 @@ export class AgentService extends EventEmitter {
       this.acpPlanPresented = true
       if (toolId) {
         this.acpPresentedTools.add(toolId)
-        const tool = [...run.tools].reverse().find(t => t.id === toolId)
-        if (tool) {
-          tool.status = 'completed'
-          tool.result = '计划已收下，等你在面板上确认执行；规划这一轮不会动手改文件。'
+        let tool = run.tools.find(t => t.id === toolId)
+        if (!tool) {
+          tool = { id: toolId, name, input: preview ?? '', status: 'completed' }
+          run.tools.push(tool)
         }
+        tool.status = 'completed'
+        tool.result = '计划已收下，等你在面板上确认执行；规划这一轮不会动手改文件。'
       }
       this.changed()
       return
@@ -2328,6 +2365,7 @@ export class AgentService extends EventEmitter {
       if (this.changingBoards.has(item?.board ?? this.board)) throw new Error('画板正在更新，请稍后确认执行')
       const previous = item?.runs.at(-1)
       if (!item || previous?.status !== 'planned') throw new Error('没有等待确认的计划')
+      await this.lockMissingWorkspace(item)
       this.requireWritableTask()
       const run = this.makeRun(item, text || '按确认的计划执行', 'execute')
       if (previous.sourceImageRef) run.sourceImageRef = previous.sourceImageRef
@@ -2362,7 +2400,9 @@ export class AgentService extends EventEmitter {
       this.changed()
       if (client && runId) {
         this.clearAcpCancelTimer()
-        this.acpCancelTimer = setTimeout(() => void this.abandonAcpRun(client, runId), this.options.acpCancelGraceMs ?? 8_000)
+        this.acpCancelTimer = setTimeout(() => {
+          this.runSettlement = this.abandonAcpRun(client, runId)
+        }, this.options.acpCancelGraceMs ?? 8_000)
       }
       return
     }
@@ -2712,7 +2752,10 @@ export class AgentService extends EventEmitter {
     this.persistTimer = null
     this.emitTimer = null
     this.clearAcpCancelTimer()
+    // 让已认领的收尾先完成，包括强停结果；尚在等待代理回复的轮次由 stopBackends 断开。
+    await this.runSettlement
     await this.stopBackends()
+    await this.runSettlement
     while (this.imageWrites.size || this.roundDiffs.size || this.deferredEvents || this.pruning) {
       await Promise.allSettled([
         ...this.imageWrites,
@@ -2721,6 +2764,8 @@ export class AgentService extends EventEmitter {
         ...(this.pruning ? [this.pruning] : [])
       ])
     }
-    await this.persist()
+    const interrupted = this.interruptRuns('应用退出时任务尚未结束，已保留收到的回复。')
+    if (interrupted.length) await this.settleInterruptedRuns(interrupted)
+    else await this.persist()
   }
 }

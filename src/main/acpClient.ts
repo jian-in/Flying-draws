@@ -269,6 +269,11 @@ export interface AcpSessionResult {
   _meta?: Record<string, unknown>
 }
 
+export interface AcpPromptResult {
+  stopReason?: string
+  usage?: Record<string, unknown>
+}
+
 export interface AcpPermissionOption {
   optionId: string
   name: string
@@ -338,7 +343,12 @@ export class AcpClient extends EventEmitter {
   }
 
   get alive(): boolean {
-    return this.child !== null && this.child.exitCode === null && this.child.signalCode === null && !this.child.killed
+    return this.child !== null && !this.child.killed && !this.hasExited
+  }
+
+  /** 发送终止信号后进程可能仍在退出，单凭 killed 不能放开工作目录。 */
+  get hasExited(): boolean {
+    return !this.child || this.child.exitCode !== null || this.child.signalCode !== null
   }
 
   get initialized(): AcpInitializeResult | null {
@@ -636,11 +646,8 @@ export class AcpClient extends EventEmitter {
   }
 
   /** 一轮对话可能要等用户审批很久，这里不设总时限；停止靠 session/cancel，代理不响应时由宿主结束连接。 */
-  prompt(sessionId: string, prompt: AcpContentBlock[]): Promise<{ stopReason?: string; usage?: Record<string, unknown> }> {
-    return this.request('session/prompt', { sessionId, prompt }, 0) as Promise<{
-      stopReason?: string
-      usage?: Record<string, unknown>
-    }>
+  prompt(sessionId: string, prompt: AcpContentBlock[]): Promise<AcpPromptResult> {
+    return this.request('session/prompt', { sessionId, prompt }, 0) as Promise<AcpPromptResult>
   }
 
   cancelSession(sessionId: string): void {

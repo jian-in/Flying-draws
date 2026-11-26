@@ -430,6 +430,7 @@ interface ScriptStep {
   /** sessionId：换成别的会话；null 表示审批请求里不带 sessionId */
   perm?: {
     toolCallId: string; title?: string; kind?: string; rawInput?: unknown; sessionId?: string | null; options?: { optionId: string; name: string; kind: string }[]
+    permissionFirst?: boolean
     /** 被拒绝时就此结束这一轮，用这个 stopReason（模拟 Claude 收到「继续规划」后中断） */
     stopOnReject?: string
     /** 被允许时代理自己切到这个模式（模拟 Claude 批准计划后退出规划模式） */
@@ -455,8 +456,10 @@ interface FakeConfig {
   modes?: { id: string; name: string }[]
   modeConfig?: string[]
   failSetMode?: string[]
+  keepModeOn?: string[]
   loadFailTimes?: number
   ignoreCancel?: boolean
+  endTurnAndExitOnCancel?: boolean
   /** 收到 session/cancel 后、回应 prompt 之前再发一条审批请求（模拟取消与审批赛跑） */
   permOnCancel?: { toolCallId: string; title?: string; kind?: string; rawInput?: unknown }
   cases?: Record<string, ScriptStep[]>
@@ -517,8 +520,8 @@ async function runPrompt(msg) {
       if (cfg.modeConfig) update(sid, { sessionUpdate: 'config_option_update', configOptions: modeOptions() })
     }
     if (step.perm) {
-      const { options, sessionId: permSid, stopOnReject, setModeOnAllow, ...toolCall } = step.perm
-      update(sid, { sessionUpdate: 'tool_call', status: 'pending', ...toolCall })
+      const { options, sessionId: permSid, stopOnReject, setModeOnAllow, permissionFirst, ...toolCall } = step.perm
+      if (!permissionFirst) update(sid, { sessionUpdate: 'tool_call', status: 'pending', ...toolCall })
       const rpcId = 'perm-' + (++permSeq)
       const result = await new Promise(resolve => {
         waiters.set(rpcId, resolve)
@@ -567,16 +570,22 @@ readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line
       return reply(session(msg.params.sessionId))
     case 'session/set_mode':
       if ((cfg.failSetMode || []).includes(msg.params.modeId)) return fail('mode locked')
-      mode = msg.params.modeId
+      if ((cfg.keepModeOn || []).includes(msg.params.modeId)) update(msg.params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: mode })
+      else mode = msg.params.modeId
       return reply({})
     case 'session/set_config_option':
       if (msg.params.configId === 'mode' && (cfg.failSetMode || []).includes(msg.params.value)) return fail('mode locked')
-      if (msg.params.configId === 'mode') mode = msg.params.value
+      if (msg.params.configId === 'mode' && !(cfg.keepModeOn || []).includes(msg.params.value)) mode = msg.params.value
       return reply({ configOptions: modeOptions() || [] })
     case 'session/cancel': {
       if (!active) return
       const id = active
       active = null
+      if (cfg.endTurnAndExitOnCancel) {
+        send({ id, result: { stopReason: 'end_turn' } })
+        setTimeout(() => process.exit(0), 50)
+        return
+      }
       if (cfg.permOnCancel) {
         const toolCall = cfg.permOnCancel
         const rpcId = 'perm-' + (++permSeq)
@@ -980,6 +989,37 @@ test('ACP 历史任务：工作目录移走后主动打开仍显示原记录，�
   assert.equal((await settle(service)).status, 'completed')
 })
 
+test('当前任务的目录移走时，重开当前任务、直接发送和确认执行都会转为只读', async t => {
+  const home = await tempDir('fd-acp-selected-cwd-')
+  const project = join(home, 'project')
+  await mkdir(project)
+  const fake = await scriptedAcp(join(home, 'fake'), { caps: { loadSession: true }, modeConfig: ['default', 'plan'] })
+  const service = makeService(join(home, 'app'), process.execPath)
+  t.after(() => service.close())
+  await connectFake(service, fake)
+  await service.setWorkspace('default', project)
+  await ask(service, '初始任务')
+  await settle(service)
+  const item = service.snapshot().items[0]
+  for (const action of ['open', 'submit', 'execute'] as const) {
+    if (action === 'execute') {
+      await ask(service, '拟定计划', 'plan')
+      assert.equal((await settle(service)).status, 'planned')
+    }
+    const prompts = (await fake.received('session/prompt')).length
+    await rm(project, { recursive: true })
+    if (action === 'open') await service.openTask(item.id)
+    if (action === 'submit') await assert.rejects(ask(service, '接着做'), /只能查看/)
+    if (action === 'execute') await assert.rejects(service.execute(''), /只能查看/)
+    assert.equal(service.snapshot().readOnlyTask?.itemId, item.id)
+    assert.equal(service.snapshot().items[0].sessionId, item.sessionId)
+    assert.equal((await fake.received('session/prompt')).length, prompts)
+    await mkdir(project)
+    await service.openTask(item.id)
+    assert.equal(service.snapshot().readOnlyTask, undefined)
+  }
+})
+
 test('ACP 中途退出：已收到的回复保留并落盘，本轮改动快照照常结算，结算完才放开下一轮', async t => {
   const home = await tempDir('fd-acp-crash-')
   const project = join(home, 'project')
@@ -1096,6 +1136,8 @@ test('ACP 强停失败：旧进程还活着时不自动重连、也不启动新�
   )
   assert.equal((await fake.received('initialize')).length, 1, '保存设置后重连也没有启动第二个代理')
   assert.equal(old.alive, true)
+  await assert.rejects(service.setEngine('fuxi', 'default'), /还在运行/, '切回 Fuxi 也不能启动另一个后端')
+  await assert.rejects(service.setEngine('acp', 'default'), /还在运行/)
 
   // 旧进程退出后可以重新连接
   assert.equal(await realStop(), true)
@@ -1142,6 +1184,67 @@ test('ACP 收尾期间连接断开：收尾认领这一轮、按代理的结果�
   assert.equal(service.snapshot().items.flatMap(item => item.runs).find(run => run.id === first.id)?.status, 'completed')
 })
 
+test('ACP 退出应用会保存已显示的部分回复和文件差异，重开后仍可查看', async t => {
+  const home = await tempDir('fd-acp-quit-stream-')
+  const app = join(home, 'app')
+  const fake = await scriptedAcp(join(home, 'fake'), { cases: { QUIT_STREAM: [
+    { write: { path: 'note.txt', content: 'first change' } }, { say: '先保留这半句' }, { hang: true }
+  ] } })
+  const service = makeService(app, process.execPath)
+  t.after(() => service.close())
+  await connectFake(service, fake)
+  await ask(service, 'QUIT_STREAM')
+  await waitFor(() => lastRun(service)?.draft === '先保留这半句')
+  await service.close()
+  const reopened = makeService(app, process.execPath)
+  t.after(() => reopened.close())
+  const saved = reopened.snapshot().items[0].runs[0]
+  assert.equal(saved.status, 'interrupted')
+  assert.equal(saved.reply, '先保留这半句')
+  assert.deepEqual(saved.roundChanges?.files.map(file => file.path), ['note.txt'])
+})
+
+test('ACP 快照结算期间退出应用或代理断线，保留正常结束和用户停止两种结果', async t => {
+  for (const cancelled of [false, true]) {
+    await t.test(cancelled ? '点停止后断线' : '收到完整结果后退出桌面', async t => {
+      const home = await tempDir('fd-acp-quit-settle-')
+      const app = join(home, 'app')
+      const fake = await scriptedAcp(join(home, 'fake'), {
+        endTurnAndExitOnCancel: cancelled,
+        cases: { SETTLE_IT: [{ write: { path: 'result.txt', content: 'finished' } }, { say: '回复已到' }, { hang: cancelled }] }
+      })
+      const service = makeService(app, process.execPath)
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      t.after(release)
+      t.after(() => service.close())
+      const live = service as unknown as { finishBaseline(run: unknown): Promise<void> }
+      const finish = live.finishBaseline.bind(service)
+      let finishing = false
+      live.finishBaseline = async run => { finishing = true; await gate; await finish(run) }
+      await connectFake(service, fake)
+      await ask(service, 'SETTLE_IT')
+      if (cancelled) {
+        await waitFor(() => lastRun(service)?.draft === '回复已到')
+        await service.cancel()
+        await waitFor(() => service.snapshot().connection === 'offline')
+      }
+      await waitFor(() => finishing)
+      const closing = service.close()
+      try {
+        const closedEarly = await Promise.race([closing.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 200))])
+        assert.equal(closedEarly, false)
+      } finally { release(); await closing }
+      const reopened = makeService(app, process.execPath)
+      t.after(() => reopened.close())
+      const saved = reopened.snapshot().items[0].runs[0]
+      assert.equal(saved.status, cancelled ? 'cancelled' : 'completed')
+      assert.equal(saved.reply, '回复已到')
+      assert.deepEqual(saved.roundChanges?.files.map(file => file.path), ['result.txt'])
+    })
+  }
+})
+
 test('ACP 规划（Claude 式交计划）：代理用 ExitPlanMode 一类审批交计划时，YOLO 也不放行；宿主收下计划、替用户选继续规划，确认后才切回原模式执行', async t => {
   const home = await tempDir('fd-acp-claude-plan-')
   const project = join(home, 'project')
@@ -1157,6 +1260,7 @@ test('ACP 规划（Claude 式交计划）：代理用 ExitPlanMode 一类审批�
     modes: [{ id: 'default', name: 'Default' }, { id: 'acceptEdits', name: 'Accept Edits' }, { id: 'plan', name: 'Plan' }],
     mode: 'acceptEdits',
     cases: {
+      SUBMIT_BEFORE_TOOL: [{ perm: { toolCallId: 'early', title: 'Approve Plan', kind: 'switch_mode', rawInput: { plan: planText }, permissionFirst: true, stopOnReject: 'cancelled' } }],
       PLAN_CLAUDE: [
         { say: '我先看了画布。' },
         { tool: { toolCallId: 'ep1', title: 'Approve Plan', kind: 'switch_mode', rawInput: { plan: planText } } },
@@ -1193,6 +1297,14 @@ test('ACP 规划（Claude 式交计划）：代理用 ExitPlanMode 一类审批�
   assert.match(executed.reply, /mode=acceptEdits;/, '确认执行前切回规划前的模式')
   const modes = (await fake.received('session/set_mode')).map(m => m.params?.modeId)
   assert.deepEqual(modes, ['plan', 'acceptEdits'])
+
+  await ask(service, 'SUBMIT_BEFORE_TOOL', 'plan')
+  const early = await settle(service)
+  assert.equal(early.status, 'planned')
+  assert.equal(early.tools.length, 1)
+  assert.equal(early.tools[0].name, 'Approve Plan')
+  assert.equal(early.tools[0].status, 'completed')
+  assert.match(early.tools[0].result ?? '', /计划已收下/)
 })
 
 test('ACP 规划：没有规划能力时不能拟计划；切入或切回规划失败时这一轮的 session/prompt 一次都不发，并说明原因', async t => {
@@ -1226,6 +1338,35 @@ test('ACP 规划：没有规划能力时不能拟计划；切入或切回规划�
   assert.equal((await lockedOut.received('session/prompt')).length, 1, '确认执行这一轮没有发出')
   assert.equal(lastRun(s3)?.status, 'failed')
   assert.match(lastRun(s3)?.error ?? '', /mode locked/)
+})
+
+test('ACP 回报的模式与目标不符或只有规划模式时，不发送对应轮次的 prompt', async t => {
+  const variants = [
+    { name: '进入规划仍回报 default', config: { modeConfig: ['default', 'plan'], keepModeOn: ['plan'] }, enterFails: true },
+    { name: 'set_mode 成功但会话通知仍是 default', config: { modes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }], keepModeOn: ['plan'] }, enterFails: true },
+    { name: '退出规划仍回报 plan', config: { modeConfig: ['default', 'plan'], keepModeOn: ['default'] }, enterFails: false },
+    { name: '代理只有 plan', config: { mode: 'plan', modes: [{ id: 'plan', name: 'Plan' }] }, enterFails: false }
+  ]
+  for (const variant of variants) {
+    await t.test(variant.name, async t => {
+      const home = await tempDir('fd-acp-mode-ack-')
+      const fake = await scriptedAcp(join(home, 'fake'), variant.config)
+      const service = makeService(join(home, 'app'), process.execPath)
+      t.after(() => service.close())
+      await connectFake(service, fake)
+      if (variant.enterFails) {
+        await assert.rejects(ask(service, '拟计划', 'plan'), /default.*本轮没有发送/)
+        assert.equal(service.snapshot().acp?.currentModeId, 'default')
+        assert.equal((await fake.received('session/prompt')).length, 0)
+      } else {
+        await ask(service, '拟计划', 'plan')
+        assert.equal((await settle(service)).status, 'planned')
+        await assert.rejects(service.execute(''), /退出规划模式.*本轮没有发送/)
+        assert.equal(service.snapshot().acp?.currentModeId, 'plan')
+        assert.equal((await fake.received('session/prompt')).length, 1)
+      }
+    })
+  }
 })
 
 test('ACP 图片：只有代理明确声明 promptCapabilities.image === true 时才附画布截图', async t => {
