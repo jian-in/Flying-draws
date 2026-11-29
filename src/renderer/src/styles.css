@@ -30,6 +30,12 @@ body.fd-resizing { cursor: col-resize !important; user-select: none !important; 
 .fd-agent-eyebrow { color: var(--fd-muted); font-size: 9px; letter-spacing: .14em; }
 .fd-agent h2 { margin: 3px 0 0; font-size: 19px; line-height: 1.4; font-weight: 650; letter-spacing: -.03em; }
 .fd-agent .fd-agent-icon { border: 0; background: transparent; font-size: 24px; padding: 0 4px; margin-top: -5px; }
+.fd-agent-fontsize { display: flex; align-items: stretch; flex: none; height: 22px; margin-left: 4px; border: 1px solid var(--fd-border); border-radius: 5px; overflow: hidden; }
+.fd-agent .fd-agent-fontsize button { border: 0; border-radius: 0; background: transparent; padding: 0 7px; line-height: 1; color: var(--fd-text); }
+.fd-agent .fd-agent-fontsize button:hover:enabled { background: var(--fd-surface-hover); outline: 0; }
+.fd-agent .fd-agent-fontsize .fd-agent-fontsize-down { font-size: 11px; }
+.fd-agent .fd-agent-fontsize .fd-agent-fontsize-up { font-size: 15px; font-weight: 600; }
+.fd-agent .fd-agent-fontsize .fd-agent-fontsize-value { min-width: 28px; padding: 0 4px; font-size: 11px; color: var(--fd-muted); font-variant-numeric: tabular-nums; border-inline: 1px solid var(--fd-border); }
 .fd-agent-toolbar { display: flex; align-items: center; gap: 7px; padding: 0 20px 12px; color: var(--fd-muted); font-size: 11px; }
 .fd-agent-toolbar > button { margin-left: auto; border: 0; padding: 0; background: transparent; text-decoration: underline; text-underline-offset: 3px; }
 .fd-agent-dot { width: 6px; height: 6px; border: 1px solid currentColor; border-radius: 50%; flex: none; }
@@ -81,7 +87,7 @@ body.fd-resizing { cursor: col-resize !important; user-select: none !important; 
 .fd-agent-run-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin-top: 14px; padding-top: 8px; border-top: 1px dotted var(--fd-border); font-size: 10.5px; color: var(--fd-muted); }
 .fd-agent-run-foot .fd-agent-run-status { font-weight: 600; }
 .fd-agent-run-usage { color: var(--fd-muted); white-space: nowrap; }
-.fd-agent-goal { border-left: 2px solid var(--fd-text); padding-left: 10px; margin: 0 0 17px; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fd-agent-goal { border-left: 2px solid var(--fd-text); padding-left: 10px; margin: 0 0 17px; font-size: var(--fd-reply-size, 14px); font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fd-agent-reply { margin: 12px 0; }
 .fd-agent-draft { color: var(--fd-muted); }
 .fd-agent-caret { display: inline-block; height: 12px; width: 2px; background: currentColor; margin-left: 3px; }
@@ -89,7 +95,8 @@ body.fd-resizing { cursor: col-resize !important; user-select: none !important; 
 .fd-agent-plan > strong { display: block; font-size: 11px; margin-bottom: 7px; }
 .fd-agent-plan-note { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--fd-border); }
 .fd-agent-plan-note > strong { display: block; font-size: 11px; margin-bottom: 5px; color: var(--fd-muted); }
-.fd-markdown { min-width: 0; max-width: 100%; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+/* 正文字号由面板状态栏的字号按钮设置（--fd-reply-size），标题按它的倍数放大 */
+.fd-markdown { min-width: 0; max-width: 100%; font-size: var(--fd-reply-size, 14px); line-height: 1.7; overflow-wrap: anywhere; }
 .fd-markdown :is(p, ul, ol, blockquote, pre, hr, .fd-md-table, .fd-math-block) { margin: .55em 0; }
 .fd-markdown .katex { font-size: 1.1em; }
 /* 独立公式比面板宽时在公式内横向滚动，不撑宽整栏 */
@@ -97,10 +104,10 @@ body.fd-resizing { cursor: col-resize !important; user-select: none !important; 
 .fd-math-block .katex-display { margin: 0; }
 .fd-markdown p { white-space: pre-line; }
 .fd-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 1em 0 .35em; line-height: 1.35; color: var(--fd-ink); }
-.fd-markdown h1 { font-size: 17px; }
-.fd-markdown h2 { font-size: 15px; }
-.fd-markdown h3 { font-size: 14px; }
-.fd-markdown :is(h4, h5, h6) { font-size: 12px; }
+.fd-markdown h1 { font-size: 1.4em; }
+.fd-markdown h2 { font-size: 1.25em; }
+.fd-markdown h3 { font-size: 1.15em; }
+.fd-markdown :is(h4, h5, h6) { font-size: 1em; }
 .fd-markdown :is(ul, ol) { padding-inline-start: 1.7em; }
 .fd-markdown li > :is(p, ul, ol) { margin-block: .15em; }
 .fd-markdown blockquote { margin-inline: 0; padding-inline-start: .8em; border-inline-start: 2px solid var(--fd-muted); color: var(--fd-muted); }
@@ -131,12 +138,13 @@ body.fd-resizing { cursor: col-resize !important; user-select: none !important; 
 .fd-agent .fd-agent-scope button:hover:enabled { background: transparent; outline: none; opacity: 0.85; }
 .fd-agent-lightbox { position: fixed; inset: 0; z-index: 60; background: var(--fd-backdrop); display: flex; align-items: center; justify-content: center; padding: 28px; cursor: zoom-out; }
 .fd-agent-lightbox img { max-width: min(92vw, 1400px); max-height: 88vh; object-fit: contain; background: #fff; border: 1.5px solid var(--fd-border); border-radius: 8px; box-shadow: var(--fd-shadow); }
-.fd-agent-thinking { margin: 8px 0 10px; color: var(--fd-muted); font-size: 11px; }
+/* 思考过程跟着正文字号缩放，但保持约八成大小，最小 10px */
+.fd-agent-thinking { margin: 8px 0 10px; color: var(--fd-muted); font-size: max(10px, calc(var(--fd-reply-size, 14px) * .78)); }
 .fd-agent-thinking summary { display: flex; align-items: center; gap: 6px; }
 .fd-agent-thinking summary .fd-agent-small { margin-left: auto; }
 .fd-agent-thinking-idle { display: flex; align-items: center; gap: 6px; }
 .fd-agent-thinking-dot { width: 6px; height: 6px; border-radius: 50%; background: #e9a51a; flex: none; animation: fd-agent-breathe 1.4s infinite; }
-.fd-agent-thinking pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.55; max-height: 260px; overflow: auto; margin: 7px 0 0; padding: 8px 10px; border-left: 2px solid var(--fd-border); font-family: inherit; }
+.fd-agent-thinking pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: inherit; line-height: 1.55; max-height: 260px; overflow: auto; margin: 7px 0 0; padding: 8px 10px; border-left: 2px solid var(--fd-border); font-family: inherit; }
 @media (prefers-reduced-motion: reduce) { .fd-agent-thinking-dot { animation: none; } }
 .fd-agent-tools { margin-top: 15px; color: var(--fd-muted); font-size: 11px; }
 .fd-agent summary { cursor: pointer; }

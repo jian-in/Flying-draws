@@ -1,15 +1,19 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { AgentMarkdown } from './AgentMarkdown'
 import { planDisplay } from './planView'
 import {
   applyAgentDelta,
   BoundedImageCache,
+  clampReplyFont,
   formatAcpPath,
   formatRunUsage,
   formatTokens,
   fuxiDraftFromState,
   parseTokenLimits,
   readableIpcError,
+  REPLY_FONT_DEFAULT,
+  REPLY_FONT_MAX,
+  REPLY_FONT_MIN,
   shouldAutoConnect,
   urlOrigin
 } from './agentPanelHelpers'
@@ -634,6 +638,15 @@ export function AgentPanel({
     })
   }
 
+  const [replyFont, setReplyFont] = useState<number>(() => {
+    try { return clampReplyFont(window.localStorage.getItem('fd:agent-font-size')) } catch { return REPLY_FONT_DEFAULT }
+  })
+  const persistReplyFont = (next: number) => {
+    const size = clampReplyFont(next)
+    setReplyFont(size)
+    try { window.localStorage.setItem('fd:agent-font-size', String(size)) } catch {}
+  }
+
   const composerRef = useRef<HTMLTextAreaElement>(null)
 
   return (
@@ -641,7 +654,7 @@ export function AgentPanel({
       className={`fd-agent${isAcp ? ' fd-agent-acp' : ''}${resizing ? ' fd-agent-resizing' : ''}`}
       data-engine={engine}
       data-acp-preset={isAcp ? acpPreset : undefined}
-      style={{ width: `${panelWidth}px`, flexBasis: `${panelWidth}px` }}
+      style={{ width: `${panelWidth}px`, flexBasis: `${panelWidth}px`, '--fd-reply-size': `${replyFont}px` } as CSSProperties}
       hidden={!open}
       aria-label="内置 Agent"
     >
@@ -778,6 +791,14 @@ export function AgentPanel({
         <button onClick={() => openSettingsPanel(!settings)} disabled={state.busy}>
           {settings ? '返回任务' : isAcp ? 'ACP 设置' : '模型设置'}
         </button>
+        <div className="fd-agent-fontsize" role="group" aria-label="回复字号">
+          <button type="button" className="fd-agent-fontsize-down" disabled={replyFont <= REPLY_FONT_MIN}
+            onClick={() => persistReplyFont(replyFont - 1)} title="缩小回复字号" aria-label="缩小回复字号">A</button>
+          <button type="button" className="fd-agent-fontsize-value" onClick={() => persistReplyFont(REPLY_FONT_DEFAULT)}
+            title={`回复字号 ${replyFont}px · 点击恢复默认 ${REPLY_FONT_DEFAULT}px`} aria-label={`回复字号 ${replyFont}，点击恢复默认`}>{replyFont}</button>
+          <button type="button" className="fd-agent-fontsize-up" disabled={replyFont >= REPLY_FONT_MAX}
+            onClick={() => persistReplyFont(replyFont + 1)} title="放大回复字号" aria-label="放大回复字号">A</button>
+        </div>
       </div>
       {confirmYolo ? <div className="fd-agent-approval fd-agent-yolo-confirm" role="alertdialog" aria-label="开启 YOLO">
         <strong><span>开启 YOLO 模式？</span></strong>

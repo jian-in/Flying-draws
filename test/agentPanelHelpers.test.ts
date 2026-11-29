@@ -10,7 +10,11 @@ import {
   parseTokenLimits,
   readableIpcError,
   shouldAutoConnect,
-  urlOrigin
+  urlOrigin,
+  clampReplyFont,
+  REPLY_FONT_DEFAULT,
+  REPLY_FONT_MAX,
+  REPLY_FONT_MIN
 } from '../src/renderer/src/agentPanelHelpers.ts'
 import type { AgentRun, AgentState, AgentTelemetry } from '../src/shared/agent.ts'
 import { DEFAULT_ACP_CONFIG, type AgentDeltaEvent } from '../src/shared/agent.ts'
@@ -336,4 +340,15 @@ test('格式化工具函数: readableIpcError / formatTokens / formatRunUsage / 
   assert.equal(urlOrigin('not-a-url'), null)
   assert.equal(formatAcpPath('C:\\a\\b\\c\\d.exe'), '…/b/c/d.exe')
   assert.equal(formatAcpPath('/a/b'), '/a/b')
+})
+
+test('clampReplyFont：本机没记过或记坏了用默认字号，其余取整夹到范围内', () => {
+  for (const missing of [null, undefined, '', '  ', 'abc', '0', 0, -3, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(clampReplyFont(missing), REPLY_FONT_DEFAULT, String(missing))
+  }
+  assert.equal(clampReplyFont('16'), 16)
+  assert.equal(clampReplyFont(15.6), 16)
+  assert.equal(clampReplyFont(5), REPLY_FONT_MIN)
+  assert.equal(clampReplyFont('99'), REPLY_FONT_MAX)
+  assert.ok(REPLY_FONT_MIN < REPLY_FONT_DEFAULT && REPLY_FONT_DEFAULT < REPLY_FONT_MAX)
 })

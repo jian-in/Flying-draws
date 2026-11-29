@@ -214,6 +214,18 @@ export function parseTokenLimits(
   return { ok: true, context_window: cw, max_tokens: mt }
 }
 
+// 回复正文字号（px）。思考过程按它的约八成显示，始终比正文小一号。
+export const REPLY_FONT_DEFAULT = 14
+export const REPLY_FONT_MIN = 12
+export const REPLY_FONT_MAX = 22
+
+/** 本机记住的字号可能缺失、被改坏或超出范围：缺失和无效时用默认值，其余取整后夹到范围内 */
+export function clampReplyFont(value: unknown): number {
+  const size = typeof value === 'string' && value.trim() ? Number(value) : value
+  if (typeof size !== 'number' || !Number.isFinite(size) || size <= 0) return REPLY_FONT_DEFAULT
+  return Math.min(REPLY_FONT_MAX, Math.max(REPLY_FONT_MIN, Math.round(size)))
+}
+
 export class BoundedImageCache {
   private entries = new Map<string, string>()
   private totalBytes = 0
