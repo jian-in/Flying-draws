@@ -408,3 +408,54 @@ test('readingOrder 满足严格弱序（自反性、反对称性与传递性）�
   const reversed = buildGraph([...els].reverse()).nodes.map((n) => n.ref)
   assert.deepEqual(reversed, forward)
 })
+
+test('图片批注按 note.id 去重：同文多条文字批注全部保留，已被圈/框/箭头消费的某一条不重复出现', () => {
+  const img: SceneElement = {
+    id: 'img1',
+    type: 'image',
+    x: 100,
+    y: 100,
+    width: 600,
+    height: 400,
+    customData: { flyingdraws: { imageMeta: { naturalWidth: 1200, naturalHeight: 800 } } }
+  }
+  // 两条内容完全相同但坐标不同的图上文字批注
+  const dupNote1 = text(140, 140, '删掉', { id: 'note_dup_1' })
+  const dupNote2 = text(460, 320, '删掉', { id: 'note_dup_2' })
+  // 框选自带标签「高亮」，以及图内另一条文字恰好也叫「高亮」
+  const boxWithLabel = rect(150, 240, 100, 60, { id: 'box_hl' })
+  const boxLabel: SceneElement = { id: 'box_hl_t', type: 'text', x: 170, y: 260, width: 60, height: 20, text: '高亮', containerId: 'box_hl' }
+  const separateSameText = text(450, 240, '高亮', { id: 'note_hl_sep' })
+  // 被圈选消费的旁注，以及被箭头尾部消费的旁注（不该再作为 kind:'text' 重复输出）
+  const loopEl: SceneElement = {
+    id: 'loop_1',
+    type: 'freedraw',
+    x: 200,
+    y: 350,
+    width: 80,
+    height: 40,
+    points: Array.from({ length: 25 }, (_, i) => {
+      const t = (i / 24) * 2 * Math.PI
+      return [40 + 40 * Math.cos(t), 20 + 20 * Math.sin(t)] as [number, number]
+    })
+  }
+  const loopNote = text(210, 360, '这里改一下', { id: 'note_loop' })
+  const ptrArrow = arrow([380, 150], [320, 180], { id: 'arr_1' })
+  const arrowNote = text(385, 145, '对齐左边', { id: 'note_arrow' })
+
+  const g = buildGraph([img, dupNote1, dupNote2, boxWithLabel, boxLabel, separateSameText, loopEl, loopNote, ptrArrow, arrowNote])
+  const anns = g.images[0].annotations
+  const textAnns = anns.filter((a) => a.kind === 'text')
+
+  assert.deepEqual(
+    textAnns.map((a) => [a.by, a.note]),
+    [
+      ['T1', '删掉'],
+      ['T2', '删掉'],
+      ['T3', '高亮']
+    ]
+  )
+  assert.notEqual(textAnns[0].pixelBbox?.x, textAnns[1].pixelBbox?.x)
+  assert.equal(anns.find((a) => a.kind === 'loop')?.note, '这里改一下')
+  assert.equal(anns.find((a) => a.kind === 'arrow')?.note, '对齐左边')
+})

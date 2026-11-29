@@ -74,6 +74,7 @@ export interface HubState {
 // 已经有结果（回应了或取消了）的请求留最近这么多条：agent 可能重复来取同一个结果，
 // 但每条都带着整份画布和截图，全留着的话应用开得越久占的内存越多
 export const FINISHED_KEEP = 8
+export const FINISHED_PNG_KEEP = 2
 export const QUEUE_KEEP = 32
 
 export class RequestHub {
@@ -193,9 +194,16 @@ export class RequestHub {
     this.requests.delete(req.id)
     this.requests.set(req.id, req)
     const finished = [...this.requests.values()].filter((r) => r.status !== 'waiting')
-    for (const old of finished.slice(0, Math.max(0, finished.length - FINISHED_KEEP))) {
+    const evictCount = Math.max(0, finished.length - FINISHED_KEEP)
+    for (const old of finished.slice(0, evictCount)) {
       this.requests.delete(old.id)
       this.evictListener?.(old.id)
+    }
+    const retained = finished.slice(evictCount)
+    for (const older of retained.slice(0, Math.max(0, retained.length - FINISHED_PNG_KEEP))) {
+      if (older.submission?.pngBase64) {
+        older.submission = { ...older.submission, pngBase64: null }
+      }
     }
   }
 

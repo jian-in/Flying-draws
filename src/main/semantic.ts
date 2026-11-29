@@ -747,6 +747,17 @@ export function buildGraph(
     return best
   }
 
+  const consumedNotesByImage = new Map<string, Set<string>>()
+  const markConsumedNote = (imageId: string, note: SemanticNote | null) => {
+    if (!note) return
+    let set = consumedNotesByImage.get(imageId)
+    if (!set) {
+      set = new Set<string>()
+      consumedNotesByImage.set(imageId, set)
+    }
+    set.add(note.id)
+  }
+
   for (const s of numbered) {
     if (s.shape === 'loop') {
       for (const n of nodes) if (contains(s.bbox, n.bbox, 8)) s.encloses.push(n.id)
@@ -769,6 +780,7 @@ export function buildGraph(
           const pixelBbox = src ? (canvasRectToImagePixels(s.bbox, img.bbox, src, imgEl.scale) ?? undefined) : undefined
           s.imageRegion = { imageId: img.id, canvasBbox: inter, pixelBbox }
           const nearNote = nearestFreeNote(s.bbox)
+          markConsumedNote(img.id, nearNote)
           img.annotations.push({
             kind: 'loop',
             by: s.id,
@@ -793,6 +805,7 @@ export function buildGraph(
       if (nArea < imgArea * 0.95 && inter.w * inter.h >= 0.5 * nArea) {
         const pixelBbox = src ? (canvasRectToImagePixels(n.bbox, img.bbox, src, imgEl.scale) ?? undefined) : undefined
         const nearNote = !n.label ? nearestFreeNote(n.bbox) : null
+        markConsumedNote(img.id, nearNote)
         img.annotations.push({
           kind: 'box',
           by: n.id,
@@ -815,6 +828,7 @@ export function buildGraph(
       if (tip[0] >= img.bbox.x && tip[0] <= img.bbox.x + img.bbox.w && tip[1] >= img.bbox.y && tip[1] <= img.bbox.y + img.bbox.h) {
         const pixelPoint = src ? (canvasPointToImagePixels(tip[0], tip[1], img.bbox, src, imgEl.scale) ?? undefined) : undefined
         const tailNote = !e.label ? nearestFreeNote({ x: tail[0] - 4, y: tail[1] - 4, w: 8, h: 8 }, 80) : null
+        markConsumedNote(img.id, tailNote)
         img.annotations.push({
           kind: 'arrow',
           by: e.ref,
@@ -824,20 +838,19 @@ export function buildGraph(
         })
       }
     }
+    const consumedNotes = consumedNotesByImage.get(img.id)
     for (const note of notes) {
       if (note.author !== 'user') continue
       if (contains(img.bbox, note.bbox, 8)) {
-        const alreadyAttached = img.annotations.some((a) => a.note === note.text)
-        if (!alreadyAttached) {
-          const pixelBbox = src ? (canvasRectToImagePixels(note.bbox, img.bbox, src, imgEl.scale) ?? undefined) : undefined
-          img.annotations.push({
-            kind: 'text',
-            by: note.id,
-            canvasBbox: note.bbox,
-            pixelBbox,
-            note: note.text
-          })
-        }
+        if (consumedNotes?.has(note.id)) continue
+        const pixelBbox = src ? (canvasRectToImagePixels(note.bbox, img.bbox, src, imgEl.scale) ?? undefined) : undefined
+        img.annotations.push({
+          kind: 'text',
+          by: note.id,
+          canvasBbox: note.bbox,
+          pixelBbox,
+          note: note.text
+        })
       }
     }
     for (const g of strokeGroups) {

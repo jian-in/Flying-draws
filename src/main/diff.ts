@@ -36,6 +36,7 @@ export interface ProposalBaseline {
 }
 
 const MOVE_THRESHOLD = 24 // 中心挪了多远才算"移动了"
+const MOVE_DIR_THRESHOLD = MOVE_THRESHOLD / 2
 const RESIZE_THRESHOLD = 0.25 // 宽或高变了多少比例才算"改了大小"
 
 const alive = (elements: readonly DiffElement[]): DiffElement[] => elements.filter((el) => !el.isDeleted)
@@ -88,8 +89,12 @@ export function captureBaseline(elements: readonly DiffElement[], proposalId: st
 }
 
 function moveWords(dx: number, dy: number): string {
-  const horiz = Math.abs(dx) >= MOVE_THRESHOLD ? (dx > 0 ? '右' : '左') : ''
-  const vert = Math.abs(dy) >= MOVE_THRESHOLD ? (dy > 0 ? '下' : '上') : ''
+  let horiz = Math.abs(dx) >= MOVE_DIR_THRESHOLD ? (dx > 0 ? '右' : '左') : ''
+  let vert = Math.abs(dy) >= MOVE_DIR_THRESHOLD ? (dy > 0 ? '下' : '上') : ''
+  if (!horiz && !vert) {
+    if (Math.abs(dx) >= Math.abs(dy)) horiz = dx >= 0 ? '右' : '左'
+    else vert = dy >= 0 ? '下' : '上'
+  }
   return `往${horiz}${vert}挪了`
 }
 

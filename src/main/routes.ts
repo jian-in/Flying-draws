@@ -3,11 +3,12 @@ import { randomBytes } from 'node:crypto'
 import type { SceneElement } from './semantic'
 import type { WaitResult } from './requests'
 import { captureBaseline, type DiffElement } from './diff'
-import { validateBoardId } from './boards'
+import { resolveRouteRenameTitle, validateBoardId } from './boards'
+import { throwIfAborted } from './ops'
 import { WAIT_MAX_S, WAIT_DEFAULT_S, HOME } from './paths'
-import { win, agent, currentBoardId, windowReady } from './context'
+import { win, currentBoardId, windowReady } from './context'
 import { takeSnapshot } from './rpc'
-import { seatRegistry, requestBoard, getSession, buildHubState, acceptScene, resolveExistingBoardId, listBoards, switchBoard, renameBoard, deleteBoard } from './boardState'
+import { seatRegistry, requestBoard, getSession, buildHubState, acceptSceneResult, resolveExistingBoardId, listBoards, switchBoard, renameBoard, deleteBoard } from './boardState'
 import { bringToFront } from './window'
 import { describe, imageMode, serialized, ensureBoard, actorOf, resolveActor, drawOps, touchSeat } from './draw'
 
@@ -22,11 +23,13 @@ export const routes = {
     return { ok: true, seats: buildHubState(currentBoardId).onlineSeats ?? [] }
   },
 
-  '/open': (body: Record<string, unknown>) => {
+  '/open': (body: Record<string, unknown>, ctx?: { signal: AbortSignal }) => {
     touchSeat(body)
     return serialized(async () => {
+      throwIfAborted(ctx?.signal)
       bringToFront()
       await windowReady
+      throwIfAborted(ctx?.signal)
       const rawBoard = typeof body.board === 'string' && body.board.trim() ? body.board : null
       const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : undefined
       if (rawBoard) {
@@ -41,7 +44,7 @@ export const routes = {
       }
       const session = getSession(currentBoardId)
       return { board: currentBoardId, title: session.title, version: session.version, created: false, window: 'shown' }
-    })
+    }, ctx?.signal)
   },
 
   '/list': async (body: Record<string, unknown>) => {
@@ -52,13 +55,13 @@ export const routes = {
     }
   },
 
-  '/rename': (body: Record<string, unknown>) => {
+  '/rename': (body: Record<string, unknown>, ctx?: { signal: AbortSignal }) => {
     touchSeat(body)
     return serialized(async () => {
+      throwIfAborted(ctx?.signal)
       const fromBoard = typeof body.board === 'string' && body.board.trim() ? body.board : undefined
       const rawNew = String(body.new_board ?? '')
-      const explicitTitle = body.title === null ? null : typeof body.title === 'string' ? body.title : undefined
-      const title = explicitTitle !== undefined ? explicitTitle : /\s/.test(rawNew.trim()) ? rawNew.trim() : null
+      const title = resolveRouteRenameTitle(rawNew, body.title)
       const renamed = await renameBoard(fromBoard, rawNew, { title, updateRenderer: true })
       return {
         old_board: renamed.oldBoard,
@@ -66,12 +69,13 @@ export const routes = {
         title: renamed.title,
         version: renamed.version
       }
-    })
+    }, ctx?.signal)
   },
 
-  '/delete': (body: Record<string, unknown>) => {
+  '/delete': (body: Record<string, unknown>, ctx?: { signal: AbortSignal }) => {
     touchSeat(body)
     return serialized(async () => {
+      throwIfAborted(ctx?.signal)
       const targetBoard = typeof body.board === 'string' && body.board.trim() ? body.board : undefined
       const res = await deleteBoard(targetBoard, { updateRenderer: true })
       return {
@@ -80,12 +84,13 @@ export const routes = {
         title: res.title,
         version: res.version
       }
-    })
+    }, ctx?.signal)
   },
 
-  '/read': (body: Record<string, unknown>) => {
+  '/read': (body: Record<string, unknown>, ctx?: { signal: AbortSignal }) => {
     touchSeat(body)
     return serialized(async () => {
+      throwIfAborted(ctx?.signal)
       const image = imageMode(body.image)
       const viewer = actorOf(body)
       if (!win || win.isDestroyed()) {
@@ -93,82 +98,94 @@ export const routes = {
       }
       const boardId =
         typeof body.board === 'string' && body.board.trim()
-          ? await ensureBoard(body.board)
+          ? await ensureBoard(body.board, ctx?.signal)
           : currentBoardId
+      throwIfAborted(ctx?.signal)
       // 先不要图，算完语义发现需要时再要，省一次导出；全程处于 serialized() 内避免并发切画板串写
       let snap = await takeSnapshot(image === 'always')
-      let ver = await acceptScene(snap.sceneJson, boardId)
-      let res = describe(snap.sceneJson, ver, { format: String(body.format ?? 'summary'), image }, snap.pngBase64, boardId, viewer)
+      throwIfAborted(ctx?.signal)
+      let accepted = await acceptSceneResult(snap.sceneJson, boardId)
+      let res = describe(accepted.scene, accepted.version, { format: String(body.format ?? 'summary'), image }, snap.pngBase64, boardId, viewer)
       if (image === 'auto' && res.needs_image && !snap.pngBase64) {
         snap = await takeSnapshot(true)
-        ver = await acceptScene(snap.sceneJson, boardId)
-        res = describe(snap.sceneJson, ver, { format: String(body.format ?? 'summary'), image }, snap.pngBase64, boardId, viewer)
+        throwIfAborted(ctx?.signal)
+        accepted = await acceptSceneResult(snap.sceneJson, boardId)
+        res = describe(accepted.scene, accepted.version, { format: String(body.format ?? 'summary'), image }, snap.pngBase64, boardId, viewer)
       }
+      throwIfAborted(ctx?.signal)
       const hub = getSession(boardId).hub
       // 用户之前点过"发给 agent"但还没人来取的，这次读取就算取走了：把附言带上
       const sent = hub.takeInbox(viewer).map((s) => ({ note: s.note, at: s.at }))
       // 其他席位递过来的画笔一并交给这个席位
       const handoffs = hub.takeHandoffs(viewer).map((h) => ({ from: h.from, to: h.to, note: h.note, at: h.at }))
       return { ...res, sent, handoffs }
-    })
+    }, ctx?.signal)
   },
 
-  '/draw': (body: Record<string, unknown>) => {
+  '/draw': (body: Record<string, unknown>, ctx?: { signal: AbortSignal }) => {
     touchSeat(body)
     return serialized(async () => {
-      if (!win || win.isMinimized()) bringToFront()
-      const res = await drawOps(body, null)
+      throwIfAborted(ctx?.signal)
+      if (!win || win.isDestroyed() || win.isMinimized()) bringToFront()
+      const res = await drawOps(body, null, ctx?.signal)
       return res.ok ? { status: 'drawn', ...res.result } : res.result
-    })
+    }, ctx?.signal)
   },
 
   // 画在提议层上，并弹出横幅请用户确认。结果用 /wait 等。
-  '/propose': (body: Record<string, unknown>) => {
+  '/propose': (body: Record<string, unknown>, ctx?: { signal: AbortSignal }) => {
     touchSeat(body)
     return serialized(async () => {
+      throwIfAborted(ctx?.signal)
       const question = String(body.question ?? '').trim()
       if (!question) throw new Error('question is required')
       if (!win || win.isDestroyed() || win.isMinimized()) bringToFront()
       const proposalId = `prop_${randomBytes(6).toString('hex')}`
-      const res = await drawOps(body, proposalId)
+      const res = await drawOps(body, proposalId, ctx?.signal)
       if (!res.ok) return res.result
       // 画成功了才弹横幅，不然用户会看到一个没有内容的确认请求
       // 记下提议刚画上去的样子，用户表态时拿来比出改了哪里
-      const baseline = captureBaseline((JSON.parse(res.sceneJson ?? '{}').elements ?? []) as DiffElement[], proposalId)
+      const baseline = captureBaseline((res.elements ?? ((JSON.parse(res.sceneJson ?? '{}').elements ?? []) as DiffElement[])), proposalId)
       const req = getSession(res.boardId).hub.create(question, proposalId, baseline, res.pending ?? null)
       requestBoard.set(req.id, res.boardId)
       bringToFront()
       return { status: 'proposed', request_id: req.id, ...res.result }
-    })
+    }, ctx?.signal)
   },
 
-  '/request': (body: Record<string, unknown>) => {
+  '/request': (body: Record<string, unknown>, ctx?: { signal: AbortSignal }) => {
     touchSeat(body)
     return serialized(async () => {
+      throwIfAborted(ctx?.signal)
       const prompt = String(body.prompt ?? '').trim()
       if (!prompt) throw new Error('prompt is required')
-      const boardId = await ensureBoard(body.board)
+      const boardId = await ensureBoard(body.board, ctx?.signal)
+      throwIfAborted(ctx?.signal)
       const req = getSession(boardId).hub.create(prompt)
       requestBoard.set(req.id, boardId)
       bringToFront()
       return { request_id: req.id, board: boardId, status: 'waiting' }
-    })
+    }, ctx?.signal)
   },
 
-  '/pass': (body: Record<string, unknown>) => {
+  '/pass': (body: Record<string, unknown>, ctx?: { signal: AbortSignal }) => {
     touchSeat(body)
     return serialized(async () => {
+      throwIfAborted(ctx?.signal)
       const note = String(body.note ?? '').trim()
       if (!note) throw new Error('note is required')
-      if (!win || win.isMinimized()) bringToFront()
-      const boardId = await ensureBoard(body.board)
+      if (!win || win.isDestroyed() || win.isMinimized()) bringToFront()
+      const boardId = await ensureBoard(body.board, ctx?.signal)
+      throwIfAborted(ctx?.signal)
       const snap = await takeSnapshot(true)
-      const ver = await acceptScene(snap.sceneJson, boardId)
-      const elements = (JSON.parse(snap.sceneJson).elements ?? []) as SceneElement[]
+      throwIfAborted(ctx?.signal)
+      const { version: ver, scene } = await acceptSceneResult(snap.sceneJson, boardId)
+      const elements = (scene.elements ?? []) as SceneElement[]
       const actor = resolveActor(boardId, body, elements)
       const from = actor.agent || 'agent'
       const to = typeof body.to === 'string' && body.to.trim() ? body.to.trim() : null
       if (to && to === from) throw new Error('cannot pass the brush to the same seat')
+      throwIfAborted(ctx?.signal)
       const delivered = getSession(boardId).hub.passBaton({
         from,
         to,
@@ -179,7 +196,7 @@ export const routes = {
         at: new Date().toISOString()
       })
       return { status: delivered ? 'delivered' : 'queued', from, to, board: boardId, version: ver }
-    })
+    }, ctx?.signal)
   },
 
   '/wait': async (body: Record<string, unknown>, ctx?: { signal: AbortSignal }) => {

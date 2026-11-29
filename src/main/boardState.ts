@@ -8,7 +8,7 @@ import { PendingStore } from './pending'
 import { nextSeatColor, SeatRegistry } from './seats'
 import { atomicWriteJson } from './atomicWrite'
 import { BoardMetaCache } from './boardMetaCache'
-import { BOARD_EXT, DEFAULT_BOARD_ID, boardFilePath, boardSceneMeta, emptyBoardScene, isValidBoardId, matchExistingBoardId, normalizeBoardId, normalizeBoardTitle, pickFallbackBoard, sameBoardOnDisk, updateBoardSceneTitle, validateBoardId, type BoardMeta } from './boards'
+import { BOARD_EXT, DEFAULT_BOARD_ID, boardFilePath, boardSceneMeta, caseOnlyRenameFile, emptyBoardScene, isValidBoardId, matchExistingBoardId, normalizeBoardId, normalizeBoardTitle, pickFallbackBoard, resolveBoardRenameTitle, retryOnBusy, sameBoardOnDisk, switchBoardWithRollback, updateBoardSceneTitle, validateBoardId, type BoardMeta } from './boards'
 import { BOARDS_DIR, legacyM0Path, pendingPath, statePath } from './paths'
 import { patchAppStateFile } from './appStateFile'
 import { scenePrefsKey } from '../shared/scenePrefs'
@@ -168,8 +168,19 @@ export async function loadBoard(id = currentBoardId): Promise<{ board: string; t
   }
 }
 
-// 接收一份最新的场景：内容变了就升版本号并落盘，返回当前版本号
-export async function acceptScene(json: string, id = currentBoardId): Promise<number> {
+export interface ScenePayload {
+  elements?: unknown[]
+  appState?: unknown
+  flyingdraws?: unknown
+  files?: Record<string, unknown> | null
+  [key: string]: unknown
+}
+
+// 接收一份最新的场景：内容变了就升版本号并落盘，返回当前版本号与解析后的场景
+export async function acceptSceneResult(
+  jsonOrScene: string | ScenePayload,
+  id = currentBoardId
+): Promise<{ version: number; scene: ScenePayload }> {
   const session = getSession(id)
   const path = boardFilePath(BOARDS_DIR, id)
   if (session.version === 0 && session.lastElementsKey === null && existsSync(path)) {
@@ -187,14 +198,14 @@ export async function acceptScene(json: string, id = currentBoardId): Promise<nu
       // 磁盘文件损坏或读取失败时按未初始化处理，避免阻断后续保存
     }
   }
-  const scene = JSON.parse(json)
+  const scene = (typeof jsonOrScene === 'string' ? JSON.parse(jsonOrScene) : jsonOrScene) as ScenePayload
   syncBoardSeats(id, (scene.elements ?? []) as SceneElement[])
-  const key = elementsKey(scene.elements ?? [])
+  const key = elementsKey((scene.elements ?? []) as { id?: string; version?: number; versionNonce?: number; isDeleted?: boolean }[])
   const prefs = scenePrefsKey(scene.appState)
   if (key === session.lastElementsKey) {
     // 老画板（没有 exactBackground 标记）就算设置看着没变也要写一次：磁盘上是未标记的纯白时，
     // 页面显示的是纸色，用户这时再选纯白，设置指纹和磁盘一样，不写的话下次打开又变回纸色
-    if (prefs === session.lastPrefsKey && session.backgroundMarked) return session.version
+    if (prefs === session.lastPrefsKey && session.backgroundMarked) return { version: session.version, scene }
     // 只改了背景色、网格这类画布设置：照样落盘，但不升版本号，免得 agent 手里的 base_version 白白失效
     scene.flyingdraws = boardSceneMeta(session.version, session.title)
     await atomicWriteJson(path, scene)
@@ -202,7 +213,7 @@ export async function acceptScene(json: string, id = currentBoardId): Promise<nu
     session.lastPrefsKey = prefs
     session.backgroundMarked = true
     saveCount += 1
-    return session.version
+    return { version: session.version, scene }
   }
   // 版本号和两个指纹都等写盘成功再提交：写失败时内存和磁盘保持一致，下一次同样的内容照样落盘。
   // 各个写入口都在 serialized() 里排队，这里不会有两次 acceptScene 交错。
@@ -216,7 +227,11 @@ export async function acceptScene(json: string, id = currentBoardId): Promise<nu
   session.backgroundMarked = true
   saveCount += 1
   if (id === currentBoardId) pushHubState()
-  return session.version
+  return { version: session.version, scene }
+}
+
+export async function acceptScene(json: string, id = currentBoardId): Promise<number> {
+  return (await acceptSceneResult(json, id)).version
 }
 
 export async function listDiskBoardIds(): Promise<string[]> {
@@ -339,28 +354,58 @@ export async function switchBoard(
   const switching = targetId !== prevBoardId
   if (switching) await flushOutgoingScene(prevBoardId, opts)
 
+  const hadSession = sessions.has(targetId)
+  let prevTargetJson: string | null = null
   const nextTitle = normalizeBoardTitle(opts.title) ?? undefined
   if (!exists) {
     await atomicWriteJson(targetPath, emptyBoardScene({ title: nextTitle }))
   } else if (nextTitle !== undefined) {
     try {
-      const updated = updateBoardSceneTitle(await readFile(targetPath, 'utf8'), nextTitle)
+      const raw = await readFile(targetPath, 'utf8')
+      const updated = updateBoardSceneTitle(raw, nextTitle)
+      prevTargetJson = raw
       await atomicWriteJson(targetPath, JSON.parse(updated))
     } catch {}
   }
 
-  setCurrentBoardId(targetId)
-  persistCurrentBoard()
-  const loaded = await loadBoard(targetId)
-  updateWindowTitle()
-  pushHubState()
-
-  if (opts.updateRenderer && switching && win && !win.isDestroyed()) {
-    await windowReady
-    if (win && !win.isDestroyed()) {
-      await rpc('loadScene', { board: targetId, title: loaded.title, version: loaded.version, json: loaded.json })
+  const loaded = await switchBoardWithRollback({
+    loadTarget: () => loadBoard(targetId),
+    commitState: () => {
+      setCurrentBoardId(targetId)
+      persistCurrentBoard()
+      updateWindowTitle()
+      pushHubState()
+    },
+    syncRenderer:
+      opts.updateRenderer && switching && win && !win.isDestroyed()
+        ? async (l) => {
+            await windowReady
+            if (win && !win.isDestroyed()) {
+              await rpc('loadScene', { board: targetId, title: l.title, version: l.version, json: l.json })
+            }
+          }
+        : undefined,
+    rollbackState: () => {
+      setCurrentBoardId(prevBoardId)
+      persistCurrentBoard()
+    },
+    rollbackTarget: async () => {
+      if (!exists) {
+        await unlink(targetPath).catch(() => undefined)
+        if (!hadSession) sessions.delete(targetId)
+      } else if (prevTargetJson !== null) {
+        await atomicWriteJson(targetPath, JSON.parse(prevTargetJson))
+        if (hadSession) await loadBoard(targetId).catch(() => undefined)
+        else sessions.delete(targetId)
+      } else if (!hadSession) {
+        sessions.delete(targetId)
+      }
+    },
+    refreshUi: () => {
+      updateWindowTitle()
+      pushHubState()
     }
-  }
+  })
 
   return {
     board: loaded.board,
@@ -410,17 +455,16 @@ export async function renameBoard(
   }
 
   const rawJson = fromExists ? await readFile(fromPath, 'utf8') : JSON.stringify(emptyBoardScene())
-  const nextTitle = opts.title !== undefined ? normalizeBoardTitle(opts.title) : null
+  const nextTitle =
+    opts.title !== undefined
+      ? normalizeBoardTitle(opts.title)
+      : (resolveBoardRenameTitle(rawJson, undefined) ?? (fromExists ? null : getSession(fromId).title))
   const updatedScene = JSON.parse(updateBoardSceneTitle(rawJson, nextTitle)) as Record<string, unknown>
   if (fromId !== toId && sameBoardOnDisk(fromId, toId) && fromExists) {
-    // 大小写不敏感文件系统上的纯大小写改名：先写临时文件，删旧名，再改名到新大小写
-    const caseTmp = `${toPath}.case.${process.pid}.tmp`
-    await atomicWriteJson(caseTmp, updatedScene)
-    await unlink(fromPath)
-    await rename(caseTmp, toPath)
+    await caseOnlyRenameFile(fromPath, toPath, (caseTmp) => atomicWriteJson(caseTmp, updatedScene))
   } else {
     await atomicWriteJson(toPath, updatedScene)
-    if (toId !== fromId && fromExists) await unlink(fromPath)
+    if (toId !== fromId && fromExists) await retryOnBusy(() => unlink(fromPath))
   }
 
   const oldSession = sessions.get(fromId)
@@ -570,5 +614,9 @@ export const pendingStore = new PendingStore({
   onRequestRestored: (requestId, boardId) => requestBoard.set(requestId, boardId)
 })
 
-export const persistPending = (): void => pendingStore.persist()
+export const persistPending = (): void => {
+  void pendingStore.persist()
+}
+export const flushPending = (): Promise<void> => pendingStore.flush()
+export const flushPendingSync = (): void => pendingStore.flushSync()
 export const restorePending = (): void => pendingStore.restore()

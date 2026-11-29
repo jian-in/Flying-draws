@@ -1,13 +1,13 @@
 // /draw 和 /propose 的执行管线：版本对照表、画板描述、写入队列、指令落到画布。
-import { app } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { bboxOf, buildGraph, summarize, type SceneElement, type SceneFile } from './semantic'
-import { OpsError, elementFingerprints, planOps, rebaseOps, toProposalPlan, type DrawOp, type DrawPlan, type FingerprintElement, type PendingChanges } from './ops'
+import { OpsError, createWriteSerializer, describeSceneData, elementFingerprints, planOps, rebaseOps, throwIfAborted, toProposalPlan, unrecordedShortIdConflictMessage, type DrawOp, type DrawPlan, type FingerprintElement, type PendingChanges, type SceneDescribeInput } from './ops'
+import type { DiffElement } from './diff'
 import { SEAT_COLORS, nextSeatColor } from './seats'
 import { validateBoardId } from './boards'
-import { win, agent, currentBoardId, windowReady } from './context'
+import { win, currentBoardId, windowReady } from './context'
 import { rpc, takeSnapshot } from './rpc'
-import { HISTORY_LIMIT, seatRegistry, getSession, syncBoardSeats, acceptScene, resolveExistingBoardId, switchBoard } from './boardState'
+import { HISTORY_LIMIT, seatRegistry, getSession, syncBoardSeats, acceptSceneResult, resolveExistingBoardId, switchBoard } from './boardState'
 import { bringToFront } from './window'
 
 // ---------- 给 agent 的响应 ----------
@@ -35,33 +35,20 @@ export function remember(boardId: string, ver: number, elements: readonly Versio
   while (history.size > HISTORY_LIMIT) history.delete(history.keys().next().value as number)
 }
 
+export type { SceneDescribeInput }
+
 export function describe(
-  sceneJson: string,
+  sceneInput: SceneDescribeInput,
   ver: number,
   opts: { format: string; image: ImageMode },
   png: string | null,
   boardId = currentBoardId,
-  viewer: string | null = null
+  viewer: string | null = null,
+  precomputedGraph?: ReturnType<typeof buildGraph>
 ) {
-  const scene = JSON.parse(sceneJson) as { elements?: VersionedElement[]; files?: Record<string, SceneFile> }
-  const graph = buildGraph((scene.elements ?? []) as SceneElement[], scene.files ?? null)
-  remember(boardId, ver, (scene.elements ?? []) as VersionedElement[], graph)
-  let summary = summarize(graph, { board: boardId, version: ver, viewer })
-  const wantImage = opts.image === 'always' || (opts.image === 'auto' && graph.needsImage)
-  const attached = wantImage && Boolean(png)
-  if (graph.needsImage) {
-    summary += attached
-      ? '\n提示：有文字描述不了的内容（手写、涂鸦、图片或线条），已附画布截图。'
-      : '\n提示：有文字描述不了的内容（手写、涂鸦、图片或线条），需要的话用 image: "always" 再读一次拿截图。'
-  }
-  return {
-    board: boardId,
-    version: ver,
-    summary,
-    graph: opts.format === 'graph' ? graph : undefined,
-    needs_image: graph.needsImage,
-    image_png_base64: attached ? png : null
-  }
+  const described = describeSceneData(sceneInput, ver, opts, png, boardId, viewer, precomputedGraph)
+  remember(boardId, ver, described.elements, described.graph)
+  return described.result
 }
 
 export function imageMode(v: unknown): ImageMode {
@@ -69,23 +56,24 @@ export function imageMode(v: unknown): ImageMode {
 }
 
 // 所有写入排成一队，一次只执行一批，避免两批指令基于同一个旧版本互相覆盖
-export let writeChain: Promise<unknown> = Promise.resolve()
-export function serialized<T>(fn: () => Promise<T>): Promise<T> {
-  const run = writeChain.then(fn, fn)
-  writeChain = run.catch(() => undefined)
-  return run
+const writeSerializer = createWriteSerializer()
+export function serialized<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  return writeSerializer.run(fn, signal)
 }
 
 export const newElementId = (): string => `sl_${randomBytes(8).toString('hex')}`
 
 // 请求指定了 board 且不是当前画板时，先切换过去（要求已存在）
-export async function ensureBoard(rawBoard: unknown): Promise<string> {
+export async function ensureBoard(rawBoard: unknown, signal?: AbortSignal): Promise<string> {
+  throwIfAborted(signal)
   if (typeof rawBoard !== 'string' || !rawBoard.trim()) return currentBoardId
   const parsed = validateBoardId(rawBoard)
   const targetId = (await resolveExistingBoardId(parsed)) ?? parsed
   if (targetId === currentBoardId) return currentBoardId
+  throwIfAborted(signal)
   if (!win || win.isDestroyed()) bringToFront()
   await windowReady
+  throwIfAborted(signal)
   await switchBoard(targetId, { requireExisting: true, updateRenderer: true })
   return currentBoardId
 }
@@ -118,19 +106,23 @@ export function resolveActor(
 // 要在 serialized() 里面调用。
 export async function drawOps(
   body: Record<string, unknown>,
-  proposalId: string | null
-): Promise<{ ok: boolean; result: Record<string, unknown>; sceneJson?: string; pending?: PendingChanges | null; boardId: string }> {
-  const boardId = await ensureBoard(body.board)
+  proposalId: string | null,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; result: Record<string, unknown>; sceneJson?: string; elements?: DiffElement[]; pending?: PendingChanges | null; boardId: string }> {
+  throwIfAborted(signal)
+  const boardId = await ensureBoard(body.board, signal)
+  throwIfAborted(signal)
   const session = getSession(boardId)
   // 先拿页面上的最新状态，版本号以它为准（用户刚画的几笔可能还没落盘）
   const snap = await takeSnapshot(false)
-  const ver = await acceptScene(snap.sceneJson, boardId)
-  const parsedSnap = JSON.parse(snap.sceneJson) as { elements?: VersionedElement[]; files?: Record<string, SceneFile> }
+  throwIfAborted(signal)
+  const { version: ver, scene: parsedSnap } = await acceptSceneResult(snap.sceneJson, boardId)
   const elements = (parsedSnap.elements ?? []) as VersionedElement[]
+  const files = (parsedSnap.files ?? null) as Record<string, SceneFile> | null
   const actor = resolveActor(boardId, body, elements)
   const viewer = actor.agent
-  const graph = buildGraph(elements, parsedSnap.files ?? null)
-  const current = () => describe(snap.sceneJson, ver, { format: 'summary', image: 'never' }, null, boardId, viewer)
+  const graph = buildGraph(elements, files)
+  const current = () => describe({ elements, files }, ver, { format: 'summary', image: 'never' }, null, boardId, viewer, graph)
   const fail = (status: 'invalid' | 'conflict', message: string) => ({ ok: false, boardId, result: { status, error: message, ...current() } })
 
   let ops = (Array.isArray(body.ops) ? body.ops : []) as DrawOp[]
@@ -172,6 +164,9 @@ export async function drawOps(
     }
     ops = rebased.ops
   }
+
+  const conflictBeforePlan = unrecordedShortIdConflictMessage(ops, base, ver, Boolean(record))
+  if (conflictBeforePlan) return fail('conflict', conflictBeforePlan)
 
   let plan: DrawPlan
   try {
@@ -260,13 +255,16 @@ export async function drawOps(
     pending = converted.pending
   }
 
+  throwIfAborted(signal)
   const applied = await rpc<{ sceneJson: string }>(
     'applyPlan',
     { plan, proposalId, agent: actor.agent, seat: actor.seat, color: actor.color },
     14_000
   )
-  const newVer = await acceptScene(applied.sceneJson, boardId)
-  const after = buildGraph((JSON.parse(applied.sceneJson).elements ?? []) as SceneElement[])
+  const { version: newVer, scene: parsedAfter } = await acceptSceneResult(applied.sceneJson, boardId)
+  const afterElements = (parsedAfter.elements ?? []) as VersionedElement[]
+  const afterFiles = (parsedAfter.files ?? null) as Record<string, SceneFile> | null
+  const after = buildGraph(afterElements as SceneElement[], afterFiles)
   const nodeIds: Record<string, string> = {}
   for (const n of plan.nodes) {
     if (n.traced) continue // 照图还原出来的方框没有 agent 起的名字
@@ -300,6 +298,7 @@ export async function drawOps(
     ok: true,
     boardId,
     sceneJson: applied.sceneJson,
+    elements: afterElements as DiffElement[],
     pending,
     result: {
       added: { nodes: plan.nodes.length, edges: plan.edges.length, texts: plan.texts.length, lines: plan.lines?.length ?? 0 },
@@ -313,7 +312,7 @@ export async function drawOps(
       node_ids: nodeIds,
       ...(moved.length ? { moved } : {}),
       ...(proposedMoves.length ? { proposed_moves: proposedMoves } : {}),
-      ...describe(applied.sceneJson, newVer, { format: 'summary', image: 'never' }, null, boardId, viewer)
+      ...describe({ elements: afterElements, files: afterFiles }, newVer, { format: 'summary', image: 'never' }, null, boardId, viewer, after)
     }
   }
 }

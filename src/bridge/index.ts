@@ -365,7 +365,9 @@ function formatSetupOutput(target: SetupClient | 'all', jsonOnly: boolean): stri
     codex: [
       '=== Codex ===',
       '# 一行命令直接注册：',
-      `codex mcp add flying-draws -- node "${bridgePath}"`,
+      envBlock
+        ? `codex mcp add --env FLYINGDRAWS_APP="${envBlock.FLYINGDRAWS_APP}" flying-draws -- node "${bridgePath}"`
+        : `codex mcp add flying-draws -- node "${bridgePath}"`,
       '',
       '# 或写入 ~/.codex/config.toml：',
       '[mcp_servers.flying-draws]',
@@ -694,8 +696,8 @@ server.registerTool(
       as: asSchema
     }
   },
-  ({ board, title, as }) => guarded(async () => {
-    const res = await daemon('/open', { board, title, as: rememberSeat(as) })
+  ({ board, title, as }, extra) => guarded(async () => {
+    const res = await daemon('/open', { board, title, as: rememberSeat(as) }, 15_000, extra.signal)
     const action = res.created ? 'Created and opened canvas' : 'Canvas'
     const label = res.title ? `${res.board}" ("${res.title}")` : `${res.board}"`
     return text(`${action} "${label} is open (version ${res.version}). The user can draw on it now.`)
@@ -710,8 +712,8 @@ server.registerTool(
     inputSchema: { as: asSchema },
     annotations: { readOnlyHint: true }
   },
-  ({ as }) => guarded(async () => {
-    const res = await daemon('/list', { as: rememberSeat(as) })
+  ({ as }, extra) => guarded(async () => {
+    const res = await daemon('/list', { as: rememberSeat(as) }, 15_000, extra.signal)
     const boards = (Array.isArray(res.boards) ? res.boards : []) as {
       board: string
       title: string | null
@@ -740,8 +742,8 @@ server.registerTool(
       title: z.string().nullable().optional().describe('Optional display title. Pass null to clear the existing title.')
     }
   },
-  ({ board, new_board, title }) => guarded(async () => {
-    const res = await daemon('/rename', { board, new_board, title })
+  ({ board, new_board, title }, extra) => guarded(async () => {
+    const res = await daemon('/rename', { board, new_board, title }, 15_000, extra.signal)
     const label = res.title ? `${res.board}" ("${res.title}")` : `${res.board}"`
     return text(`Renamed board "${res.old_board}" to "${label} (v${res.version}).`)
   })
@@ -758,8 +760,8 @@ server.registerTool(
       board: z.string().min(1).optional().describe('Board id to delete. Omit to delete the current active board.')
     }
   },
-  ({ board }) => guarded(async () => {
-    const res = await daemon('/delete', { board })
+  ({ board }, extra) => guarded(async () => {
+    const res = await daemon('/delete', { board }, 15_000, extra.signal)
     const currentLabel = res.title ? `${res.current}" ("${res.title}")` : `${res.current}"`
     return text(`Deleted board "${res.deleted}". Current active board is now "${currentLabel} (v${res.version}).`)
   })
@@ -779,8 +781,8 @@ server.registerTool(
     // Lets an agent's read-only planning look at the canvas.
     annotations: { readOnlyHint: true }
   },
-  ({ board, format, image, as }) => guarded(async () => {
-    const res = await daemon('/read', { board, format: format ?? 'summary', image: image ?? 'auto', as: rememberSeat(as) }, 20_000)
+  ({ board, format, image, as }, extra) => guarded(async () => {
+    const res = await daemon('/read', { board, format: format ?? 'summary', image: image ?? 'auto', as: rememberSeat(as) }, 20_000, extra.signal)
     // 用户之前主动点过"发给 agent"的，以及别的席位递过来的画笔，这次读取一并交给 agent
     const sent = (Array.isArray(res.sent) ? res.sent : []) as { note: string }[]
     const handoffs = (Array.isArray(res.handoffs) ? res.handoffs : []) as { from: string; note: string }[]
@@ -813,8 +815,8 @@ server.registerTool(
       as: asSchema
     }
   },
-  ({ prompt, board, as }) => guarded(async () => {
-    const res = await daemon('/request', { prompt, board, as: rememberSeat(as) })
+  ({ prompt, board, as }, extra) => guarded(async () => {
+    const res = await daemon('/request', { prompt, board, as: rememberSeat(as) }, 15_000, extra.signal)
     return text(
       `Request ${res.request_id} is shown on the canvas "${res.board}". Now call canvas_wait with request_id "${res.request_id}" to receive the drawing.`
     )
@@ -892,8 +894,8 @@ server.registerTool(
       note: z.string().min(1).describe('Instructions or context for the next agent.')
     }
   },
-  ({ board, as, to, note }) => guarded(async () => {
-    const res = await daemon('/pass', { board, as: rememberSeat(as), to, note })
+  ({ board, as, to, note }, extra) => guarded(async () => {
+    const res = await daemon('/pass', { board, as: rememberSeat(as), to, note }, 15_000, extra.signal)
     const target = res.to ? `seat "${res.to}"` : 'the next seat'
     if (res.status === 'delivered') {
       return text(`Passed the brush from "${res.from}" directly to waiting ${target} on board "${res.board}" (v${res.version}).`)
@@ -976,7 +978,7 @@ const addOps = [
   }),
   z.object({
     op: z.literal('add_text'),
-    text: z.string().min(1),
+    text: z.string().trim().min(1),
     near: z.string().optional().describe('Put the text just below this node (new id or existing id like "N1").'),
     x: z.number().optional(),
     y: z.number().optional()
@@ -984,7 +986,7 @@ const addOps = [
 ] as const
 
 // 照图还原：坐标都在 space 坐标系里（通常就是原图像素），画布负责换算，不用算画布坐标
-const tracePoint = z.tuple([z.number(), z.number()])
+const tracePoint = z.array(z.number()).length(2)
 const traceElement = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('box'),
@@ -1092,9 +1094,18 @@ const formatMoved = (res: Record<string, unknown>): string =>
 const formatProposedMoves = (res: Record<string, unknown>): string =>
   formatMoveList(Array.isArray(res.proposed_moves) ? (res.proposed_moves as MoveSummaryItem[]) : [], false)
 
-function validateMoveOps(ops: readonly z.infer<typeof drawOpSchema>[]): string | null {
+function validateDrawOps(ops: readonly z.infer<typeof drawOpSchema>[]): string | null {
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i]
+    if (op.op === 'add_text') {
+      if (!op.text.trim()) {
+        return `ops[${i}]: add_text needs non-empty "text".`
+      }
+      if ((op.x === undefined) !== (op.y === undefined)) {
+        return `ops[${i}]: add_text requires both "x" and "y" when specifying coordinates.`
+      }
+      continue
+    }
     if (op.op !== 'move') continue
     const hasXY = op.x !== undefined || op.y !== undefined
     const hasDelta = op.dx !== undefined || op.dy !== undefined
@@ -1134,10 +1145,10 @@ server.registerTool(
       base_version: baseVersionSchema
     }
   },
-  ({ board, as, ops, question, direction, base_version }) => guarded(async () => {
-    const invalidMove = validateMoveOps(ops)
-    if (invalidMove) return { content: text(`Nothing was drawn: ${invalidMove}`).content, isError: true }
-    const res = await daemon('/propose', { board, as: rememberSeat(as), ops, question, direction, base_version }, 30_000)
+  ({ board, as, ops, question, direction, base_version }, extra) => guarded(async () => {
+    const invalidOp = validateDrawOps(ops)
+    if (invalidOp) return { content: text(`Nothing was drawn: ${invalidOp}`).content, isError: true }
+    const res = await daemon('/propose', { board, as: rememberSeat(as), ops, question, direction, base_version }, 60_000, extra.signal)
     const failure = drawFailure(res, base_version)
     if (failure) return failure
     if (res.status !== 'proposed') return text(JSON.stringify(res))
@@ -1180,10 +1191,10 @@ server.registerTool(
       base_version: baseVersionSchema
     }
   },
-  ({ board, as, ops, base_version, direction }) => guarded(async () => {
-    const invalidMove = validateMoveOps(ops)
-    if (invalidMove) return { content: text(`Nothing was drawn: ${invalidMove}`).content, isError: true }
-    const res = await daemon('/draw', { board, as: rememberSeat(as), ops, base_version, direction }, 30_000)
+  ({ board, as, ops, base_version, direction }, extra) => guarded(async () => {
+    const invalidOp = validateDrawOps(ops)
+    if (invalidOp) return { content: text(`Nothing was drawn: ${invalidOp}`).content, isError: true }
+    const res = await daemon('/draw', { board, as: rememberSeat(as), ops, base_version, direction }, 60_000, extra.signal)
     const failure = drawFailure(res, base_version)
     if (failure) return failure
     if (res.status !== 'drawn') return text(JSON.stringify(res))

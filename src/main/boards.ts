@@ -1,4 +1,5 @@
 // 画板标识校验、文件名映射与元数据解析（纯函数，不依赖 Electron）
+import { rename as fsRename, unlink as fsUnlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { PAPER_COLOR } from '../shared/paper.ts'
 
@@ -129,5 +130,108 @@ export function suggestBoardId(existingIds: readonly string[]): string {
   for (let i = 1; ; i++) {
     const candidate = `board-${i}`
     if (!used.has(CASE_INSENSITIVE_FS ? candidate.toLowerCase() : candidate)) return candidate
+  }
+}
+
+export function resolveRouteRenameTitle(rawNew: string, explicitTitle: unknown): string | null | undefined {
+  if (explicitTitle === null) return null
+  if (typeof explicitTitle === 'string') return explicitTitle
+  const trimmed = rawNew.trim()
+  return /\s/.test(trimmed) ? trimmed : undefined
+}
+
+export function resolveBoardRenameTitle(rawJson: string, explicitTitle: string | null | undefined): string | null {
+  if (explicitTitle !== undefined) return normalizeBoardTitle(explicitTitle)
+  try {
+    const parsed = JSON.parse(rawJson) as { flyingdraws?: { title?: unknown } }
+    return normalizeBoardTitle(parsed?.flyingdraws?.title)
+  } catch {
+    return null
+  }
+}
+
+export interface SwitchBoardTxOps<TLoaded> {
+  loadTarget: () => Promise<TLoaded>
+  commitState: () => void
+  syncRenderer?: (loaded: TLoaded) => Promise<void>
+  rollbackState: () => void
+  rollbackTarget: () => Promise<void>
+  refreshUi: () => void
+}
+
+export async function switchBoardWithRollback<TLoaded>(ops: SwitchBoardTxOps<TLoaded>): Promise<TLoaded> {
+  let loaded: TLoaded
+  try {
+    loaded = await ops.loadTarget()
+  } catch (err) {
+    await ops.rollbackTarget().catch(() => undefined)
+    throw err
+  }
+  ops.commitState()
+  try {
+    if (ops.syncRenderer) await ops.syncRenderer(loaded)
+    return loaded
+  } catch (err) {
+    ops.rollbackState()
+    await ops.rollbackTarget().catch(() => undefined)
+    ops.refreshUi()
+    throw err
+  }
+}
+
+export interface CaseRenameIo {
+  unlink: (path: string) => Promise<void>
+  rename: (from: string, to: string) => Promise<void>
+  sleep?: (ms: number) => Promise<void>
+}
+
+export function isBusyFsError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null | undefined)?.code
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES'
+}
+
+export async function retryOnBusy<T>(
+  fn: () => Promise<T>,
+  attempts = 6,
+  delayMs = 50,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))
+): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn()
+    } catch (err) {
+      if (!isBusyFsError(err) || i >= attempts - 1) throw err
+      await sleep(delayMs)
+    }
+  }
+}
+
+export async function caseOnlyRenameFile(
+  fromPath: string,
+  toPath: string,
+  writeCaseTmp: (caseTmp: string) => Promise<void>,
+  io?: CaseRenameIo
+): Promise<void> {
+  const fsIo: CaseRenameIo = io ?? { unlink: fsUnlink, rename: fsRename }
+  const sleep = fsIo.sleep
+  const caseTmp = `${toPath}.case.${process.pid}.tmp`
+  await writeCaseTmp(caseTmp)
+  try {
+    await retryOnBusy(() => fsIo.unlink(fromPath), 6, 50, sleep)
+  } catch (err) {
+    await fsIo.unlink(caseTmp).catch(() => undefined)
+    throw err
+  }
+  try {
+    await retryOnBusy(() => fsIo.rename(caseTmp, toPath), 6, 50, sleep)
+  } catch (err) {
+    try {
+      await retryOnBusy(() => fsIo.rename(caseTmp, fromPath), 6, 50, sleep)
+    } catch (rollbackErr) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const rbMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)
+      throw new Error(`重命名失败（${msg}），回滚原文件也失败（${rbMsg}）；临时备份保留在：${caseTmp}`)
+    }
+    throw err
   }
 }

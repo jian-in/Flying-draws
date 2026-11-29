@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { PAPER_COLOR } from '../src/shared/paper.ts'
 import {
   boardFilePath,
+  caseOnlyRenameFile,
   emptyBoardScene,
   isValidBoardId,
   matchExistingBoardId,
@@ -11,8 +12,12 @@ import {
   normalizeBoardTitle,
   parseBoardMeta,
   pickFallbackBoard,
+  resolveBoardRenameTitle,
+  resolveRouteRenameTitle,
+  retryOnBusy,
   sameBoardOnDisk,
   suggestBoardId,
+  switchBoardWithRollback,
   updateBoardSceneTitle,
   validateBoardId
 } from '../src/main/boards.ts'
@@ -125,4 +130,207 @@ test('拒绝 Windows 保留设备名（含带后缀的变体），并在大小�
     assert.equal(sameBoardOnDisk('Default', 'default'), true)
     assert.equal(matchExistingBoardId('Default', ['default', 'login']), 'default')
   }
+})
+
+test('resolveRouteRenameTitle 与 resolveBoardRenameTitle 在省略 title 时保留已有标题，仅在显式传 null/空串时清空', () => {
+  assert.equal(resolveRouteRenameTitle('new-id', undefined), undefined)
+  assert.equal(resolveRouteRenameTitle('  My Board  ', undefined), 'My Board')
+  assert.equal(resolveRouteRenameTitle('new-id', null), null)
+  assert.equal(resolveRouteRenameTitle('new-id', ''), '')
+  assert.equal(resolveRouteRenameTitle('new-id', '  新标题  '), '  新标题  ')
+
+  const withTitle = JSON.stringify({ flyingdraws: { version: 2, title: '原标题' } })
+  assert.equal(resolveBoardRenameTitle(withTitle, undefined), '原标题')
+  assert.equal(resolveBoardRenameTitle(withTitle, null), null)
+  assert.equal(resolveBoardRenameTitle(withTitle, '   '), null)
+  assert.equal(resolveBoardRenameTitle(withTitle, '  新标题  '), '新标题')
+  assert.equal(resolveBoardRenameTitle('{broken', undefined), null)
+})
+
+test('switchBoardWithRollback 在 loadTarget 或 syncRenderer 失败时回滚状态与目标文件', async () => {
+  const events: string[] = []
+  await assert.rejects(
+    () =>
+      switchBoardWithRollback({
+        loadTarget: async () => {
+          events.push('loadTarget')
+          throw new Error('corrupt json')
+        },
+        commitState: () => events.push('commitState'),
+        syncRenderer: async () => {
+          events.push('syncRenderer')
+        },
+        rollbackState: () => events.push('rollbackState'),
+        rollbackTarget: async () => {
+          events.push('rollbackTarget')
+        },
+        refreshUi: () => events.push('refreshUi')
+      }),
+    /corrupt json/
+  )
+  assert.deepEqual(events, ['loadTarget', 'rollbackTarget'])
+
+  const events2: string[] = []
+  await assert.rejects(
+    () =>
+      switchBoardWithRollback({
+        loadTarget: async () => {
+          events2.push('loadTarget')
+          return { board: 'b2' }
+        },
+        commitState: () => events2.push('commitState'),
+        syncRenderer: async () => {
+          events2.push('syncRenderer')
+          throw new Error('rpc loadScene timeout')
+        },
+        rollbackState: () => events2.push('rollbackState'),
+        rollbackTarget: async () => {
+          events2.push('rollbackTarget')
+        },
+        refreshUi: () => events2.push('refreshUi')
+      }),
+    /rpc loadScene timeout/
+  )
+  assert.deepEqual(events2, ['loadTarget', 'commitState', 'syncRenderer', 'rollbackState', 'rollbackTarget', 'refreshUi'])
+
+  const ok = await switchBoardWithRollback({
+    loadTarget: async () => ({ board: 'b3' }),
+    commitState: () => {},
+    syncRenderer: async () => {},
+    rollbackState: () => {
+      throw new Error('should not rollback')
+    },
+    rollbackTarget: async () => {
+      throw new Error('should not rollback')
+    },
+    refreshUi: () => {
+      throw new Error('should not refreshUi')
+    }
+  })
+  assert.deepEqual(ok, { board: 'b3' })
+})
+
+test('caseOnlyRenameFile 与 retryOnBusy：重试瞬态锁错误、失败回滚并保留备份', async () => {
+  const noSleep = async () => {}
+
+  // 1. 非瞬态错误不重试
+  let nonBusyTries = 0
+  await assert.rejects(
+    () =>
+      retryOnBusy(
+        async () => {
+          nonBusyTries += 1
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+        },
+        6,
+        0,
+        noSleep
+      ),
+    /missing/
+  )
+  assert.equal(nonBusyTries, 1)
+
+  // 2. rename 遇到 EPERM/EBUSY 后重试成功
+  const files = new Map<string, string>([['foo.excalidraw', '{"v":1}']])
+  let renameAttempts = 0
+  await caseOnlyRenameFile(
+    'foo.excalidraw',
+    'Foo.excalidraw',
+    async (tmp) => {
+      files.set(tmp, '{"v":2}')
+    },
+    {
+      unlink: async (p) => {
+        files.delete(p)
+      },
+      rename: async (from, to) => {
+        renameAttempts += 1
+        if (renameAttempts < 3) throw Object.assign(new Error('locked'), { code: renameAttempts === 1 ? 'EPERM' : 'EBUSY' })
+        const data = files.get(from)
+        if (!data) throw new Error('missing tmp')
+        files.delete(from)
+        files.set(to, data)
+      },
+      sleep: noSleep
+    }
+  )
+  assert.equal(renameAttempts, 3)
+  assert.equal(files.get('Foo.excalidraw'), '{"v":2}')
+  assert.equal(files.has('foo.excalidraw'), false)
+
+  // 3. unlink 失败时清理 caseTmp 并保留原文件
+  const files2 = new Map<string, string>([['foo.excalidraw', '{"v":1}']])
+  await assert.rejects(
+    () =>
+      caseOnlyRenameFile(
+        'foo.excalidraw',
+        'Foo.excalidraw',
+        async (tmp) => {
+          files2.set(tmp, '{"v":2}')
+        },
+        {
+          unlink: async (p) => {
+            if (p === 'foo.excalidraw') throw Object.assign(new Error('busy'), { code: 'EACCES' })
+            files2.delete(p)
+          },
+          rename: async () => {},
+          sleep: noSleep
+        }
+      ),
+    /busy/
+  )
+  assert.deepEqual([...files2.keys()], ['foo.excalidraw'])
+
+  // 4. unlink 成功后 rename 耗尽重试，回滚 caseTmp -> fromPath 保住画板文件
+  const files3 = new Map<string, string>([['foo.excalidraw', '{"v":1}']])
+  await assert.rejects(
+    () =>
+      caseOnlyRenameFile(
+        'foo.excalidraw',
+        'Foo.excalidraw',
+        async (tmp) => {
+          files3.set(tmp, '{"v":2}')
+        },
+        {
+          unlink: async (p) => {
+            files3.delete(p)
+          },
+          rename: async (from, to) => {
+            if (to === 'Foo.excalidraw') throw Object.assign(new Error('av lock'), { code: 'EBUSY' })
+            const data = files3.get(from)
+            if (!data) throw new Error('missing')
+            files3.delete(from)
+            files3.set(to, data)
+          },
+          sleep: noSleep
+        }
+      ),
+    /av lock/
+  )
+  assert.deepEqual([...files3.entries()], [['foo.excalidraw', '{"v":2}']])
+
+  // 5. 若回滚也失败，保留 caseTmp 并在报错中提示路径
+  const files4 = new Map<string, string>([['foo.excalidraw', '{"v":1}']])
+  await assert.rejects(
+    () =>
+      caseOnlyRenameFile(
+        'foo.excalidraw',
+        'Foo.excalidraw',
+        async (tmp) => {
+          files4.set(tmp, '{"v":2}')
+        },
+        {
+          unlink: async (p) => {
+            files4.delete(p)
+          },
+          rename: async () => {
+            throw Object.assign(new Error('disk error'), { code: 'EPERM' })
+          },
+          sleep: noSleep
+        }
+      ),
+    /临时备份保留在：Foo\.excalidraw\.case\.\d+\.tmp/
+  )
+  assert.equal(files4.size, 1)
+  assert.match([...files4.keys()][0], /^Foo\.excalidraw\.case\.\d+\.tmp$/)
 })

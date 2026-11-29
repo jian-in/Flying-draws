@@ -10,15 +10,16 @@
 //
 // 快照库会随改动内容变大，所以有回收：调用方给出还要看差异的那些树，
 // pruneRoundSnapshots 把它们写成引用，再让 git gc 打包、删掉其余对象；没有任何一轮还要的快照库整个删掉。
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import type { RoundBaseline, RoundChanges, RoundFileChange, SnapshotMode } from '../shared/agent.ts'
 
 const LIST_LIMIT = 200
-const PATCH_LIMIT = 300 * 1024
+export const PATCH_LIMIT = 300 * 1024
 /** 超过这个大小的未跟踪文件不进快照（多半是没忽略的产物、数据、视频），免得快照又慢又大 */
 export const LARGE_UNTRACKED_BYTES = 50 * 1024 * 1024
 /** 普通文件夹第一次拍快照时，文件数和总大小（不含超大文件）的上限：超过多半是选了整个盘或用户目录 */
@@ -152,7 +153,132 @@ async function filterOverrides(target: Target): Promise<string[]> {
   return [...names].flatMap(name => ['-c', `filter.${name}.clean=`, '-c', `filter.${name}.process=`, '-c', `filter.${name}.required=false`])
 }
 
+function truncatePatch(text: string, limit = PATCH_LIMIT): string {
+  let head = text.slice(0, limit)
+  if (head.length > 0) {
+    const last = head.charCodeAt(head.length - 1)
+    if (last >= 0xd800 && last <= 0xdbff) head = head.slice(0, -1)
+  }
+  return `${head}\n…（差异过长，只显示前 ${Math.round(limit / 1024)} KB）`
+}
+
+function gitPatchStream(
+  args: string[],
+  cwd: string,
+  extra: NodeJS.ProcessEnv = {},
+  limit = PATCH_LIMIT,
+  timeout = 300_000
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, {
+      cwd,
+      env: { ...baseEnv(), ...extra },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    const decoder = new StringDecoder('utf8')
+    const parts: string[] = []
+    let charCount = 0
+    let truncated = false
+    let timedOut = false
+    let settled = false
+    let stderrTail = ''
+    const timer = timeout > 0
+      ? setTimeout(() => {
+          timedOut = true
+          try { child.kill() } catch {}
+        }, timeout)
+      : null
+
+    child.stdout.on('error', () => {})
+    child.stderr.on('error', () => {})
+
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-8192)
+    })
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (truncated) return
+      const text = decoder.write(chunk)
+      if (text) {
+        parts.push(text)
+        charCount += text.length
+      }
+      if (charCount > limit) {
+        truncated = true
+        if (timer) clearTimeout(timer)
+        child.stdout.destroy()
+        try { child.kill() } catch {}
+      }
+    })
+
+    child.on('error', error => {
+      if (timer) clearTimeout(timer)
+      if (settled) return
+      settled = true
+      reject(error)
+    })
+
+    child.on('close', (code, signal) => {
+      if (timer) clearTimeout(timer)
+      if (settled) return
+      settled = true
+      if (timedOut) {
+        reject(new Error('超时'))
+        return
+      }
+      if (truncated) {
+        resolve(truncatePatch(parts.join(''), limit))
+        return
+      }
+      const tail = decoder.end()
+      if (tail) parts.push(tail)
+      if (code !== 0 || signal) {
+        const detail = stderrTail.trim().split('\n').filter(Boolean).at(-1)
+        reject(new Error(detail || (signal ? `git killed by ${signal}` : `git exited with code ${code}`)))
+        return
+      }
+      const full = parts.join('')
+      resolve(full.length > limit ? truncatePatch(full, limit) : full)
+    })
+  })
+}
+
 /** 还没进索引的文件：挑出超大的给 add 当排除项；plain 模式顺便检查文件夹是不是太大。 */
+export async function measureUntrackedPaths(
+  root: string,
+  paths: readonly string[],
+  plainMode: boolean,
+  statSize: (fullPath: string) => Promise<number> = fullPath => lstat(fullPath).then(s => (s.isFile() ? s.size : 0), () => 0)
+): Promise<string[]> {
+  if (paths.length === 0) return []
+  const large: string[] = []
+  let bytes = 0
+  let next = 0
+  let aborted = false
+  const concurrency = Math.min(32, paths.length)
+  const worker = async (): Promise<void> => {
+    while (!aborted) {
+      const idx = next++
+      if (idx >= paths.length) break
+      const path = paths[idx]
+      const size = await statSize(join(root, path))
+      if (aborted) break
+      if (size > LARGE_UNTRACKED_BYTES) {
+        large.push(path)
+      } else {
+        bytes += size
+        if (plainMode && bytes > PLAIN_MAX_BYTES) {
+          aborted = true
+          throw new Error(`文件夹里的文件合计超过 ${Math.round(PLAIN_MAX_BYTES / 1024 / 1024 / 1024)} GB`)
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: concurrency }, () => worker()))
+  return large
+}
+
 async function scanUntracked(target: Target, env: NodeJS.ProcessEnv, config: string[]): Promise<string[]> {
   // 普通文件夹可能是整个盘，列文件也给个时限
   const timeout = target.mode === 'plain' ? 60_000 : 300_000
@@ -160,17 +286,7 @@ async function scanUntracked(target: Target, env: NodeJS.ProcessEnv, config: str
     .catch((error: Error) => { throw target.mode === 'plain' ? new Error(`列文件${error.message === '超时' ? '超时' : '失败'}，文件夹可能太大`) : error })
   const paths = listed.split('\0').filter(Boolean)
   if (target.mode === 'plain' && paths.length > PLAIN_MAX_FILES) throw new Error(`文件夹里有 ${paths.length} 个文件，超过 ${PLAIN_MAX_FILES} 个的上限`)
-  const large: string[] = []
-  let bytes = 0
-  for (let i = 0; i < paths.length; i += 64) {
-    const sizes = await Promise.all(paths.slice(i, i + 64).map(path => stat(join(target.root, path)).then(s => s.size, () => 0)))
-    sizes.forEach((size, k) => {
-      if (size > LARGE_UNTRACKED_BYTES) large.push(paths[i + k])
-      else bytes += size
-    })
-  }
-  if (target.mode === 'plain' && bytes > PLAIN_MAX_BYTES) throw new Error(`文件夹里的文件合计超过 ${Math.round(PLAIN_MAX_BYTES / 1024 / 1024 / 1024)} GB`)
-  return large
+  return measureUntrackedPaths(target.root, paths, target.mode === 'plain')
 }
 
 /** 把工作区当前的样子（含未跟踪、不含被忽略和超大未跟踪的文件）写成一棵树。 */
@@ -283,8 +399,7 @@ export async function roundPatch(changes: Pick<RoundChanges, 'root' | 'before' |
   if (!target) throw new Error(`${goneMessage(modeOf(changes))}，看不了这一轮的差异`)
   const args = [...target.config, 'diff-tree', '-p', '-r', '--no-renames', '--no-color', '--no-ext-diff', changes.before, changes.after]
   if (path) args.push('--', `:(literal)${path}`)
-  const text = await git(args, target.root, target.env)
-  return text.length > PATCH_LIMIT ? `${text.slice(0, PATCH_LIMIT)}\n…（差异过长，只显示前 ${Math.round(PATCH_LIMIT / 1024)} KB）` : text
+  return gitPatchStream(args, target.root, target.env)
 }
 
 export interface LiveSnapshots {
@@ -352,33 +467,37 @@ export async function pruneRoundSnapshots(
   }
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^[0-9a-f]{16}$/.test(entry.name)) continue
-    const dir = join(storeRoot, entry.name)
-    const slot = keep.get(entry.name)
-    const target = slot?.trees.size ? await resolveTarget(storeRoot, slot.root, slot.mode) : null
-    if (!slot?.trees.size || !target || target.store !== dir) {
-      // 没有轮次还要它，或者工作目录已经不在了。刚有动静的先不动：可能正有一轮在拍快照
-      const modified = await stat(dir).then(s => s.mtimeMs, () => now)
-      if (now - modified < graceMs) continue
-      await rm(dir, { recursive: true, force: true })
-      result.removedStores++
-      if (slot) result.broken.push(...slot.trees)
-      continue
-    }
-    await ensureStore(target.store, target.mode, target.root, target.alternates) // 旧版只有 objects 目录
-    let trees = [...slot.trees]
     try {
-      await collectStore(target, trees, graceMs)
-    } catch {
-      // 多半是某棵树引用的对象已经没了（用户仓库 gc 过）：去掉这些树再来一次
-      const complete: string[] = []
-      for (const tree of trees) {
-        if (await treeComplete(target, tree)) complete.push(tree)
-        else result.broken.push(tree)
+      const dir = join(storeRoot, entry.name)
+      const slot = keep.get(entry.name)
+      const target = slot?.trees.size ? await resolveTarget(storeRoot, slot.root, slot.mode) : null
+      if (!slot?.trees.size || !target || target.store !== dir) {
+        // 没有轮次还要它，或者工作目录已经不在了。刚有动静的先不动：可能正有一轮在拍快照
+        const modified = await stat(dir).then(s => s.mtimeMs, () => now)
+        if (now - modified < graceMs) continue
+        await rm(dir, { recursive: true, force: true })
+        result.removedStores++
+        if (slot) result.broken.push(...slot.trees)
+        continue
       }
-      trees = complete
-      await collectStore(target, trees, graceMs)
+      await ensureStore(target.store, target.mode, target.root, target.alternates) // 旧版只有 objects 目录
+      let trees = [...slot.trees]
+      try {
+        await collectStore(target, trees, graceMs)
+      } catch {
+        // 多半是某棵树引用的对象已经没了（用户仓库 gc 过）：去掉这些树再来一次
+        const complete: string[] = []
+        for (const tree of trees) {
+          if (await treeComplete(target, tree)) complete.push(tree)
+          else result.broken.push(tree)
+        }
+        trees = complete
+        await collectStore(target, trees, graceMs)
+      }
+      result.collected++
+    } catch {
+      // 单个快照库损坏或被占用时跳过，不阻塞其余快照库
     }
-    result.collected++
   }
   return result
 }

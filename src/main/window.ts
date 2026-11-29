@@ -14,7 +14,7 @@ import { BACKGROUND_ARG, TEST_INSTANCE, RENDERER_FILE, statePath } from './paths
 import { win, setWin, ipc, agent, quitting, setQuitting, setWindowReady, savedTheme, setSavedTheme } from './context'
 import { patchAppStateFile } from './appStateFile'
 import { rejectPendingRpcs } from './rpc'
-import { updateWindowTitle } from './boardState'
+import { flushPendingSync, updateWindowTitle } from './boardState'
 
 export let tray: Tray | null = null
 let libraryWin: BrowserWindow | null = null
@@ -112,6 +112,7 @@ export const TITLEBAR_COLORS = {
 }
 
 export function bringToFront(): void {
+  if (!app.isReady()) return
   if (!win || win.isDestroyed()) {
     createWindow()
     return
@@ -230,6 +231,7 @@ export function createWindow(): void {
   // Windows 注销、关机时没有 before-quit，这里放行关窗口，别挡住系统
   win.on('session-end', () => {
     setQuitting(true)
+    flushPendingSync()
   })
 
   loadRenderer(win)
@@ -272,7 +274,10 @@ export async function fetchAndInstallRemoteLibrary(libraryUrl: string): Promise<
       await res.body?.cancel().catch(() => undefined)
       throw new Error('素材库重定向次数过多')
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined)
+      throw new Error(`HTTP ${res.status}`)
+    }
     const reader = res.body?.getReader()
     const chunks: Uint8Array[] = []
     let total = 0

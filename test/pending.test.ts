@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { rename as fsRename, writeFile as fsWriteFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -79,40 +80,40 @@ function sampleProposalReq(id: string, proposalId: string): DrawRequest {
   }
 }
 
-function sampleSubmission(note: string): Submission {
+function sampleSubmission(note: string, pngBase64: string | null = null): Submission {
   return {
     requestId: null,
     note,
     sceneJson: '{"elements":[]}',
-    pngBase64: null,
+    pngBase64,
     version: 2,
     at: '2026-11-16T10:01:00.000Z'
   }
 }
 
-function sampleHandoff(from: string, to: string | null): Handoff {
+function sampleHandoff(from: string, to: string | null, pngBase64: string | null = null): Handoff {
   return {
     from,
     to,
     note: '交给你了',
     sceneJson: '{"elements":[]}',
-    pngBase64: null,
+    pngBase64,
     version: 3,
     at: '2026-11-16T10:02:00.000Z'
   }
 }
 
-test('restore() 期间不触发中途覆盖写盘，且后续 persist() 保留未访问画板的待处理项', () => {
+test('restore() 期间不触发中途覆盖写盘，且后续异步 persist()/flush() 保留未访问画板的待处理项', async () => {
   let writeCount = 0
   let renameCount = 0
   const env = makeEnv({
-    writeFileSync: (...args) => {
+    writeFile: async (path, data, enc) => {
       writeCount += 1
-      return writeFileSync(...args)
+      return fsWriteFile(path, data, enc)
     },
-    renameSync: (...args) => {
+    rename: async (from, to) => {
       renameCount += 1
-      return renameSync(...args)
+      return fsRename(from, to)
     }
   })
 
@@ -144,8 +145,9 @@ test('restore() 期间不触发中途覆盖写盘，且后续 persist() 保留�
     assert.equal(env.requestBoard.get('req_a1'), 'board-a')
     assert.equal(env.requestBoard.get('req_b1'), 'board-b')
 
-    // 只操作 board-a（从未访问 board-b），board-b 的数据仍完整保留
+    // 只操作 board-a（从未访问 board-b），异步 flush() 完成后 board-b 的数据仍完整保留
     const reqA2 = env.getHub('board-a').create('画板 A 新请求')
+    await env.store.flush()
     assert.equal(writeCount, 1)
     assert.equal(renameCount, 1)
 
@@ -163,7 +165,7 @@ test('restore() 期间不触发中途覆盖写盘，且后续 persist() 保留�
   }
 })
 
-test('persist() 写盘失败时不更新 lastPendingKey，相同状态重试时能重新落盘', () => {
+test('persist() 写盘失败时不更新 lastPendingKey，相同状态重试时能重新落盘（含仅传 sync mock 的回退）', async () => {
   let failRename = true
   const env = makeEnv({
     renameSync: (from, to) => {
@@ -174,11 +176,12 @@ test('persist() 写盘失败时不更新 lastPendingKey，相同状态重试时�
 
   try {
     const req = env.getHub('default').create('测试重试')
+    await env.store.flush()
     assert.equal(existsSync(env.pendingPath), false)
 
     // 恢复写盘能力后以相同状态再次 persist()，必须成功落盘
     failRename = false
-    env.store.persist()
+    await env.store.persist()
 
     assert.equal(existsSync(env.pendingPath), true)
     const saved = JSON.parse(readFileSync(env.pendingPath, 'utf8')) as { boards: Record<string, DrawRequest[]> }
@@ -251,6 +254,159 @@ test('restore() 跳过不存在的非当前画板文件，并支持旧版 v1 req
       assert.equal(env2.sessions.has('ghost'), false)
     } finally {
       env2.cleanup()
+    }
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('同一 tick 的多次变更单飞合并为一次异步落盘，且 flushSync() 的 syncEpoch 阻止旧异步写覆盖新状态', async () => {
+  let asyncWrites = 0
+  let releasePendingWrite!: () => void
+  let pendingWriteEntered!: () => void
+  const gate = new Promise<void>((resolve) => {
+    releasePendingWrite = resolve
+  })
+  const entered = new Promise<void>((resolve) => {
+    pendingWriteEntered = resolve
+  })
+  let blockFirstWrite = false
+
+  const env = makeEnv({
+    writeFile: async (path, data, enc) => {
+      asyncWrites += 1
+      if (blockFirstWrite && asyncWrites === 1) {
+        pendingWriteEntered()
+        await gate
+      }
+      return fsWriteFile(path, data, enc)
+    }
+  })
+
+  try {
+    // 1. 同一同步 turn 内连续 3 次变更，应合并为 1 次异步写盘
+    const hub = env.getHub('default')
+    hub.create('r1')
+    hub.create('r2')
+    const r3 = hub.create('r3')
+    await env.store.flush()
+    assert.equal(asyncWrites, 1)
+    const afterBurst = JSON.parse(readFileSync(env.pendingPath, 'utf8')) as { boards: Record<string, DrawRequest[]> }
+    assert.equal(afterBurst.boards.default.length, 3)
+
+    // 2. 异步写盘在途暂停时触发 flushSync()，旧异步写恢复后不得覆盖同步写的新状态
+    asyncWrites = 0
+    blockFirstWrite = true
+    hub.cancel(r3.id)
+    const inFlight = env.store.flush()
+    await entered
+
+    const r4 = hub.create('sync-latest')
+    env.store.flushSync()
+
+    releasePendingWrite()
+    await inFlight
+
+    const finalSaved = JSON.parse(readFileSync(env.pendingPath, 'utf8')) as { boards: Record<string, DrawRequest[]> }
+    assert.deepEqual(
+      finalSaved.boards.default.map((r) => r.id),
+      hub.waiting().map((r) => r.id)
+    )
+    assert.ok(finalSaved.boards.default.some((r) => r.id === r4.id))
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('inbox 与 handoffs 的 pngBase64 外置到 pending-blobs/，restore() 无损还原且消费后 GC 清理孤立 blob', async () => {
+  const env = makeEnv()
+  try {
+    writeFileSync(join(env.boardsDir, 'default.excalidraw'), JSON.stringify(emptyBoardScene()), 'utf8')
+    const hub = env.getHub('default')
+    const png1 = 'BASE64_PNG_ONE_' + 'A'.repeat(200)
+    const png2 = 'BASE64_PNG_TWO_' + 'B'.repeat(200)
+
+    hub.submit(sampleSubmission('收件箱带图', png1))
+    hub.passBaton(sampleHandoff('架构组', '接口组', png2))
+    await env.store.flush()
+
+    const rawJson = readFileSync(env.pendingPath, 'utf8')
+    assert.equal(rawJson.includes(png1), false, 'pending.json 不应内联保存 pngBase64')
+    assert.equal(rawJson.includes(png2), false, 'pending.json 不应内联保存 handoff pngBase64')
+
+    const blobsDir = join(env.home, 'pending-blobs')
+    const blobFiles = readdirSync(blobsDir).filter((f) => f.endsWith('.b64'))
+    assert.equal(blobFiles.length, 2)
+
+    // 重建环境恢复：pngBase64 必须无损还原，且不包含内部 pngBlob 属性
+    const env2 = makeEnv()
+    try {
+      const store2 = new PendingStore({
+        pendingPath: env.pendingPath,
+        boardsDir: env.boardsDir,
+        getCurrentBoardId: () => 'default',
+        sessions: env2.sessions,
+        getHub: env2.getHub
+      })
+      store2.restore()
+      const restoredInbox = env2.getHub('default').queuedInbox()
+      const restoredHandoffs = env2.getHub('default').queuedHandoffs()
+      assert.equal(restoredInbox.length, 1)
+      assert.equal(restoredInbox[0].pngBase64, png1)
+      assert.equal('pngBlob' in restoredInbox[0], false)
+      assert.equal(restoredHandoffs.length, 1)
+      assert.equal(restoredHandoffs[0].pngBase64, png2)
+      assert.equal('pngBlob' in restoredHandoffs[0], false)
+    } finally {
+      env2.cleanup()
+    }
+
+    // 消费掉 inbox 与 handoff 后再次 flush：孤立 blob 应被 GC 清理
+    hub.takeInbox()
+    hub.takeHandoffs('接口组')
+    await env.store.flush()
+    assert.deepEqual(readdirSync(blobsDir).filter((f) => f.endsWith('.b64')), [])
+
+    // 若 blob 文件丢失，restore() 优雅降级为 pngBase64: null
+    hub.submit(sampleSubmission('缺 blob 测试', png1))
+    await env.store.flush()
+    for (const f of readdirSync(blobsDir)) rmSync(join(blobsDir, f), { force: true })
+    const env3 = makeEnv()
+    try {
+      const store3 = new PendingStore({
+        pendingPath: env.pendingPath,
+        boardsDir: env.boardsDir,
+        getCurrentBoardId: () => 'default',
+        sessions: env3.sessions,
+        getHub: env3.getHub
+      })
+      store3.restore()
+      assert.equal(env3.getHub('default').queuedInbox()[0].pngBase64, null)
+    } finally {
+      env3.cleanup()
+    }
+
+    // 若 blob 文件被截断为 0 字节，restore() 同样规范化为 pngBase64: null（不返回空串）
+    const blobFilesEmpty = readdirSync(blobsDir).filter((f) => f.endsWith('.b64'))
+    assert.equal(blobFilesEmpty.length, 0)
+    hub.submit(sampleSubmission('零字节 blob 测试', png1))
+    await env.store.flush()
+    const [emptyBlobName] = readdirSync(blobsDir).filter((f) => f.endsWith('.b64'))
+    assert.ok(emptyBlobName)
+    writeFileSync(join(blobsDir, emptyBlobName), '', 'utf8')
+    const env4 = makeEnv()
+    try {
+      const store4 = new PendingStore({
+        pendingPath: env.pendingPath,
+        boardsDir: env.boardsDir,
+        getCurrentBoardId: () => 'default',
+        sessions: env4.sessions,
+        getHub: env4.getHub
+      })
+      store4.restore()
+      assert.equal(env4.getHub('default').queuedInbox().at(-1)?.pngBase64, null)
+    } finally {
+      env4.cleanup()
     }
   } finally {
     env.cleanup()

@@ -35,7 +35,7 @@ function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
       size += c.length
       if (size > MAX_BODY) {
         failed = true
-        req.resume()
+        req.pause()
         reject(new HttpError(413, 'body too large'))
         return
       }
@@ -68,20 +68,21 @@ export async function startDaemon(
   routes: Record<string, Handler>
 ): Promise<{ info: DaemonInfo; close: () => Promise<void> }> {
   const token = randomBytes(24).toString('hex')
+  let expectedHost = ''
 
   const server = http.createServer(async (req, res) => {
-    const send = (status: number, payload: unknown, closeConn = false) => {
-      if (res.headersSent) return
+    const send = (status: number, payload: unknown, closeConn = false, onFlushed?: () => void) => {
+      if (res.headersSent || res.destroyed || res.writableEnded) return
       res.writeHead(status, {
         'content-type': 'application/json; charset=utf-8',
         ...(closeConn ? { connection: 'close' } : {})
       })
-      res.end(JSON.stringify(payload))
+      res.end(JSON.stringify(payload), onFlushed)
     }
     try {
       // 只接受本机非浏览器的调用：浏览器请求会带 Origin，Host 不是 127.0.0.1 的可能是 DNS 重绑定
       if (req.headers.origin) throw new HttpError(403, 'browser requests are not allowed')
-      if (!req.headers.host?.startsWith('127.0.0.1:')) throw new HttpError(403, 'bad host')
+      if (!expectedHost || req.headers.host !== expectedHost) throw new HttpError(403, 'bad host')
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       if (url.pathname === '/health') return send(200, { ok: true, pid: process.pid })
       if (!sameToken(String(req.headers['x-flyingdraws-token'] ?? ''), token)) throw new HttpError(401, 'bad token')
@@ -96,8 +97,21 @@ export async function startDaemon(
       send(200, await handler(body, { signal: aborter.signal }))
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500
-      if (status === 413) res.once('finish', () => req.destroy())
-      send(status, { error: err instanceof Error ? err.message : String(err) }, status === 413)
+      let onFlushed: (() => void) | undefined
+      if (status === 413) {
+        req.pause()
+        onFlushed = () => {
+          const socket = req.socket
+          if (!socket || socket.destroyed) return
+          if (!socket.writableEnded) socket.end()
+          const timer = setTimeout(() => {
+            if (!socket.destroyed) socket.destroy()
+          }, 1000)
+          timer.unref()
+          socket.once('close', () => clearTimeout(timer))
+        }
+      }
+      send(status, { error: err instanceof Error ? err.message : String(err) }, status === 413, onFlushed)
     }
   })
   // 长轮询最多挂 60 秒，关掉 Node 默认的请求超时
@@ -109,6 +123,7 @@ export async function startDaemon(
     server.listen(0, '127.0.0.1', () => resolve())
   })
   const port = (server.address() as { port: number }).port
+  expectedHost = `127.0.0.1:${port}`
   const info: DaemonInfo = { port, token, pid: process.pid, startedAt: new Date().toISOString() }
   await mkdir(dirname(infoPath), { recursive: true })
   const tmpInfoPath = `${infoPath}.${process.pid}.tmp`

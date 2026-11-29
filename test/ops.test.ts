@@ -1109,3 +1109,27 @@ test('三次从同一椭圆扇出，六条箭头不穿过兄弟节点或新旧�
     }
   }
 })
+
+test('add_text 与 add_node 拒绝只传单边坐标或非有限坐标', () => {
+  const g = buildGraph(existing)
+  assert.throws(() => planOps([{ op: 'add_text', text: '缺 y', x: 100 }], g, ids()), /x and y must be provided together/)
+  assert.throws(() => planOps([{ op: 'add_text', text: '缺 x', y: 200 }], g, ids()), /x and y must be provided together/)
+  assert.throws(() => planOps([{ op: 'add_text', text: '非有限', x: NaN, y: 100 }], g, ids()), /x and y must be finite numbers/)
+  assert.throws(() => planOps([{ op: 'add_text', text: '无穷', x: 100, y: Infinity }], g, ids()), /x and y must be finite numbers/)
+  assert.throws(() => planOps([{ op: 'add_node', id: 'n_x', x: 100 }], g, ids()), /x and y must be provided together/)
+  assert.throws(() => planOps([{ op: 'add_node', id: 'n_y', y: 200 }], g, ids()), /x and y must be provided together/)
+  assert.throws(() => planOps([{ op: 'add_node', id: 'n_nan', x: Infinity, y: 0 }], g, ids()), /x and y must be finite numbers/)
+
+  const ok = planOps(
+    [
+      { op: 'add_node', id: 'n_ok', label: 'A', x: 50, y: 80 },
+      { op: 'add_text', text: '配对坐标', x: 120, y: 160 }
+    ],
+    g,
+    ids()
+  )
+  assert.equal(ok.nodes[0].x, 50)
+  assert.equal(ok.nodes[0].y, 80)
+  assert.equal(ok.texts[0].x, 120)
+  assert.equal(ok.texts[0].y, 160)
+})

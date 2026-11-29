@@ -115,6 +115,31 @@ test('提议里的改动预览标记框不进入底稿，接受后删掉也不�
   assert.deepEqual(diffProposal(b, accepted), [])
 })
 
+test('斜向小幅挪动（单轴不到 24px 但合位移 >= 24px）仍给出明确方向，绝不出现「往挪了」', () => {
+  const cases: [number, number, string][] = [
+    [18, 18, '往右下挪了'],
+    [-18, 18, '往左下挪了'],
+    [18, -18, '往右上挪了'],
+    [-18, -18, '往左上挪了'],
+    [17, 17, '往右下挪了'],
+    [24, 5, '往右挪了'],
+    [23.9, 3, '往右挪了']
+  ]
+  for (const [dx, dy, dir] of cases) {
+    let now = edit(scene(), 'b', { x: 400 + dx, y: 220 + dy })
+    now = edit(now, 'n', { x: 0 + dx, y: 320 + dy })
+    const line: DiffElement = { id: 'ln1', type: 'line', x: 100, y: 100, width: 80, height: 0, ...mark }
+    const lineBase = captureBaseline([line], 'p1')
+    const lineDiff = diffProposal(lineBase, [{ ...line, x: 100 + dx, y: 100 + dy }])
+    const out = diffProposal(baseline(), now)
+    assert.deepEqual(out, [`把节点「直接返回」${dir}`, `把文字「只缓存五分钟」${dir}`], `dx=${dx}, dy=${dy}`)
+    assert.deepEqual(lineDiff, [`把线条${dir}`], `line dx=${dx}, dy=${dy}`)
+    for (const msg of [...out, ...lineDiff]) assert.doesNotMatch(msg, /往挪了/)
+  }
+
+  assert.deepEqual(diffProposal(baseline(), edit(scene(), 'b', { x: 410, y: 230 })), [])
+})
+
 test('trace_image 提议里的普通线条按线条识别，删除或移动不误报成无文字节点', () => {
   const tracedLine: DiffElement = {
     id: 'ln1',

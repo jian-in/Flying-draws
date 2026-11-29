@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { FINISHED_KEEP, pickupHint, RequestHub, type DrawRequest, type Handoff, type Submission } from '../src/main/requests.ts'
+import { FINISHED_KEEP, FINISHED_PNG_KEEP, pickupHint, RequestHub, type DrawRequest, type Handoff, type Submission } from '../src/main/requests.ts'
 
 function sampleSubmission(overrides: Partial<Submission> = {}): Submission {
   return {
@@ -300,4 +300,45 @@ test('还在等用户回应的请求不会被清理，不管后面结束了多�
   hub.cancelAll()
   assert.equal(hub.waiting().length, 0)
   assert.equal(many.filter((id) => hub.get(id)).length, FINISHED_KEEP)
+})
+
+test('已结束请求仅保留最近 FINISHED_PNG_KEEP 条的 pngBase64，更早条目的 sceneJson/decision/changes/note 完整保留', async () => {
+  const hub = new RequestHub()
+  const ids: string[] = []
+  const total = FINISHED_PNG_KEEP + 3
+  for (let i = 0; i < total; i += 1) {
+    const req = hub.create(`第 ${i} 个提议`, `prop_${i}`, { b: i }, { p: i })
+    ids.push(req.id)
+    hub.submit(
+      sampleSubmission({
+        requestId: req.id,
+        decision: 'accepted',
+        changes: [`改动 ${i}`],
+        note: `附言 ${i}`,
+        sceneJson: JSON.stringify({ elements: [{ id: `el_${i}` }] }),
+        pngBase64: `PNG_PAYLOAD_${i}`
+      })
+    )
+  }
+
+  // 更早的 3 条应释放 pngBase64，但保留其他全部结果字段
+  for (let i = 0; i < total - FINISHED_PNG_KEEP; i += 1) {
+    const older = hub.get(ids[i])
+    assert.ok(older?.submission)
+    assert.equal(older.submission.pngBase64, null)
+    assert.equal(older.submission.decision, 'accepted')
+    assert.deepEqual(older.submission.changes, [`改动 ${i}`])
+    assert.equal(older.submission.note, `附言 ${i}`)
+    assert.equal(older.submission.sceneJson, JSON.stringify({ elements: [{ id: `el_${i}` }] }))
+  }
+
+  // 最新的 FINISHED_PNG_KEEP (2) 条完整保留 pngBase64
+  for (let i = total - FINISHED_PNG_KEEP; i < total; i += 1) {
+    const recent = hub.get(ids[i])
+    assert.ok(recent?.submission)
+    assert.equal(recent.submission.pngBase64, `PNG_PAYLOAD_${i}`)
+    const waited = await hub.wait({ requestId: ids[i] }, 10)
+    assert.equal(waited.status, 'submitted')
+    if (waited.status === 'submitted') assert.equal(waited.submission.pngBase64, `PNG_PAYLOAD_${i}`)
+  }
 })

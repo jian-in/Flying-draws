@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import http from 'node:http'
+import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -204,6 +205,17 @@ test('startDaemon：四个安全闸门（Origin 403、Host 403、Token 401、MAX
     })
     assert.equal(localhostRes.status, 403)
 
+    for (const forgedHost of [`127.0.0.1:123.evil`, `127.0.0.1:${info.port + 1}`, '127.0.0.1']) {
+      const forgedRes = await sendRaw({
+        headers: {
+          host: forgedHost,
+          'x-flyingdraws-token': info.token
+        }
+      })
+      assert.equal(forgedRes.status, 403, `expected 403 for Host ${forgedHost}`)
+      assert.match(String(forgedRes.body.error), /host/i)
+    }
+
     // 3. Token 闸门：缺失或错误的 x-flyingdraws-token 返回 401
     const missingTokenRes = await sendRaw({})
     assert.equal(missingTokenRes.status, 401)
@@ -235,6 +247,119 @@ test('startDaemon：四个安全闸门（Origin 403、Host 403、Token 401、MAX
     assert.equal(okRes.status, 200)
     assert.deepEqual(okRes.body, { ok: true, size: 2 })
     assert.equal(routeHits, 1)
+  } finally {
+    await close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('startDaemon：客户端断开后 handler 再 reject 或 resolve 不会抛出未处理响应异常', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'flyingdraws-daemon-'))
+  const infoPath = join(dir, 'daemon.json')
+  let triggerReject!: () => void
+  const { info, close } = await startDaemon(infoPath, {
+    '/slow-fail': (_body, ctx) =>
+      new Promise((_resolve, reject) => {
+        ctx.signal.addEventListener('abort', () => {
+          triggerReject = () => reject(Object.assign(new Error('request aborted'), { name: 'AbortError' }))
+        }, { once: true })
+      })
+  })
+  try {
+    const abort = new AbortController()
+    const req = http.request(
+      { host: '127.0.0.1', port: info.port, path: '/slow-fail', method: 'POST', headers: { 'x-flyingdraws-token': info.token, 'content-type': 'application/json', 'content-length': 2 }, signal: abort.signal },
+      () => {}
+    )
+    const errPromise = new Promise<Error>((resolve) => req.on('error', resolve))
+    req.end('{}')
+    for (let i = 0; i < 50 && !triggerReject; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+      if (i === 5) abort.abort()
+    }
+    assert.ok(triggerReject)
+    await errPromise
+    triggerReject()
+    await new Promise((r) => setTimeout(r, 30))
+  } finally {
+    await close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('startDaemon：多块流式超过 1 MiB 请求（fetch ReadableStream 与原始 TCP chunked）稳定返回 413 且服务保持健康', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'flyingdraws-daemon-'))
+  const infoPath = join(dir, 'daemon.json')
+  let routeHits = 0
+  const { info, close } = await startDaemon(infoPath, {
+    '/echo': async () => {
+      routeHits += 1
+      return { ok: true }
+    }
+  })
+
+  try {
+    // 1. fetch + ReadableStream（600 KiB + 500 KiB，间隔 15 ms）
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(new TextEncoder().encode(`{"data":"${'a'.repeat(600 * 1024)}`))
+        await new Promise((r) => setTimeout(r, 15))
+        controller.enqueue(new TextEncoder().encode(`${'b'.repeat(500 * 1024)}"}`))
+        controller.close()
+      }
+    })
+    const fetchRes = await fetch(`http://127.0.0.1:${info.port}/echo`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-flyingdraws-token': info.token
+      },
+      body: stream,
+      duplex: 'half'
+    } as RequestInit)
+    assert.equal(fetchRes.status, 413)
+    const fetchBody = (await fetchRes.json()) as { error?: string }
+    assert.match(String(fetchBody.error), /large/i)
+
+    // 2. 原始 TCP Transfer-Encoding: chunked（600 KiB + 500 KiB，间隔 15 ms）
+    const rawWire = await new Promise<string>((resolve, reject) => {
+      const sock = net.connect(info.port, '127.0.0.1', async () => {
+        sock.write(
+          `POST /echo HTTP/1.1\r\nHost: 127.0.0.1:${info.port}\r\n` +
+            `x-flyingdraws-token: ${info.token}\r\n` +
+            `Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`
+        )
+        const c1 = Buffer.from(`{"data":"${'a'.repeat(600 * 1024)}`)
+        sock.write(`${c1.length.toString(16)}\r\n`)
+        sock.write(c1)
+        sock.write('\r\n')
+        await new Promise((r) => setTimeout(r, 15))
+        if (!sock.destroyed && sock.writable) {
+          const c2 = Buffer.from(`${'b'.repeat(500 * 1024)}"}`)
+          sock.write(`${c2.length.toString(16)}\r\n`)
+          sock.write(c2)
+          sock.write('\r\n')
+        }
+      })
+      const chunks: Buffer[] = []
+      sock.on('data', (d) => chunks.push(d))
+      sock.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+      sock.on('error', (err) => {
+        const partial = Buffer.concat(chunks).toString('utf8')
+        if (partial) resolve(partial)
+        else reject(err)
+      })
+    })
+    assert.match(rawWire, /^HTTP\/1\.1 413 /)
+    assert.match(rawWire, /"error":"body too large"/)
+
+    assert.equal(routeHits, 0)
+
+    // 3. /health 仍正常返回 200
+    const healthRes = await fetch(`http://127.0.0.1:${info.port}/health`)
+    assert.equal(healthRes.status, 200)
+    const healthBody = (await healthRes.json()) as { ok?: boolean }
+    assert.equal(healthBody.ok, true)
   } finally {
     await close()
     rmSync(dir, { recursive: true, force: true })

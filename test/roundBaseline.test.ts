@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { AgentService, planSnapshotRetention } from '../src/main/agent.ts'
-import { captureRoundBaseline, collectRoundChanges, LARGE_UNTRACKED_BYTES, parseTreeDiff, pruneRoundSnapshots, roundPatch, storeKey } from '../src/main/roundBaseline.ts'
+import { captureRoundBaseline, collectRoundChanges, LARGE_UNTRACKED_BYTES, measureUntrackedPaths, parseTreeDiff, PATCH_LIMIT, PLAIN_MAX_BYTES, pruneRoundSnapshots, roundPatch, storeKey } from '../src/main/roundBaseline.ts'
 import type { AgentRun, AgentWorkItem } from '../src/shared/agent.ts'
 
 const git = (cwd: string, ...args: string[]) =>
@@ -362,6 +362,118 @@ test('普通文件夹包住了应用数据目录时，快照不把快照库自�
     await writeFile(join(dir, 'note.txt'), 'hi again\n')
     const changes = await collectRoundChanges(baseline!, store)
     assert.deepEqual(changes.files.map(f => f.path), ['note.txt'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('E1-09: roundPatch 流式截断超大差异（超过 64 MiB 不崩）且不切裂 UTF-16 代理对', async () => {
+  const { dir, repo, store } = await makeRepo()
+  try {
+    const baseline = await captureRoundBaseline(repo, store)
+    assert.ok(baseline)
+    // 两个各 35 MiB 的未跟踪文本文件：都 <= LARGE_UNTRACKED_BYTES，合计 > 64 MiB，旧 execFile maxBuffer 会直接崩溃
+    const chunkLine = `${'A'.repeat(127)}\n`
+    const fileBytes = 35 * 1024 * 1024
+    const bigText = chunkLine.repeat(Math.ceil(fileBytes / chunkLine.length)).slice(0, fileBytes)
+    await writeFile(join(repo, 'big1.txt'), bigText)
+    await writeFile(join(repo, 'big2.txt'), bigText)
+
+    const changes = await collectRoundChanges(baseline, store)
+    assert.equal(changes.total, 2)
+    const patch = await roundPatch(changes, store)
+    assert.match(patch, /…（差异过长，只显示前 300 KB）$/)
+    const lastChar = patch.charCodeAt(patch.length - 1)
+    assert.ok(!(lastChar >= 0xd800 && lastChar <= 0xdbff))
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+test('E1-09: roundPatch 截断落在 4 字节 emoji 代理对中间时不产生孤立代理码元或 U+FFFD', async () => {
+  const { dir, repo, store } = await makeRepo()
+  try {
+    const baseline = await captureRoundBaseline(repo, store)
+    assert.ok(baseline)
+    const emojiLine = `${'😀'.repeat(100)}\n`
+    const content = emojiLine.repeat(Math.ceil((PATCH_LIMIT * 2) / emojiLine.length))
+    await writeFile(join(repo, 'emoji.txt'), content)
+    const changes = await collectRoundChanges(baseline, store)
+    const patch = await roundPatch(changes, store, 'emoji.txt')
+    assert.match(patch, /…（差异过长，只显示前 300 KB）$/)
+    assert.ok(!patch.includes('\uFFFD'), 'UTF-8 流式解码不应把多字节字符拆坏')
+    for (let i = 0; i < patch.length; i++) {
+      const code = patch.charCodeAt(i)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = patch.charCodeAt(i + 1)
+        assert.ok(next >= 0xdc00 && next <= 0xdfff, `索引 ${i} 出现孤立高位代理码元`)
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+test('E1-09: pruneRoundSnapshots 单个快照库损坏或锁死时跳过，不影响其他快照库回收', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fd-prune-isolate-'))
+  try {
+    const repoA = join(dir, 'repoA')
+    const repoB = join(dir, 'repoB')
+    const store = join(dir, 'store')
+    for (const r of [repoA, repoB]) {
+      await mkdir(r, { recursive: true })
+      git(r, 'init', '-q')
+      await writeFile(join(r, 'f.txt'), 'v1\n')
+      git(r, 'add', '-A')
+      git(r, 'commit', '-qm', 'init')
+    }
+    const baseA = await captureRoundBaseline(repoA, store)
+    const baseB = await captureRoundBaseline(repoB, store)
+    await writeFile(join(repoA, 'f.txt'), 'v2\n')
+    await writeFile(join(repoB, 'f.txt'), 'v2\n')
+    const chgA = await collectRoundChanges(baseA!, store)
+    const chgB = await collectRoundChanges(baseB!, store)
+
+    // 破坏 repoA 对应快照库目录（把 HEAD 写成一个非空目录，导致 ensureStore/git gc 彻底报错）
+    const storeA = join(store, storeKey(chgA.root))
+    await unlink(join(storeA, 'HEAD'))
+    await mkdir(join(storeA, 'HEAD', 'nested'), { recursive: true })
+    await writeFile(join(storeA, 'config'), 'not-a-git-config\n')
+
+    // repoB 设为过期（不在 live 名单内）且 graceMs=0，验证 repoA 报错不会中断 repoB 的回收
+    const res = await pruneRoundSnapshots(store, [{ root: chgA.root, trees: [chgA.before, chgA.after] }], { graceMs: 0 })
+    assert.equal(res.removedStores, 1)
+    assert.equal(existsSync(join(store, storeKey(chgB.root))), false, 'repoB 快照库应被正常清理')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+test('E1-13: plain 模式深层嵌套文件修改能准确捕获且受 PLAIN_MAX_BYTES 早期中止保护', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fd-plain-nested-'))
+  const work = join(dir, 'work')
+  const store = join(dir, 'store')
+  try {
+    const deepDir = join(work, 'a', 'b', 'c', 'd')
+    await mkdir(deepDir, { recursive: true })
+    await writeFile(join(deepDir, 'target.txt'), 'v1\n')
+    const baseline = await captureRoundBaseline(work, store)
+    assert.ok(baseline)
+    await writeFile(join(deepDir, 'target.txt'), 'v2-updated\n')
+    const changes = await collectRoundChanges(baseline, store)
+    assert.deepEqual(changes.files.map(f => `${f.status} ${f.path}`), ['modified a/b/c/d/target.txt'])
+
+    // 验证 measureUntrackedPaths 在 plain 模式下超过 PLAIN_MAX_BYTES 立即中止，不遍历后续路径
+    let statCalls = 0
+    const paths = Array.from({ length: 200 }, (_, i) => `file-${i}.bin`)
+    await assert.rejects(
+      measureUntrackedPaths(work, paths, true, async () => {
+        statCalls++
+        return 40 * 1024 * 1024 // 每个 40 MiB，约 26 个即超过 1 GiB
+      }),
+      /超过 1 GB/
+    )
+    assert.ok(statCalls < 80, `应在超过上限后尽早中止（实际 stat 次数: ${statCalls}）`)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

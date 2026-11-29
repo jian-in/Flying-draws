@@ -1,6 +1,8 @@
 // 等待用户回应的请求、收件箱和递画笔交接的持久化与启动恢复（不依赖 Electron，可独立测试）
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { DEFAULT_BOARD_ID, boardFilePath, isValidBoardId } from './boards.ts'
 import type { DiffElement } from './diff.ts'
 import type { DrawRequest, Handoff, RequestHub, Submission } from './requests.ts'
@@ -11,6 +13,30 @@ export interface PendingIo {
   readFileSync: typeof readFileSync
   writeFileSync: typeof writeFileSync
   renameSync: typeof renameSync
+  readdirSync?: (path: string) => string[]
+  rmSync?: typeof rmSync
+  mkdir?: (path: string, options?: { recursive?: boolean }) => Promise<unknown>
+  readFile?: (path: string, encoding: BufferEncoding) => Promise<string>
+  writeFile?: (path: string, data: string, encoding: BufferEncoding) => Promise<void>
+  rename?: (from: string, to: string) => Promise<void>
+  unlink?: (path: string) => Promise<void>
+  readdir?: (path: string) => Promise<string[]>
+}
+
+type ResolvedPendingIo = {
+  existsSync: typeof existsSync
+  mkdirSync: typeof mkdirSync
+  readFileSync: typeof readFileSync
+  writeFileSync: typeof writeFileSync
+  renameSync: typeof renameSync
+  readdirSync: (path: string) => string[]
+  rmSync: typeof rmSync
+  mkdir: (path: string, options?: { recursive?: boolean }) => Promise<unknown>
+  readFile: (path: string, encoding: BufferEncoding) => Promise<string>
+  writeFile: (path: string, data: string, encoding: BufferEncoding) => Promise<void>
+  rename: (from: string, to: string) => Promise<void>
+  unlink: (path: string) => Promise<void>
+  readdir: (path: string) => Promise<string[]>
 }
 
 export interface PendingStoreDeps {
@@ -21,6 +47,29 @@ export interface PendingStoreDeps {
   getHub: (boardId: string) => RequestHub
   onRequestRestored?: (requestId: string, boardId: string) => void
   io?: Partial<PendingIo>
+}
+
+const BLOB_DIR_NAME = 'pending-blobs'
+const BLOB_HASH_RE = /^[0-9a-f]{40}$/
+const BLOB_FILE_RE = /^([0-9a-f]{40})\.b64$/
+
+type StoredSubmission = Omit<Submission, 'pngBase64'> & { pngBase64: string | null; pngBlob?: string | null }
+type StoredHandoff = Omit<Handoff, 'pngBase64'> & { pngBase64: string | null; pngBlob?: string | null }
+
+interface PendingSnapshot {
+  key: string
+  payload: {
+    version: 2
+    boards: Record<string, DrawRequest[]>
+    inbox?: Record<string, StoredSubmission[]>
+    handoffs?: Record<string, StoredHandoff[]>
+  }
+  blobsToWrite: Map<string, string>
+  referencedBlobs: Set<string>
+}
+
+function sha1Hex(data: string): string {
+  return createHash('sha1').update(data).digest('hex')
 }
 
 export function pendingStateKey(
@@ -48,28 +97,79 @@ export function pendingStateKey(
 
 /**
  * 管理 pending.json 的原子落盘与启动恢复。
- * restore() 期间抑制 hub.onChange 触发的中途落盘，避免多画板恢复到一半时覆盖掉尚未恢复的画板；
- * persist() 仅在原子 renameSync 成功后更新 lastPendingKey，保证磁盘写入失败后可重试。
+ * 正常变更走单飞合并异步写盘（不阻塞主进程/UI）；应用退出走 flushSync() 同步兜底，
+ * 并通过 syncEpoch 防止在途异步写入覆盖更新的同步落盘；大体积 PNG 截图外置到 pending-blobs/*.b64。
  */
 export class PendingStore {
   private readonly deps: PendingStoreDeps
-  private readonly fs: PendingIo
+  private readonly fs: ResolvedPendingIo
   private lastPendingKey = '#'
   private restoring = false
+  private syncEpoch = 0
+  private tmpSeq = 0
+  private writingPromise: Promise<void> | null = null
+  private dirty = false
 
   constructor(deps: PendingStoreDeps) {
     this.deps = deps
+    const customIo = deps.io
     this.fs = {
-      existsSync: deps.io?.existsSync ?? existsSync,
-      mkdirSync: deps.io?.mkdirSync ?? mkdirSync,
-      readFileSync: deps.io?.readFileSync ?? readFileSync,
-      writeFileSync: deps.io?.writeFileSync ?? writeFileSync,
-      renameSync: deps.io?.renameSync ?? renameSync
+      existsSync: customIo?.existsSync ?? existsSync,
+      mkdirSync: customIo?.mkdirSync ?? mkdirSync,
+      readFileSync: customIo?.readFileSync ?? readFileSync,
+      writeFileSync: customIo?.writeFileSync ?? writeFileSync,
+      renameSync: customIo?.renameSync ?? renameSync,
+      readdirSync: customIo?.readdirSync ?? ((p: string) => readdirSync(p)),
+      rmSync: customIo?.rmSync ?? rmSync,
+      mkdir:
+        customIo?.mkdir ??
+        (customIo?.mkdirSync
+          ? async (path, options) => customIo.mkdirSync!(path, options)
+          : (path, options) => mkdir(path, options)),
+      readFile:
+        customIo?.readFile ??
+        (customIo?.readFileSync
+          ? async (path, encoding) => String(customIo.readFileSync!(path, encoding))
+          : (path, encoding) => readFile(path, encoding)),
+      writeFile:
+        customIo?.writeFile ??
+        (customIo?.writeFileSync
+          ? async (path, data, encoding) => {
+              customIo.writeFileSync!(path, data, encoding)
+            }
+          : (path, data, encoding) => writeFile(path, data, encoding)),
+      rename:
+        customIo?.rename ??
+        (customIo?.renameSync
+          ? async (from, to) => {
+              customIo.renameSync!(from, to)
+            }
+          : (from, to) => rename(from, to)),
+      unlink:
+        customIo?.unlink ??
+        (customIo?.rmSync
+          ? async (path) => {
+              customIo.rmSync!(path, { force: true })
+            }
+          : (path) => unlink(path)),
+      readdir:
+        customIo?.readdir ??
+        (customIo?.readdirSync
+          ? async (path) => customIo.readdirSync!(path)
+          : (path) => readdir(path))
     }
   }
 
-  persist(): void {
-    if (this.restoring) return
+  private blobsDir(): string {
+    return join(dirname(this.deps.pendingPath), BLOB_DIR_NAME)
+  }
+
+  private nextTmpPath(basePath: string): string {
+    this.tmpSeq += 1
+    return `${basePath}.${process.pid}.${this.tmpSeq}.tmp`
+  }
+
+  private captureSnapshot(): PendingSnapshot {
     const boards: Record<string, DrawRequest[]> = {}
     const inbox: Record<string, Submission[]> = {}
     const handoffs: Record<string, Handoff[]> = {}
@@ -82,37 +182,221 @@ export class PendingStore {
       if (queuedPasses.length) handoffs[id] = queuedPasses
     }
     const key = pendingStateKey(boards, inbox, handoffs)
-    if (key === this.lastPendingKey) return // 只是有 agent 开始或结束等待，请求和收件箱本身没变
-    try {
-      this.fs.mkdirSync(dirname(this.deps.pendingPath), { recursive: true })
-      const tmp = `${this.deps.pendingPath}.tmp`
-      const payload = {
+    const blobsToWrite = new Map<string, string>()
+    const referencedBlobs = new Set<string>()
+    const externalize = <T extends { pngBase64: string | null }>(item: T): Omit<T, 'pngBase64'> & { pngBase64: null; pngBlob?: string } => {
+      if (typeof item.pngBase64 === 'string' && item.pngBase64.length > 0) {
+        const hash = sha1Hex(item.pngBase64)
+        referencedBlobs.add(hash)
+        if (!blobsToWrite.has(hash)) blobsToWrite.set(hash, item.pngBase64)
+        return { ...item, pngBase64: null, pngBlob: hash }
+      }
+      return { ...item, pngBase64: null }
+    }
+
+    const storedInbox: Record<string, StoredSubmission[]> = {}
+    for (const [id, list] of Object.entries(inbox)) {
+      storedInbox[id] = list.map((item) => externalize(item))
+    }
+    const storedHandoffs: Record<string, StoredHandoff[]> = {}
+    for (const [id, list] of Object.entries(handoffs)) {
+      storedHandoffs[id] = list.map((item) => externalize(item))
+    }
+
+    return {
+      key,
+      payload: {
         version: 2,
         boards,
-        ...(Object.keys(inbox).length ? { inbox } : {}),
-        ...(Object.keys(handoffs).length ? { handoffs } : {})
+        ...(Object.keys(storedInbox).length ? { inbox: storedInbox } : {}),
+        ...(Object.keys(storedHandoffs).length ? { handoffs: storedHandoffs } : {})
+      },
+      blobsToWrite,
+      referencedBlobs
+    }
+  }
+
+  private async writeSnapshotAsync(snap: PendingSnapshot, epoch: number): Promise<void> {
+    if (epoch !== this.syncEpoch) return
+    const blobsDir = this.blobsDir()
+    if (snap.blobsToWrite.size > 0) {
+      await this.fs.mkdir(blobsDir, { recursive: true })
+      for (const [hash, data] of snap.blobsToWrite) {
+        if (epoch !== this.syncEpoch) return
+        const blobPath = join(blobsDir, `${hash}.b64`)
+        if (this.fs.existsSync(blobPath)) continue
+        const blobTmp = this.nextTmpPath(blobPath)
+        try {
+          await this.fs.writeFile(blobTmp, data, 'utf8')
+          if (epoch !== this.syncEpoch) {
+            await this.fs.unlink(blobTmp).catch(() => undefined)
+            return
+          }
+          await this.fs.rename(blobTmp, blobPath)
+        } catch (err) {
+          await this.fs.unlink(blobTmp).catch(() => undefined)
+          throw err
+        }
       }
-      // 同步原子写盘，保证应用被强杀前已落盘且不留半截文件
-      this.fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8')
+    }
+
+    if (epoch !== this.syncEpoch) return
+    await this.fs.mkdir(dirname(this.deps.pendingPath), { recursive: true })
+    if (epoch !== this.syncEpoch) return
+    const tmp = this.nextTmpPath(this.deps.pendingPath)
+    try {
+      await this.fs.writeFile(tmp, JSON.stringify(snap.payload), 'utf8')
+      if (epoch !== this.syncEpoch) {
+        await this.fs.unlink(tmp).catch(() => undefined)
+        return
+      }
+      await this.fs.rename(tmp, this.deps.pendingPath)
+    } catch (err) {
+      await this.fs.unlink(tmp).catch(() => undefined)
+      throw err
+    }
+
+    if (epoch !== this.syncEpoch) return
+    this.lastPendingKey = snap.key
+    await this.gcBlobsAsync(snap.referencedBlobs, epoch)
+  }
+
+  private writeSnapshotSync(snap: PendingSnapshot): void {
+    const blobsDir = this.blobsDir()
+    if (snap.blobsToWrite.size > 0) {
+      this.fs.mkdirSync(blobsDir, { recursive: true })
+      for (const [hash, data] of snap.blobsToWrite) {
+        const blobPath = join(blobsDir, `${hash}.b64`)
+        if (this.fs.existsSync(blobPath)) continue
+        const blobTmp = this.nextTmpPath(blobPath)
+        try {
+          this.fs.writeFileSync(blobTmp, data, 'utf8')
+          this.fs.renameSync(blobTmp, blobPath)
+        } catch (err) {
+          try {
+            this.fs.rmSync(blobTmp, { force: true })
+          } catch {}
+          throw err
+        }
+      }
+    }
+
+    this.fs.mkdirSync(dirname(this.deps.pendingPath), { recursive: true })
+    const tmp = this.nextTmpPath(this.deps.pendingPath)
+    try {
+      this.fs.writeFileSync(tmp, JSON.stringify(snap.payload), 'utf8')
       this.fs.renameSync(tmp, this.deps.pendingPath)
-      this.lastPendingKey = key
+    } catch (err) {
+      try {
+        this.fs.rmSync(tmp, { force: true })
+      } catch {}
+      throw err
+    }
+    this.lastPendingKey = snap.key
+    this.gcBlobsSync(snap.referencedBlobs)
+  }
+
+  private async gcBlobsAsync(referencedBlobs: ReadonlySet<string>, epoch: number): Promise<void> {
+    const blobsDir = this.blobsDir()
+    if (!this.fs.existsSync(blobsDir)) return
+    try {
+      const entries = await this.fs.readdir(blobsDir)
+      for (const name of entries) {
+        if (epoch !== this.syncEpoch) return
+        if (typeof name !== 'string') continue
+        const match = BLOB_FILE_RE.exec(name)
+        if (!match || referencedBlobs.has(match[1])) continue
+        await this.fs.unlink(join(blobsDir, name)).catch(() => undefined)
+      }
+    } catch {
+      // 忽略清理期间的瞬时读写错误
+    }
+  }
+
+  private gcBlobsSync(referencedBlobs: ReadonlySet<string>): void {
+    const blobsDir = this.blobsDir()
+    if (!this.fs.existsSync(blobsDir)) return
+    try {
+      const entries = this.fs.readdirSync(blobsDir)
+      for (const name of entries) {
+        if (typeof name !== 'string') continue
+        const match = BLOB_FILE_RE.exec(name)
+        if (!match || referencedBlobs.has(match[1])) continue
+        try {
+          this.fs.rmSync(join(blobsDir, name), { force: true })
+        } catch {}
+      }
+    } catch {}
+  }
+
+  private async runPersistLoop(): Promise<void> {
+    await Promise.resolve()
+    while (this.dirty) {
+      this.dirty = false
+      const epoch = this.syncEpoch
+      const snap = this.captureSnapshot()
+      if (snap.key === this.lastPendingKey) continue
+      try {
+        await this.writeSnapshotAsync(snap, epoch)
+      } catch (err) {
+        console.error('[flyingdraws] could not save pending requests:', err)
+      }
+    }
+  }
+
+  persist(): Promise<void> {
+    if (this.restoring) return Promise.resolve()
+    this.dirty = true
+    if (!this.writingPromise) {
+      this.writingPromise = this.runPersistLoop().finally(() => {
+        this.writingPromise = null
+      })
+    }
+    return this.writingPromise
+  }
+
+  flush(): Promise<void> {
+    return this.persist()
+  }
+
+  flushSync(): void {
+    if (this.restoring) return
+    this.syncEpoch += 1
+    this.dirty = false
+    const snap = this.captureSnapshot()
+    if (snap.key === this.lastPendingKey) return
+    try {
+      this.writeSnapshotSync(snap)
     } catch (err) {
       console.error('[flyingdraws] could not save pending requests:', err)
     }
   }
 
+  private rehydratePng(item: { pngBase64?: unknown; pngBlob?: unknown }): string | null {
+    if (typeof item.pngBase64 === 'string' && item.pngBase64.length > 0) return item.pngBase64
+    if (typeof item.pngBlob === 'string' && BLOB_HASH_RE.test(item.pngBlob)) {
+      try {
+        const data = this.fs.readFileSync(join(this.blobsDir(), `${item.pngBlob}.b64`), 'utf8')
+        return data.length > 0 ? data : null
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+
   restore(): void {
     let perBoard: Record<string, DrawRequest[]> = {}
-    let perInbox: Record<string, Submission[]> = {}
-    let perHandoffs: Record<string, Handoff[]> = {}
+    let perInbox: Record<string, StoredSubmission[]> = {}
+    let perHandoffs: Record<string, StoredHandoff[]> = {}
     try {
       const raw = JSON.parse(this.fs.readFileSync(this.deps.pendingPath, 'utf8')) as {
         version?: number
         board?: string
         requests?: DrawRequest[]
         boards?: Record<string, DrawRequest[]>
-        inbox?: Record<string, Submission[]>
-        handoffs?: Record<string, Handoff[]>
+        inbox?: Record<string, StoredSubmission[]>
+        handoffs?: Record<string, StoredHandoff[]>
       }
       if (raw.version === 2) {
         if (raw.boards && typeof raw.boards === 'object') perBoard = raw.boards
@@ -164,10 +448,18 @@ export class PendingStore {
             (r.kind !== 'proposal' ||
               (typeof r.proposalId === 'string' && r.proposalId && (proposalsOnBoard === null || proposalsOnBoard.has(r.proposalId))))
         )
-        const usableInbox = savedInbox.filter((s) => s && typeof s.sceneJson === 'string' && typeof s.at === 'string')
-        const usableHandoffs = savedHandoffs.filter(
-          (h) => h && typeof h.from === 'string' && typeof h.sceneJson === 'string' && typeof h.at === 'string'
-        )
+        const usableInbox: Submission[] = savedInbox
+          .filter((s) => s && typeof s.sceneJson === 'string' && typeof s.at === 'string')
+          .map((s) => {
+            const { pngBlob: _blob, ...rest } = s
+            return { ...rest, pngBase64: this.rehydratePng(s) }
+          })
+        const usableHandoffs: Handoff[] = savedHandoffs
+          .filter((h) => h && typeof h.from === 'string' && typeof h.sceneJson === 'string' && typeof h.at === 'string')
+          .map((h) => {
+            const { pngBlob: _blob, ...rest } = h
+            return { ...rest, pngBase64: this.rehydratePng(h) }
+          })
         if (!usable.length && !usableInbox.length && !usableHandoffs.length) continue
         if (usable.length) restoredBoards[boardId] = usable
         if (usableInbox.length) restoredInbox[boardId] = usableInbox

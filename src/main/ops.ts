@@ -9,7 +9,7 @@
 import dagre from '@dagrejs/dagre'
 // 带 .ts 后缀：单元测试是用 node 直接跑这些文件的，node 不会自己补后缀
 import { AUTO_TEXT_MAX_W, containerHeightFor, containerWidthFor, exitPoint, type ShapeBox } from './geometry.ts'
-import { bboxOf, type Bbox, type SceneElement, type SemanticGraph } from './semantic.ts'
+import { bboxOf, buildGraph, summarize, type Bbox, type SceneElement, type SceneFile, type SemanticGraph } from './semantic.ts'
 
 export interface FingerprintElement extends SceneElement {
   version?: number
@@ -665,6 +665,15 @@ function styleProps(op: StyleProps, where: string): Omit<PlannedStyle, 'elementI
   return out
 }
 
+function optionalCoords(x: unknown, y: unknown, where: string): { x: number; y: number } | null {
+  const hasX = x !== undefined && x !== null
+  const hasY = y !== undefined && y !== null
+  if (hasX !== hasY) throw new OpsError(`${where}: x and y must be provided together`)
+  if (!hasX) return null
+  if (!isFiniteNumber(x) || !isFiniteNumber(y)) throw new OpsError(`${where}: x and y must be finite numbers`)
+  return { x, y }
+}
+
 const MOVE_LIMIT = 1e6
 const MOVE_SIDES: readonly MoveSide[] = ['right', 'left', 'below', 'above']
 type MovePosition =
@@ -784,8 +793,9 @@ export function planOps(
     const shape: NodeShape = op.shape ?? 'rectangle'
     if (!['rectangle', 'ellipse', 'diamond'].includes(shape)) throw new OpsError(`ops[${i}]: unknown shape "${String(op.shape)}"`)
     const label = cleanLabel(op.label)
-    const placed = isFiniteNumber(op.x) && isFiniteNumber(op.y)
-    const node: PlannedNode = { key, elementId: newId(), shape, label, x: placed ? op.x! : 0, y: placed ? op.y! : 0, ...nodeSize(shape, label) }
+    const coords = optionalCoords(op.x, op.y, `ops[${i}]`)
+    const placed = coords !== null
+    const node: PlannedNode = { key, elementId: newId(), shape, label, x: coords ? coords.x : 0, y: coords ? coords.y : 0, ...nodeSize(shape, label) }
     if (!placed) auto.add(key)
     nodes.push(node)
     byKey.set(key, node)
@@ -989,14 +999,15 @@ export function planOps(
     } else if (op.op === 'add_text') {
       const text = String(op.text ?? '').trim()
       if (!text) throw new OpsError(`ops[${i}]: add_text needs "text"`)
-      const placed = isFiniteNumber(op.x) && isFiniteNumber(op.y)
+      const coords = optionalCoords(op.x, op.y, `ops[${i}]`)
+      const placed = coords !== null
       const near = String(op.near ?? '').trim()
       if (placed && near && !byKey.has(near)) requireSettledRef(near, `ops[${i}].near`)
       textOps.push({
         text,
         near: !placed && near ? check(near, `ops[${i}].near`) : null,
-        x: placed ? op.x! : null,
-        y: placed ? op.y! : null
+        x: coords ? coords.x : null,
+        y: coords ? coords.y : null
       })
     } else if (op.op === 'trace_image') {
       requireSettledRef(String(op.image ?? '').trim(), `ops[${i}].image`)
@@ -1633,6 +1644,152 @@ export function toProposalPlan(
         ))
       } : {}),
       markers: markers.map(({ frameId, targets, summary }) => ({ frameId, targets, summary }))
+    }
+  }
+}
+
+export function abortError(): Error {
+  return Object.assign(new Error('request aborted'), { name: 'AbortError' })
+}
+
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError()
+}
+
+export function createWriteSerializer() {
+  let chain: Promise<unknown> = Promise.resolve()
+  const run = <T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
+    if (signal?.aborted) return Promise.reject(abortError())
+    const step = () => {
+      throwIfAborted(signal)
+      return fn()
+    }
+    const pending = chain.then(step, step)
+    chain = pending.catch(() => undefined)
+    if (!signal) return pending
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(abortError())
+      signal.addEventListener('abort', onAbort, { once: true })
+      pending.then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(value)
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort)
+          reject(err)
+        }
+      )
+    })
+  }
+  return {
+    run,
+    get chain() {
+      return chain
+    }
+  }
+}
+
+const SHORT_ID_RE = /^[NTSI]\d+$/
+
+export function collectShortIdRefs(ops: readonly DrawOp[]): string[] {
+  const newNodeIds = new Set<string>()
+  for (const op of ops) {
+    if (op && typeof op === 'object' && op.op === 'add_node') {
+      const key = String(op.id ?? '').trim()
+      if (key) newNodeIds.add(key)
+    }
+  }
+  const refs = new Set<string>()
+  const addIfShort = (raw: unknown) => {
+    if (typeof raw !== 'string') return
+    const trimmed = raw.trim()
+    if (SHORT_ID_RE.test(trimmed) && !newNodeIds.has(trimmed)) refs.add(trimmed)
+  }
+  for (const op of ops) {
+    if (!op || typeof op !== 'object') continue
+    switch (op.op) {
+      case 'add_edge':
+      case 'update_edge':
+      case 'delete_edge':
+        addIfShort(op.from)
+        addIfShort(op.to)
+        break
+      case 'add_text':
+        addIfShort(op.near)
+        break
+      case 'move':
+        addIfShort(op.id)
+        addIfShort(op.near)
+        break
+      case 'update_node':
+      case 'delete_node':
+      case 'update_text':
+      case 'delete_text':
+      case 'delete_strokes':
+        addIfShort(op.id)
+        break
+      case 'set_style':
+        addIfShort(op.id)
+        addIfShort(op.from)
+        addIfShort(op.to)
+        break
+      case 'trace_image':
+        addIfShort(op.image)
+        break
+    }
+  }
+  return [...refs]
+}
+
+export function unrecordedShortIdConflictMessage(
+  ops: readonly DrawOp[],
+  base: number,
+  ver: number,
+  hasRecord: boolean
+): string | null {
+  if (base === ver || hasRecord || !ops.length) return null
+  if (!collectShortIdRefs(ops).length) return null
+  return Number.isFinite(base)
+    ? `The canvas has no record of version ${base} (the app may have restarted, or that read is too old), so node ids like N1 cannot be trusted.`
+    : 'These ops refer to or modify elements already on the canvas, so base_version is required.'
+}
+
+export type SceneDescribeInput = string | { elements?: unknown[]; files?: Record<string, unknown> | null }
+
+export function describeSceneData(
+  sceneInput: SceneDescribeInput,
+  ver: number,
+  opts: { format: string; image: 'auto' | 'always' | 'never' },
+  png: string | null,
+  boardId: string,
+  viewer: string | null = null,
+  precomputedGraph?: SemanticGraph
+) {
+  const scene = (typeof sceneInput === 'string' ? JSON.parse(sceneInput) : sceneInput) as {
+    elements?: FingerprintElement[]
+    files?: Record<string, SceneFile> | null
+  }
+  const elements = (scene.elements ?? []) as FingerprintElement[]
+  const graph = precomputedGraph ?? buildGraph(elements as SceneElement[], scene.files ?? null)
+  let summary = summarize(graph, { board: boardId, version: ver, viewer })
+  const wantImage = opts.image === 'always' || (opts.image === 'auto' && graph.needsImage)
+  const attached = wantImage && Boolean(png)
+  if (graph.needsImage) {
+    summary += attached
+      ? '\n提示：有文字描述不了的内容（手写、涂鸦、图片或线条），已附画布截图。'
+      : '\n提示：有文字描述不了的内容（手写、涂鸦、图片或线条），需要的话用 image: "always" 再读一次拿截图。'
+  }
+  return {
+    elements,
+    graph,
+    result: {
+      board: boardId,
+      version: ver,
+      summary,
+      graph: opts.format === 'graph' ? graph : undefined,
+      needs_image: graph.needsImage,
+      image_png_base64: attached ? png : null
     }
   }
 }

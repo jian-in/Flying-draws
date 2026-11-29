@@ -1,8 +1,8 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, dialog } from 'electron'
 import { createDaemonLifecycle, startDaemon } from './daemon'
-import { daemonInfoPath } from './paths'
+import { daemonInfoPath, TEST_INSTANCE } from './paths'
 import { agent, quitting, setQuitting } from './context'
-import { restorePending } from './boardState'
+import { flushPendingSync, restorePending } from './boardState'
 import { tray, createTray, bringToFront, createWindow, closeLibraryWindow } from './window'
 import { routes } from './routes'
 import './ipcHandlers'
@@ -13,9 +13,15 @@ import './ipcHandlers'
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', () => bringToFront())
-
   const daemon = createDaemonLifecycle()
+
+  app.on('second-instance', () => {
+    const show = () => {
+      if (!quitting && !daemon.isQuitting()) bringToFront()
+    }
+    if (app.isReady()) show()
+    else void app.whenReady().then(show).catch(() => undefined)
+  })
 
   app.whenReady().then(async () => {
     if (daemon.isQuitting()) return
@@ -23,9 +29,19 @@ if (!app.requestSingleInstanceLock()) {
     createWindow()
     createTray()
     await daemon.start(() => startDaemon(daemonInfoPath, routes))
+  }).catch(async (error) => {
+    console.error('[flyingdraws] startup failed:', error)
+    setQuitting(true)
+    await daemon.closeOnQuit()?.catch(() => undefined)
+    if (!TEST_INSTANCE) {
+      const detail = error instanceof Error ? error.stack || error.message : String(error)
+      dialog.showErrorBox('Flying draws 启动失败', detail)
+    }
+    app.exit(1)
   })
 
   app.on('activate', () => {
+    if (!app.isReady() || quitting || daemon.isQuitting()) return
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
 
@@ -38,6 +54,7 @@ if (!app.requestSingleInstanceLock()) {
     setQuitting(true)
     daemon.markQuitting()
     closeLibraryWindow()
+    flushPendingSync()
   })
 
   let engineClosing = false

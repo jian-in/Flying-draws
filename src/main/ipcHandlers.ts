@@ -7,7 +7,7 @@ import type { DockState } from './dock'
 import { boardFilePath, isValidBoardId } from './boards'
 import { BOARDS_DIR, libraryStore, TEST_INSTANCE } from './paths'
 import { ipc, currentBoardId, savedTheme } from './context'
-import { requestBoard, saveCount, getSession, buildHubState, loadBoard, acceptScene, resolveExistingBoardId, listBoards, switchBoard, renameBoard, deleteBoard } from './boardState'
+import { requestBoard, saveCount, getSession, buildHubState, loadBoard, acceptScene, acceptSceneResult, resolveExistingBoardId, listBoards, switchBoard, renameBoard, deleteBoard } from './boardState'
 import { dock } from './window'
 import { serialized } from './draw'
 
@@ -100,13 +100,13 @@ ipc.handle('hub:submit', (_e, payload: SubmitPayload) =>
     }
     const boardId = requestedBoard
     const hub = getSession(boardId).hub
-    const ver = await acceptScene(payload.sceneJson, boardId)
+    const { version: ver, scene } = await acceptSceneResult(payload.sceneJson, boardId)
     const decision = payload.decision === 'accepted' || payload.decision === 'rejected' ? payload.decision : null
     // 回应提议时，比出用户在提议上改了什么。拒绝时提议已经被删掉，只看用户自己加了什么没有意义，不比。
     const req = payload.requestId ? hub.get(payload.requestId) : undefined
     let changes: string[] | null = null
     if (decision === 'accepted' && req?.kind === 'proposal') {
-      const diff = req.baseline ? diffProposal(req.baseline as ProposalBaseline, (JSON.parse(payload.sceneJson).elements ?? []) as DiffElement[]) : []
+      const diff = req.baseline ? diffProposal(req.baseline as ProposalBaseline, (scene.elements ?? []) as DiffElement[]) : []
       const skipped = Array.isArray(payload.skipped) ? payload.skipped.filter((s): s is string => typeof s === 'string' && Boolean(s)) : []
       changes = [...skipped, ...diff]
     }
