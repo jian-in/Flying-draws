@@ -761,3 +761,77 @@ test('context、request_context、policy 与 run_finished 实时更新 telemetry
     estimatedCost: 0.015
   })
 })
+
+test('E2-15: configure() 持久化非密 fuxiProviders 到 host-settings.json（绝不写 credential）且重启后可回显', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'fd-fuxi-meta-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const service = new AgentService({ home, executable: () => { throw new Error('不应启动真实内核') }, mcpServers: {} })
+  const live = service as unknown as {
+    client: unknown
+    state: { setupNeeded: boolean; provider: string; model: string; connection: string; engine: string }
+  }
+  const rpcCalls: Array<{ method: string; params: unknown }> = []
+  live.client = {
+    alive: true,
+    stop: async () => undefined,
+    request: async (method: string, params: unknown) => {
+      rpcCalls.push({ method, params })
+      return {}
+    }
+  }
+  live.state.connection = 'ready'
+  live.state.engine = 'fuxi'
+
+  const secret = 'sk-super-secret-never-persist'
+  await service.configure({
+    protocol: 'openai-compatible',
+    name: 'fd-custom-test',
+    base_url: 'http://127.0.0.1:45678/v1',
+    credential: secret,
+    model: 'fd-mock-v1',
+    context_window: 64000,
+    max_tokens: 4096,
+    vision: true
+  })
+
+  assert.equal(rpcCalls.some(c => c.method === 'provider.add'), true)
+  assert.deepEqual(service.snapshot().fuxiProviders?.['fd-custom-test'], {
+    protocol: 'openai-compatible',
+    name: 'fd-custom-test',
+    base_url: 'http://127.0.0.1:45678/v1',
+    model: 'fd-mock-v1',
+    context_window: 64000,
+    max_tokens: 4096,
+    vision: true
+  })
+
+  const settingsPath = join(home, 'agent', 'host-settings.json')
+  const rawSettings = await readFile(settingsPath, 'utf8')
+  assert.equal(rawSettings.includes(secret), false, 'host-settings.json 不得包含明文 credential')
+  const parsedSettings = JSON.parse(rawSettings) as { fuxiProviders?: Record<string, Record<string, unknown>> }
+  const savedMeta = parsedSettings.fuxiProviders?.['fd-custom-test']
+  assert.ok(savedMeta)
+  assert.equal('credential' in savedMeta, false, 'fuxiProviders 条目不得包含 credential 属性')
+  assert.equal(savedMeta.base_url, 'http://127.0.0.1:45678/v1')
+  assert.equal(savedMeta.context_window, 64000)
+  assert.equal(savedMeta.max_tokens, 4096)
+
+  await service.close()
+
+  // 重启后新实例从 host-settings.json 恢复非密 fuxiProviders（即使磁盘被手改带了 credential 也剥掉）
+  parsedSettings.fuxiProviders!['fd-custom-test'].credential = 'leaked-on-disk'
+  await writeFile(settingsPath, JSON.stringify(parsedSettings))
+  const reloaded = new AgentService({ home, executable: () => { throw new Error('不应启动真实内核') }, mcpServers: {} })
+  const reloadedMeta = reloaded.snapshot().fuxiProviders?.['fd-custom-test']
+  assert.deepEqual(reloadedMeta, {
+    protocol: 'openai-compatible',
+    name: 'fd-custom-test',
+    base_url: 'http://127.0.0.1:45678/v1',
+    model: 'fd-mock-v1',
+    context_window: 64000,
+    max_tokens: 4096,
+    vision: true
+  })
+  assert.equal('credential' in (reloadedMeta as Record<string, unknown>), false)
+  await reloaded.close()
+})

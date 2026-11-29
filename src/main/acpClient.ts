@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import {
@@ -53,6 +53,14 @@ function killTree(child: ChildProcessWithoutNullStreams): Promise<void> {
   return Promise.resolve()
 }
 
+function isExistingFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
 function findInPath(command: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const pathEnv = env['PATH'] ?? env['Path'] ?? ''
   if (!pathEnv) return null
@@ -67,11 +75,11 @@ function findInPath(command: string, env: NodeJS.ProcessEnv = process.env): stri
   for (const dir of dirs) {
     if (!isWin || hasExt) {
       const candidate = join(dir, command)
-      if (existsSync(candidate)) return candidate
+      if (isExistingFile(candidate)) return candidate
     } else {
       for (const ext of exts) {
         const candidate = join(dir, `${command}${ext}`)
-        if (existsSync(candidate)) return candidate
+        if (isExistingFile(candidate)) return candidate
       }
     }
   }
@@ -88,11 +96,11 @@ function findInDirs(names: readonly string[], dirs: readonly string[], platform:
       const hasExt = isWin && exts.some(ext => ext && lower.endsWith(ext))
       if (!isWin || hasExt) {
         const candidate = join(dir, name)
-        if (existsSync(candidate)) return candidate
+        if (isExistingFile(candidate)) return candidate
       } else {
         for (const ext of exts) {
           const candidate = join(dir, `${name}${ext}`)
-          if (existsSync(candidate)) return candidate
+          if (isExistingFile(candidate)) return candidate
         }
       }
     }
@@ -128,7 +136,7 @@ export function detectAcpPresetBinary(
   if (preset === 'antigravity') {
     const override = env['FLYINGDRAWS_ACP_BIN']?.trim()
     if (override) {
-      if (existsSync(override)) return override
+      if (isExistingFile(override)) return override
       const fromPath = findInPath(override, env)
       if (fromPath) return fromPath
     }
@@ -182,7 +190,7 @@ export function resolveAcpCommand(
       // 相对路径先按当前工作目录解析成绝对路径：确认框、信任指纹和实际启动都用这一个路径，
       // 换个目录启动应用时同一串相对路径指向别的程序，指纹也跟着不同，会重新确认
       const full = resolve(custom)
-      if (!existsSync(full)) throw new Error(`找不到配置的 ACP 可执行文件：${custom}`)
+      if (!isExistingFile(full)) throw new Error(`找不到配置的 ACP 可执行文件：${custom}`)
       return full
     }
     const found = findInPath(custom, env)
@@ -383,6 +391,8 @@ export class AcpClient extends EventEmitter {
     this.initResult = null
     this.stderrTail = ''
     child.stdin.on('error', () => {})
+    child.stdout.on('error', () => {})
+    child.stderr.on('error', () => {})
     child.stderr.on('data', (chunk: Buffer) => {
       if (this.child !== child) return
       // 只保留最后 1200 字符用于启动诊断，避免内存堆积
@@ -396,9 +406,9 @@ export class AcpClient extends EventEmitter {
       const trimmed = lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d ? lineBuf.subarray(0, -1) : lineBuf
       const line = trimmed.toString('utf8').trim()
       if (!line) return true
-      let frame: Record<string, unknown>
+      let parsed: unknown
       try {
-        frame = JSON.parse(line) as Record<string, unknown>
+        parsed = JSON.parse(line)
       } catch {
         // 某些 CLI 启动时可能打印非 JSON 日志，未初始化前忽略杂讯，不立刻炸掉
         if (!this.initResult) return true
@@ -406,7 +416,19 @@ export class AcpClient extends EventEmitter {
         void killTree(child)
         return false
       }
-      this.receive(frame, child)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        if (!this.initResult) return true
+        this.fail(new Error('ACP 进程返回了无效的 JSON 协议数据'), child)
+        void killTree(child)
+        return false
+      }
+      try {
+        this.receive(parsed as Record<string, unknown>, child)
+      } catch (error) {
+        this.fail(error instanceof Error ? error : new Error('ACP 协议消息处理失败'), child)
+        void killTree(child)
+        return false
+      }
       return true
     }
 
@@ -500,7 +522,7 @@ export class AcpClient extends EventEmitter {
   }
 
   private receive(frame: Record<string, unknown>, child: ChildProcessWithoutNullStreams): void {
-    if (this.child !== child) return
+    if (this.child !== child || !frame || typeof frame !== 'object' || Array.isArray(frame)) return
     const hasId = frame.id !== undefined && frame.id !== null
     const method = typeof frame.method === 'string' ? frame.method : null
 

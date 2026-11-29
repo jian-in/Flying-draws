@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { listProviderModels, modelsUrl, parseModelIds, resolveCredential } from '../src/main/modelCatalog.ts'
+import { listProviderModels, MAX_BODY, modelsUrl, parseModelIds, resolveCredential } from '../src/main/modelCatalog.ts'
 
 type Call = { url: string; headers: Record<string, string> }
 /** 记录收到的请求，并按给定状态码/正文回应 */
@@ -97,4 +97,77 @@ test('超时与非数组响应都落到可读错误', async () => {
 test('没有可用模型时返回空列表，不抛', async () => {
   const empty = fakeFetch(JSON.stringify({ data: [] }))
   assert.deepEqual(await listProviderModels({ protocol: 'openai-compatible', base_url: 'https://api.deepseek.com/v1', credential: 'k' }, empty.fetchImpl), [])
+})
+
+test('E2-14: 超大流式响应在超过 MAX_BODY 时立即取消流并报「模型列表响应过大」（不误报超时）', async () => {
+  let pulls = 0
+  let cancelled = false
+  let abortedSignal = false
+  const chunk = new Uint8Array(1024 * 1024) // 1 MiB
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls++
+      controller.enqueue(chunk)
+    },
+    cancel() {
+      cancelled = true
+    }
+  }, { highWaterMark: 0 })
+  const fetchImpl = async (_url: string, init: { headers: Record<string, string>; signal?: AbortSignal }) => {
+    init.signal?.addEventListener('abort', () => { abortedSignal = true })
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: stream,
+      text: async () => { throw new Error('不应回退调用 response.text()') }
+    }
+  }
+  await assert.rejects(
+    listProviderModels({ protocol: 'openai-compatible', base_url: 'https://api.deepseek.com/v1', credential: 'k' }, fetchImpl, { timeoutMs: 5000 }),
+    error => {
+      assert.match(String((error as Error).message), /模型列表响应过大/)
+      assert.doesNotMatch(String((error as Error).message), /超时/)
+      return true
+    }
+  )
+  assert.equal(cancelled, true)
+  assert.equal(abortedSignal, true)
+  assert.ok(pulls <= Math.ceil(MAX_BODY / chunk.byteLength) + 1, `pulls=${pulls} 不应继续读取整个无限流`)
+})
+
+test('E2-14: Content-Length 超限与 HTTP 错误都在读取正文前取消 body', async () => {
+  let clCancelled = false
+  const clFetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: (name: string) => (name.toLowerCase() === 'content-length' ? String(MAX_BODY + 1) : null) },
+    body: {
+      getReader() { throw new Error('Content-Length 超限时不应调用 getReader()') },
+      cancel: async () => { clCancelled = true }
+    },
+    text: async () => { throw new Error('不应调用 text()') }
+  })
+  await assert.rejects(
+    listProviderModels({ protocol: 'openai-compatible', base_url: 'https://api.deepseek.com/v1', credential: 'k' }, clFetch),
+    /模型列表响应过大/
+  )
+  assert.equal(clCancelled, true)
+
+  let errCancelled = false
+  const errFetch = async () => ({
+    ok: false,
+    status: 502,
+    headers: { get: () => null },
+    body: {
+      getReader() { throw new Error('HTTP 错误时不应读取正文') },
+      cancel: async () => { errCancelled = true }
+    },
+    text: async () => { throw new Error('HTTP 错误时不应调用 text()') }
+  })
+  await assert.rejects(
+    listProviderModels({ protocol: 'openai-compatible', base_url: 'https://api.deepseek.com/v1', credential: 'k' }, errFetch),
+    /HTTP 502/
+  )
+  assert.equal(errCancelled, true)
 })

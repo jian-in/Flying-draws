@@ -158,6 +158,8 @@ export interface ProviderDraft {
   max_tokens: number
   vision: boolean
 }
+/** 供设置面板回显与持久化使用的 Fuxi 非密配置元数据（绝不含 credential） */
+export type FuxiProviderMeta = Omit<ProviderDraft, 'credential'>
 /** 设置面板拉取模型列表用：只带端点需要的字段，不带其它设置 */
 export interface ProviderModelQuery {
   protocol: ProviderDraft['protocol']
@@ -368,6 +370,8 @@ export interface AgentState {
   provider: string
   model: string
   choices: ProviderChoice[]
+  /** 已配置过的 Fuxi 非密模型元数据（按配置名索引，不含 credential） */
+  fuxiProviders?: Record<string, FuxiProviderMeta>
   /** 当前启用的 Agent 后端：fuxi（内置）或 acp（Antigravity / 标准 ACP） */
   engine?: AgentEngine
   /** 当前后端在画布上使用的席位名称 */
@@ -410,6 +414,15 @@ export interface AgentSubmission {
   /** 任务记录里显示的目标；不给就显示 goal。固定指令（如转成可编辑图）用它显示一句短的。 */
   display?: string
 }
+export interface AgentDeltaEvent {
+  board: string
+  itemId: string
+  runId: string
+  draft?: string
+  thinkingDraft?: string
+  telemetry?: AgentTelemetry
+}
+
 export interface AgentApi {
   state(): Promise<AgentState>
   connect(board: string): Promise<void>
@@ -440,6 +453,7 @@ export interface AgentApi {
   /** 本轮某个文件（不给就是全部）的差异文本 */
   roundDiff(runId: string, path?: string): Promise<string>
   onState(fn: (state: AgentState) => void): () => void
+  onDelta(fn: (delta: AgentDeltaEvent) => void): () => void
 }
 
 const TOOL_NAMES: Record<string, string> = {

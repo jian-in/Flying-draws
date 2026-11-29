@@ -1,6 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { AgentMarkdown } from './AgentMarkdown'
 import { planDisplay } from './planView'
+import {
+  applyAgentDelta,
+  BoundedImageCache,
+  formatAcpPath,
+  formatRunUsage,
+  formatTokens,
+  fuxiDraftFromState,
+  parseTokenLimits,
+  readableIpcError,
+  shouldAutoConnect,
+  urlOrigin
+} from './agentPanelHelpers'
 import { AGENT_WIDTH_DEFAULT, AGENT_WIDTH_MAX, AGENT_WIDTH_MIN, clampAgentWidth } from './canvas/minimapGeometry'
 import { shouldAutoPlaceResultImage } from '../../main/lineage'
 import {
@@ -151,45 +163,6 @@ function FuxiMark() {
   )
 }
 
-function formatAcpPath(path?: string | null): string {
-  if (!path) return ''
-  const norm = path.replace(/\\/g, '/')
-  const parts = norm.split('/').filter(Boolean)
-  return parts.length > 3 ? `…/${parts.slice(-3).join('/')}` : norm
-}
-/** 地址的协议 + 主机 + 端口；还没写成合法地址时返回 null */
-function urlOrigin(value: string): string | null {
-  try { return new URL(value).origin } catch { return null }
-}
-/** Electron 的 invoke 失败会把「Error invoking remote method …」前缀带进来，面板只显示正文 */
-function readableIpcError(error: unknown, fallback = '操作失败'): string {
-  const text = error instanceof Error ? error.message : String(error)
-  const tail = text.replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/, '').trim()
-  return tail || fallback
-}
-function formatTokens(n: number): string {
-  const value = Math.max(0, Math.round(n))
-  if (value < 1_000) return String(value)
-  if (value < 999_500) {
-    const k = value / 1_000
-    if (k >= 100) return `${Math.round(k)}k`
-    const fixed = k.toFixed(1)
-    return `${fixed.endsWith('.0') ? fixed.slice(0, -2) : fixed}k`
-  }
-  const m = value / 1_000_000
-  return `${m >= 100 ? Math.round(m) : m.toFixed(1)}M`
-}
-function formatRunUsage(usage?: AgentRunUsage): string {
-  if (!usage) return ''
-  const parts: string[] = []
-  if (usage.spentTokens > 0) parts.push(`消耗 ${formatTokens(usage.spentTokens)} tokens`)
-  if (usage.requestsUsed > 0) parts.push(`${usage.requestsUsed} 次请求`)
-  if (typeof usage.cacheHitRate === 'number' && (usage.cacheObservations ?? 0) > 0) {
-    parts.push(`缓存命中 ${Math.round(usage.cacheHitRate * 100)}%`)
-  }
-  return parts.join(' · ')
-}
-
 export function AgentPanel({
   open,
   board,
@@ -230,6 +203,10 @@ export function AgentPanel({
   const [settings, setSettings] = useState(false)
   const [preset, setPreset] = useState<PresetId>(DEFAULT_PRESET)
   const [provider, setProvider] = useState<ProviderDraft>(PROVIDER_PRESETS[DEFAULT_PRESET].draft)
+  const [limitsText, setLimitsText] = useState<{ contextWindow: string; maxTokens: string }>(() => ({
+    contextWindow: String(PROVIDER_PRESETS[DEFAULT_PRESET].draft.context_window),
+    maxTokens: String(PROVIDER_PRESETS[DEFAULT_PRESET].draft.max_tokens)
+  }))
   const [acpDraft, setAcpDraft] = useState<{ preset: AcpPresetId; command: string; argsText: string; seat: string; label: string }>({
     preset: DEFAULT_ACP_CONFIG.preset ?? 'antigravity',
     command: DEFAULT_ACP_CONFIG.command,
@@ -242,6 +219,9 @@ export function AgentPanel({
   const [modelsBusy, setModelsBusy] = useState(false)
   const [modelsError, setModelsError] = useState<string | null>(null)
   const [previewSrc, setPreviewSrc] = useState<{ src: string; alt: string } | null>(null)
+  const lightboxRef = useRef<HTMLDivElement>(null)
+  const lightboxPrevFocusRef = useRef<HTMLElement | null>(null)
+  const resultImageCacheRef = useRef(new BoundedImageCache())
   const [confirmYolo, setConfirmYolo] = useState(false)
   const yolo = state.approvalMode === 'full-access'
   const engine: AgentEngine = state.engine === 'acp' ? 'acp' : 'fuxi'
@@ -314,6 +294,10 @@ export function AgentPanel({
   const autoHandledIds = useRef<Set<string>>(new Set())
   const insertImageRef = useRef(insertImage)
   insertImageRef.current = insertImage
+  const boardRef = useRef(board)
+  boardRef.current = board
+  const stateRef = useRef(state)
+  stateRef.current = state
   const api = window.flyingdraws.agent
   const active = state.items.find(item => item.id === state.activeItemId && !item.archived && (item.board === board || state.busy))
   const last = active?.runs.at(-1)
@@ -371,7 +355,11 @@ export function AgentPanel({
       receivedPush = true
       seedAndApply(value)
     })
-    return () => { live = false; off() }
+    const offDelta = api.onDelta(delta => {
+      if (!live) return
+      setState(prev => applyAgentDelta(prev, delta, boardRef.current))
+    })
+    return () => { live = false; off(); offDelta() }
   }, [])
   useEffect(() => {
     if (!initialSeeded.current) return
@@ -415,9 +403,31 @@ export function AgentPanel({
     updateFollow(true)
   }, [open, board, active?.id])
   useEffect(() => {
-    if (!open || state.busy) return
+    if (!open) resultImageCacheRef.current.clear()
+  }, [open])
+  useEffect(() => {
+    if (!shouldAutoConnect(stateRef.current, open)) return
     void api.connect(board).catch(err => setError(readableIpcError(err)))
-  }, [open, board, state.busy])
+  }, [open, board])
+  const lightboxOpen = Boolean(previewSrc)
+  useEffect(() => {
+    if (!lightboxOpen) return
+    lightboxPrevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    lightboxRef.current?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      setPreviewSrc(null)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      const prev = lightboxPrevFocusRef.current
+      lightboxPrevFocusRef.current = null
+      if (prev && prev.isConnected) prev.focus()
+    }
+  }, [lightboxOpen])
   useEffect(() => { setContinuation(last?.status === 'failed' ? 'new' : 'resume') }, [last?.id, last?.status])
   useEffect(() => {
     const clearPointer = () => { pointerDownRef.current = false }
@@ -468,7 +478,22 @@ export function AgentPanel({
     }
   }
   function openSettingsPanel(next: boolean) {
-    if (next && isAcp) setAcpDraft(draftForAcpPreset(acpPreset))
+    if (next) {
+      setError(null)
+      if (isAcp) {
+        setAcpDraft(draftForAcpPreset(acpPreset))
+      } else {
+        const prefilled = fuxiDraftFromState(state)
+        setPreset(prefilled.preset)
+        setProvider(prefilled.draft)
+        setLimitsText({
+          contextWindow: String(prefilled.draft.context_window),
+          maxTokens: String(prefilled.draft.max_tokens)
+        })
+        setModelList([])
+        setModelsError(null)
+      }
+    }
     setSettings(next)
   }
 
@@ -528,8 +553,23 @@ export function AgentPanel({
     if (await act(() => api.execute(goal.trim()))) { setGoal(''); updateFollow(true); scrollToBottom() }
   }
   async function saveModel() {
-    if (await act(() => api.configure(provider))) {
-      setProvider(value => ({ ...value, credential: '' }))
+    const parsed = parseTokenLimits(limitsText.contextWindow, limitsText.maxTokens)
+    if (!parsed.ok) {
+      setError(parsed.error)
+      return
+    }
+    const nextDraft: ProviderDraft = {
+      ...provider,
+      context_window: parsed.context_window,
+      max_tokens: parsed.max_tokens
+    }
+    if (await act(() => api.configure(nextDraft))) {
+      setProvider(value => ({
+        ...value,
+        context_window: parsed.context_window,
+        max_tokens: parsed.max_tokens,
+        credential: ''
+      }))
       setSettings(false)
     }
   }
@@ -859,6 +899,11 @@ export function AgentPanel({
         <form className="fd-agent-settings" onSubmit={event => { event.preventDefault(); void saveModel() }}>
           <h3>连接你的模型</h3>
           <p>使用自己的服务地址和密钥，推理由内置 Fuxi 执行。</p>
+          {!state.setupNeeded && state.provider ? (
+            <p className="fd-agent-small">
+              当前已连接「{state.provider}{state.model ? ` / ${state.model}` : ''}」；出于安全原因密钥不回显，如需修改或重新保存请填写 API Key。
+            </p>
+          ) : null}
           {state.connection !== 'ready' ? (
             <div style={{ marginBottom: 12 }}>
               <button type="button" disabled={state.connection === 'starting' || working} onClick={() => void act(() => api.connect(board))}>
@@ -870,7 +915,12 @@ export function AgentPanel({
             const id = e.target.value as PresetId
             setPreset(id)
             // 换服务商时清掉已填的密钥，免得把一家的密钥发给另一家的地址
-            setProvider({ ...PROVIDER_PRESETS[id].draft })
+            const nextDraft = { ...PROVIDER_PRESETS[id].draft }
+            setProvider(nextDraft)
+            setLimitsText({
+              contextWindow: String(nextDraft.context_window),
+              maxTokens: String(nextDraft.max_tokens)
+            })
             setModelList([])
             setModelsError(null)
           }}>
@@ -905,8 +955,8 @@ export function AgentPanel({
           </div>
           <label className="fd-agent-check"><input type="checkbox" checked={provider.vision} onChange={e => setProvider({ ...provider, vision: e.target.checked })} />该模型支持图片输入</label>
           <details><summary>上下文与输出上限</summary><div className="fd-agent-limits">
-            <label>上下文 tokens<input type="number" min={4096} max={2000000} value={provider.context_window} onChange={e => setProvider({ ...provider, context_window: Number(e.target.value) })} /></label>
-            <label>单次输出 tokens<input type="number" min={1} max={provider.context_window} value={provider.max_tokens} onChange={e => setProvider({ ...provider, max_tokens: Number(e.target.value) })} /></label>
+            <label>上下文 tokens<input type="number" min={4096} max={2000000} value={limitsText.contextWindow} onChange={e => setLimitsText(v => ({ ...v, contextWindow: e.target.value }))} /></label>
+            <label>单次输出 tokens<input type="number" min={1} max={/^\d+$/.test(limitsText.contextWindow.trim()) && Number(limitsText.contextWindow.trim()) >= 1 ? Number(limitsText.contextWindow.trim()) : 2000000} value={limitsText.maxTokens} onChange={e => setLimitsText(v => ({ ...v, maxTokens: e.target.value }))} /></label>
           </div></details>
           <p className="fd-agent-small">密钥保存在本机的应用配置里。保存配置不会发送任务。</p>
           <button className="fd-agent-primary" type="submit" disabled={disabled}>{working ? '保存中…' : '保存并使用'}</button>
@@ -1106,7 +1156,7 @@ export function AgentPanel({
                 <h3>从这一笔开始</h3>
                 <p>画草图、圈出问题，或直接写下目标。Agent 会带着画布上下文开始工作。</p>
                 <p className="fd-agent-small">选中元素时只发送选区；未选择时发送当前画板。需要操作文件时，请先选择项目目录。</p>
-                {state.setupNeeded ? <button className="fd-agent-primary" onClick={() => setSettings(true)}>先连接模型</button> : null}
+                {state.setupNeeded ? <button className="fd-agent-primary" onClick={() => openSettingsPanel(true)}>先连接模型</button> : null}
               </div>
             )) : active.runs.map((run, index) => {
               const usageText = run.status !== 'running' ? formatRunUsage(run.usage) : ''
@@ -1119,7 +1169,7 @@ export function AgentPanel({
                 {run.tools.map((tool, toolIndex) => <details key={`${tool.id}/${toolIndex}`}><summary><span>{tool.status === 'completed' ? '✓' : tool.status === 'failed' ? '×' : '·'}</span> {toolDisplayName(tool.name, state.toolLabels)}{tool.autoApproved ? <span className="fd-agent-small" title="按规则自动放行，没有弹窗确认"> · 自动放行（{AUTO_APPROVED[tool.autoApproved] ?? tool.autoApproved}）</span> : null}</summary><pre>{tool.input}{tool.result ? `\n\n${tool.result}` : ''}</pre></details>)}
               </details> : null}
               <RoundChangesView run={run} />
-              {run.images?.map(image => <ResultImage key={image.id} image={image} placed={Boolean(placedImageIds?.has(image.id))} disabled={working || state.busy || active?.board !== board} onPreview={(src, alt) => setPreviewSrc({ src, alt })} onInsert={dataURL => act(() => insertImage(image, dataURL, { annotations: run.annotations, seat: seatName }))} onLoaded={() => { if (follow.current && !pointerDownRef.current) scrollToBottom() }} />)}
+              {run.images?.map(image => <ResultImage key={image.id} image={image} panelOpen={open} scrollRootRef={scroll} imageCache={resultImageCacheRef.current} placed={Boolean(placedImageIds?.has(image.id))} disabled={working || state.busy || active?.board !== board} onPreview={(src, alt) => setPreviewSrc({ src, alt })} onInsert={dataURL => act(() => insertImage(image, dataURL, { annotations: run.annotations, seat: seatName }))} onLoaded={() => { if (follow.current && !pointerDownRef.current) scrollToBottom() }} />)}
               {plan ? <div className="fd-agent-plan"><strong>{run.status === 'planned' ? '待确认的计划' : '本轮计划'}</strong><AgentMarkdown text={plan.body} />
                 {plan.note ? <div className="fd-agent-plan-note"><strong>补充说明</strong><AgentMarkdown text={plan.note} /></div> : null}
               </div> : null}
@@ -1236,8 +1286,10 @@ export function AgentPanel({
       )}
       {previewSrc ? (
         <div
+          ref={lightboxRef}
           className="fd-agent-lightbox"
           role="dialog"
+          aria-modal="true"
           aria-label="结果图片大图预览"
           onClick={() => setPreviewSrc(null)}
           onKeyDown={e => { if (e.key === 'Escape') setPreviewSrc(null) }}
@@ -1290,15 +1342,45 @@ function RoundChangesView({ run }: { run: AgentRun }) {
 
 function FileDiff({ runId, file }: { runId: string; file: RoundFileChange }) {
   const [patch, setPatch] = useState<string | null>(null)
-  return <details onToggle={event => {
-    if (!(event.currentTarget as HTMLDetailsElement).open || patch !== null) return
-    setPatch('读取中…')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const reqSeqRef = useRef(0)
+
+  useEffect(() => {
+    reqSeqRef.current += 1
+    setPatch(null)
+    setLoading(false)
+    setError(null)
+    return () => {
+      reqSeqRef.current += 1
+    }
+  }, [runId, file.path])
+
+  const loadDiff = () => {
+    if (loading || patch !== null) return
+    const seq = ++reqSeqRef.current
+    setLoading(true)
+    setError(null)
     void window.flyingdraws.agent.roundDiff(runId, file.path).then(
-      text => setPatch(text || '（没有文本差异）'),
-      error => setPatch(`差异读取失败：${error instanceof Error ? error.message : String(error)}`)
+      text => {
+        if (reqSeqRef.current !== seq) return
+        setPatch(text || '（没有文本差异）')
+        setLoading(false)
+      },
+      err => {
+        if (reqSeqRef.current !== seq) return
+        setError(readableIpcError(err, '读取失败'))
+        setLoading(false)
+      }
     )
+  }
+
+  return <details onToggle={event => {
+    if ((event.currentTarget as HTMLDetailsElement).open && patch === null && !loading) loadDiff()
   }}>
     <summary><span className={`fd-agent-change-${file.status}`}>{CHANGE_MARK[file.status]}</span> {file.path} <span className="fd-agent-small">{lineCount(file)}</span></summary>
+    {loading ? <p className="fd-agent-small">读取中…</p> : null}
+    {error ? <p className="fd-agent-error">差异读取失败：{error} <button type="button" className="fd-agent-link" disabled={loading} onClick={loadDiff}>重试</button></p> : null}
     {patch === null ? null : <pre className="fd-agent-diff">{patch.split('\n').map((line, index) => <span key={index} className={
       line.startsWith('+') && !line.startsWith('+++') ? 'fd-diff-add' : line.startsWith('-') && !line.startsWith('---') ? 'fd-diff-del' : line.startsWith('@@') ? 'fd-diff-hunk' : undefined
     }>{line}{'\n'}</span>)}</pre>}
@@ -1376,6 +1458,9 @@ function TelemetryBar({ telemetry }: { telemetry: AgentTelemetry }) {
 
 function ResultImage({
   image,
+  panelOpen,
+  scrollRootRef,
+  imageCache,
   placed = false,
   disabled,
   onPreview,
@@ -1383,12 +1468,17 @@ function ResultImage({
   onLoaded
 }: {
   image: AgentResultImage
+  panelOpen: boolean
+  scrollRootRef: RefObject<HTMLDivElement | null>
+  imageCache: BoundedImageCache
   placed?: boolean
   disabled: boolean
   onPreview(src: string, alt: string): void
   onInsert(dataURL: string): Promise<boolean>
   onLoaded?: () => void
 }) {
+  const figRef = useRef<HTMLElement>(null)
+  const [visible, setVisible] = useState(false)
   const [dataURL, setDataURL] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [inserted, setInserted] = useState(false)
@@ -1396,17 +1486,64 @@ function ResultImage({
     if (!placed) setInserted(false)
   }, [placed])
   useEffect(() => {
+    if (!panelOpen) {
+      setVisible(false)
+      return
+    }
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return
+    }
+    const node = figRef.current
+    if (!node) return
+    const observer = new IntersectionObserver(
+      entries => {
+        const hit = entries.some(entry => entry.isIntersecting)
+        setVisible(hit)
+      },
+      { root: scrollRootRef.current ?? null, rootMargin: '200px 0px' }
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [panelOpen, scrollRootRef])
+  useEffect(() => {
+    if (!panelOpen || !visible) {
+      setDataURL(null)
+      return
+    }
+    const cached = imageCache.get(image.id)
+    if (cached) {
+      setError(null)
+      setDataURL(cached)
+      return
+    }
     let live = true
-    void window.flyingdraws.agent.image(image.id).then(data => { if (live) setDataURL(data) }, () => { if (live) setError('图片读取失败') })
+    setError(null)
+    void window.flyingdraws.agent.image(image.id).then(
+      data => {
+        if (!live) return
+        imageCache.set(image.id, data)
+        setDataURL(data)
+      },
+      () => {
+        if (live) setError('图片读取失败')
+      }
+    )
     return () => { live = false }
-  }, [image.id])
+  }, [image.id, panelOpen, visible, imageCache])
   const captionParts = ['结果图片']
   if (image.meta?.naturalWidth && image.meta?.naturalHeight) captionParts.push(`${image.meta.naturalWidth}×${image.meta.naturalHeight}`)
   if (image.meta?.round) captionParts.push(`第 ${image.meta.round} 轮`)
   if (image.meta?.changedFiles?.length) captionParts.push(image.meta.changedFiles.slice(0, 2).join(', '))
   const onCanvas = placed || inserted
-  return <figure className="fd-agent-result-image">
-    {dataURL ? <img src={dataURL} alt={image.name} title="点击查看大图" onLoad={onLoaded} onClick={() => onPreview(dataURL, image.name)} /> : <span>{error || '读取结果图片…'}</span>}
+  const aspectRatio =
+    image.meta?.naturalWidth && image.meta?.naturalHeight
+      ? `${image.meta.naturalWidth} / ${image.meta.naturalHeight}`
+      : undefined
+  return <figure ref={figRef} className="fd-agent-result-image">
+    <div className="fd-agent-result-media" style={aspectRatio ? { aspectRatio } : undefined}>
+      {dataURL ? <img src={dataURL} alt={image.name} title="点击查看大图" onLoad={onLoaded} onClick={() => onPreview(dataURL, image.name)} /> : <span>{error || '读取结果图片…'}</span>}
+    </div>
     <figcaption>
       <span title={image.meta?.url || image.meta?.sourcePath || image.name}>{captionParts.join(' · ')}</span>
       <button disabled={disabled || !dataURL} onClick={() => {

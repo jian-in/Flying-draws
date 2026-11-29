@@ -28,6 +28,11 @@ contextBridge.exposeInMainWorld('flyingdraws', {
       const listener = (_event: Electron.IpcRendererEvent, state: unknown) => fn(state)
       ipcRenderer.on('agent:state', listener)
       return () => ipcRenderer.removeListener('agent:state', listener)
+    },
+    onDelta: (fn: (delta: unknown) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, delta: unknown) => fn(delta)
+      ipcRenderer.on('agent:delta', listener)
+      return () => ipcRenderer.removeListener('agent:delta', listener)
     }
   },
   captureWindow: process.env['FLYINGDRAWS_HOME'] && process.env['FLYINGDRAWS_DEBUG_PORT']

@@ -1317,8 +1317,8 @@ test('ACP 规划：没有规划能力时不能拟计划；切入或切回规划�
   assert.equal(acpPlanTarget(s1.snapshot().acp), null)
   await assert.rejects(ask(s1, '拟个计划', 'plan'), /没有提供规划模式/)
   assert.equal((await none.received('session/prompt')).length, 0)
-  assert.equal(lastRun(s1)?.status, 'failed')
-  assert.match(lastRun(s1)?.error ?? '', /没有提供规划模式/)
+  assert.equal(lastRun(s1), undefined, '未发送时不应创建失败轮次污染历史')
+  assert.equal(s1.snapshot().busy, false)
 
   const lockedIn = await scriptedAcp(join(home, 'in'), { modeConfig: ['default', 'plan'], failSetMode: ['plan'] })
   const s2 = makeService(join(home, 'a2'), process.execPath)
@@ -1326,7 +1326,8 @@ test('ACP 规划：没有规划能力时不能拟计划；切入或切回规划�
   await connectFake(s2, lockedIn)
   await assert.rejects(ask(s2, '拟个计划', 'plan'), /没能切换到 .*规划模式.*mode locked/)
   assert.equal((await lockedIn.received('session/prompt')).length, 0)
-  assert.match(lastRun(s2)?.error ?? '', /本轮没有发送/)
+  assert.equal(lastRun(s2), undefined, '切模式失败未发送时不应创建失败轮次')
+  assert.equal(s2.snapshot().busy, false)
 
   const lockedOut = await scriptedAcp(join(home, 'out'), { modes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }], failSetMode: ['default'] })
   const s3 = makeService(join(home, 'a3'), process.execPath)
@@ -1334,10 +1335,10 @@ test('ACP 规划：没有规划能力时不能拟计划；切入或切回规划�
   await connectFake(s3, lockedOut)
   await ask(s3, '拟个计划', 'plan')
   assert.equal((await settle(s3)).status, 'planned')
-  await assert.rejects(s3.execute(''), /没能退出规划模式/)
+  await assert.rejects(s3.execute(''), /没能退出规划模式.*mode locked/)
   assert.equal((await lockedOut.received('session/prompt')).length, 1, '确认执行这一轮没有发出')
-  assert.equal(lastRun(s3)?.status, 'failed')
-  assert.match(lastRun(s3)?.error ?? '', /mode locked/)
+  assert.equal(lastRun(s3)?.status, 'planned', '切回模式失败时应保留 planned 轮次供重试')
+  assert.equal(s3.snapshot().busy, false)
 })
 
 test('ACP 回报的模式与目标不符或只有规划模式时，不发送对应轮次的 prompt', async t => {
@@ -1727,4 +1728,189 @@ test('ACP 登录报错：内置预设给出各自的登录命令，自定义代�
   } finally {
     await custom.close()
   }
+})
+
+test('E1-17a: 可执行文件探测忽略同名目录（PATH、preset 目录、FLYINGDRAWS_ACP_BIN 与显式路径）', async () => {
+  const dir = await tempDir('fd-acp-dir-not-exe-')
+  const pathDir = join(dir, 'bin')
+  const localAppData = join(dir, 'local')
+  const home = join(dir, 'home')
+  const explicitDir = join(dir, 'custom-agent')
+  await mkdir(join(pathDir, 'agy.exe'), { recursive: true })
+  await mkdir(join(pathDir, 'agy.cmd'), { recursive: true })
+  await mkdir(join(pathDir, 'agy'), { recursive: true })
+  await mkdir(join(pathDir, 'claude-agent-acp.cmd'), { recursive: true })
+  await mkdir(join(pathDir, 'claude-agent-acp'), { recursive: true })
+  await mkdir(join(localAppData, 'agy', 'bin', 'agy.exe'), { recursive: true })
+  await mkdir(join(home, '.local', 'bin', 'agy'), { recursive: true })
+  await mkdir(explicitDir, { recursive: true })
+
+  const env: NodeJS.ProcessEnv = {
+    PATH: pathDir,
+    PATHEXT: '.EXE;.CMD;.BAT',
+    LOCALAPPDATA: localAppData,
+    APPDATA: join(dir, 'roaming'),
+    FLYINGDRAWS_ACP_BIN: explicitDir
+  }
+
+  assert.equal(detectAntigravityBinary(env, home, 'win32'), null)
+  assert.equal(detectAntigravityBinary(env, home, 'linux'), null)
+  assert.equal(detectAcpPresetBinary('claude', env, home, 'win32'), null)
+  assert.equal(detectAcpPresetBinary('claude', env, home, 'linux'), null)
+  assert.throws(() => resolveAcpCommand(explicitDir, env, home, 'win32', 'custom'), /找不到配置的 ACP 可执行文件/)
+  assert.throws(() => resolveAcpCommand('agy', env, home, 'win32', 'antigravity'), /在 PATH 中找不到 ACP 命令/)
+
+  // 验证存在真实文件时可以正常命中
+  const realBin = join(pathDir, process.platform === 'win32' ? 'codex-acp.cmd' : 'codex-acp')
+  await writeFile(realBin, 'echo ok\n')
+  assert.equal(detectAcpPresetBinary('codex', env, home, process.platform), realBin)
+})
+
+test('E2-06: stdout 出现 JSON 原始值或数组时，初始化前忽略、初始化后安全断连且不抛未捕获异常', async t => {
+  const dir = await tempDir('fd-acp-primitive-json-')
+  const script = join(dir, 'primitive-json-acp.mjs')
+  await writeFile(script, [
+    "import readline from 'node:readline'",
+    'const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })',
+    'const send = raw => process.stdout.write(raw + "\\n")',
+    'rl.on("line", line => {',
+    '  if (!line.trim()) return',
+    '  const msg = JSON.parse(line)',
+    '  if (msg.method === "initialize") {',
+    '    send("null")',
+    '    send("123")',
+    '    send("true")',
+    '    send("[]")',
+    '    send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }))',
+    '    return',
+    '  }',
+    '  if (msg.method === "session/new") {',
+    '    send(process.env.BAD_FRAME || "null")',
+    '  }',
+    '})'
+  ].join('\n'))
+
+  for (const badFrame of ['null', '[]', '123', '"oops"']) {
+    await t.test(`post-init frame: ${badFrame}`, async t => {
+      const client = new AcpClient({
+        command: process.execPath,
+        args: [script],
+        env: { ...process.env, BAD_FRAME: badFrame }
+      })
+      t.after(() => client.stop().catch(() => undefined))
+      const disconnected: Error[] = []
+      client.on('disconnected', err => disconnected.push(err))
+      const init = await client.start()
+      assert.equal(init.protocolVersion, 1)
+      await assert.rejects(client.newSession(dir, []), /无效的 JSON 协议数据/)
+      assert.equal(client.alive, false)
+      assert.equal(disconnected.length, 1)
+      assert.match(disconnected[0].message, /无效的 JSON 协议数据/)
+    })
+  }
+})
+
+test('Bug #2 回归：不支持恢复的 ACP 重启后直接 submit() 创建新任务且不注入旧会话 followUp/previousRun 上下文', async t => {
+  const home = await tempDir('fd-acp-no-resume-submit-')
+  const fake = await scriptedAcp(join(home, 'fake'), {})
+  const appHome = join(home, 'app')
+
+  const s1 = makeService(appHome, process.execPath)
+  await connectFake(s1, fake)
+  await ask(s1, '第一轮任务')
+  const r1 = await settle(s1)
+  assert.equal(r1.status, 'completed')
+  await s1.review(r1.id, 'rejected', 'ROUND1_REVIEW_LEAK')
+  const item1Id = s1.snapshot().activeItemId
+  assert.ok(item1Id)
+  await s1.close()
+
+  const s2 = makeService(appHome, process.execPath)
+  t.after(() => s2.close().catch(() => undefined))
+  await ask(s2, '第二轮独立任务')
+  const r2 = await settle(s2)
+  assert.equal(r2.status, 'completed')
+
+  const snap2 = s2.snapshot()
+  assert.equal(snap2.items.length, 2, '不可恢复会话回退到新会话时应创建新 AgentWorkItem')
+  assert.notEqual(snap2.activeItemId, item1Id)
+  assert.match(snap2.workspaceWarning ?? '', /没有提供恢复历史会话的能力/)
+
+  const prompts = await fake.received('session/prompt')
+  assert.equal(prompts.length, 2)
+  const secondPromptText = (prompts[1].params?.prompt as Array<{ type?: string; text?: string }>)
+    .filter(b => b.type === 'text')
+    .map(b => b.text ?? '')
+    .join('\n')
+  assert.doesNotMatch(secondPromptText, /沿用本会话/)
+  assert.doesNotMatch(secondPromptText, /ROUND1_REVIEW_LEAK/)
+  assert.doesNotMatch(secondPromptText, /上一轮的改动用户看过对照图/)
+})
+
+test('Issue #4 回归：deleteBoard 删除当前活跃画板后重置连接为 offline 并清出会话，删除非活跃画板不影响当前连接', async t => {
+  const home = await tempDir('fd-acp-delete-board-')
+  const fake = await scriptedAcp(join(home, 'fake'), { caps: { sessionCapabilities: { close: {} } } })
+  const service = makeService(join(home, 'app'), process.execPath)
+  t.after(() => service.close().catch(() => undefined))
+
+  await service.setEngine('acp', 'board-a', {
+    preset: 'custom',
+    command: process.execPath,
+    args: [fake.script, fake.cfgPath],
+    seat: 'Fake',
+    label: 'Fake'
+  })
+  await service.submit({ board: 'board-a', goal: '任务A', mode: 'direct', capture: emptyCapture() })
+  await settle(service)
+  assert.equal(service.snapshot().connection, 'ready')
+  assert.ok(service.snapshot().activeItemId)
+
+  // 删除非当前活跃画板：当前连接和任务保持 ready
+  await service.deleteBoard('board-other')
+  assert.equal(service.snapshot().connection, 'ready')
+  assert.ok(service.snapshot().activeItemId)
+
+  // 删除当前活跃画板：归档任务、关闭会话、重置 connection 为 offline
+  await service.deleteBoard('board-a')
+  const afterDelete = service.snapshot()
+  assert.equal(afterDelete.connection, 'offline')
+  assert.equal(afterDelete.activeItemId, null)
+  assert.equal(afterDelete.items.find(i => i.board === 'board-a')?.archived, true)
+  await assert.rejects(service.selectModel('acp', 'm2'), /ACP 会话尚未就绪/)
+
+  // 切到新画板后可正常重新连接
+  await service.connect('board-b')
+  assert.equal(service.snapshot().connection, 'ready')
+})
+
+test('submitPrepared 回归：空白或超长 goal 在创建工作项前被拒绝，不产生孤儿 AgentWorkItem 且不改变 activeItemId', async t => {
+  const home = await tempDir('fd-acp-goal-validation-')
+  const fake = await scriptedAcp(join(home, 'fake'), {})
+  const service = makeService(join(home, 'app'), process.execPath)
+  t.after(() => service.close().catch(() => undefined))
+  await connectFake(service, fake)
+
+  await ask(service, '正常任务')
+  const r1 = await settle(service)
+  assert.equal(r1.status, 'completed')
+
+  const before = service.snapshot()
+  assert.equal(before.items.length, 1)
+  assert.ok(before.activeItemId)
+
+  for (const invalidGoal of ['   ', 'x'.repeat(16001)]) {
+    await assert.rejects(
+      service.submit({ board: 'board-b', goal: invalidGoal, mode: 'direct', capture: emptyCapture() }),
+      /请填写目标（最多 16000 字符）/
+    )
+    const after = service.snapshot()
+    assert.equal(after.items.length, 1, '不应产生孤儿 AgentWorkItem')
+    assert.equal(after.activeItemId, before.activeItemId, '不应改变 activeItemId')
+    assert.equal(after.busy, false)
+  }
+
+  // 验证拒绝后服务仍可正常提交后续任务
+  await ask(service, '后续正常任务')
+  const r2 = await settle(service)
+  assert.equal(r2.status, 'completed')
 })

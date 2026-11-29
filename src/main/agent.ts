@@ -88,6 +88,7 @@ import {
   type AcpSelectOption,
   type AgentApproval,
   type AgentCapture,
+  type AgentDeltaEvent,
   type AgentEngine,
   type AgentResultImage,
   type AgentRun,
@@ -97,6 +98,7 @@ import {
   type AgentTelemetry,
   type AgentWorkItem,
   type ApprovalMode,
+  type FuxiProviderMeta,
   type ImageRegionAnnotation,
   type ImageSourceMeta,
   type ProviderChoice,
@@ -631,6 +633,31 @@ export function compactItems(items: readonly AgentWorkItem[], activeItemId: stri
   return compacted
 }
 
+function sanitizeFuxiProviderMeta(raw: unknown): FuxiProviderMeta | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as Record<string, unknown>
+  if (r.protocol !== 'openai-compatible' && r.protocol !== 'anthropic-messages' && r.protocol !== 'gemini') return null
+  const name = typeof r.name === 'string' ? r.name.trim() : ''
+  const base_url = typeof r.base_url === 'string' ? r.base_url.trim() : ''
+  const model = typeof r.model === 'string' ? r.model.trim() : ''
+  if (!name || !base_url || !model) return null
+  if (typeof r.context_window !== 'number' || !Number.isFinite(r.context_window)) return null
+  if (typeof r.max_tokens !== 'number' || !Number.isFinite(r.max_tokens)) return null
+  const context_window = Math.trunc(r.context_window)
+  const max_tokens = Math.trunc(r.max_tokens)
+  if (context_window < 1 || max_tokens < 1 || max_tokens > context_window) return null
+  if (typeof r.vision !== 'boolean') return null
+  return {
+    protocol: r.protocol,
+    name,
+    base_url,
+    model,
+    context_window,
+    max_tokens,
+    vision: r.vision
+  }
+}
+
 export class AgentService extends EventEmitter {
   private readonly options: Options
   private client: AgentClient | null = null
@@ -638,6 +665,8 @@ export class AgentService extends EventEmitter {
   private acpConfig: AcpBackendConfig = { ...DEFAULT_ACP_CONFIG, args: [...DEFAULT_ACP_CONFIG.args] }
   /** 每个预设各自的命令、参数、席位和显示名；切换预设时取回各自那份 */
   private acpProfiles: Partial<Record<AcpPresetId, AcpBackendConfig>> = {}
+  /** 已配置过的 Fuxi 非密模型元数据（只存非密字段，绝不存 credential） */
+  private fuxiProviders: Record<string, FuxiProviderMeta> = {}
   /** 用户确认过的启动命令（实际程序 + 参数的指纹）；同一组合不再重复询问 */
   private acpTrusted: string[] = []
   private acpCommandPath = ''
@@ -679,6 +708,12 @@ export class AgentService extends EventEmitter {
   private connecting: Promise<void> | null = null
   private persistTimer: ReturnType<typeof setTimeout> | null = null
   private emitTimer: ReturnType<typeof setTimeout> | null = null
+  private deltaTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingDelta: { itemId: string; runId: string; draft: boolean; thinkingDraft: boolean; telemetry: boolean } | null = null
+  private fuxiFinishingRunIds = new Set<string>()
+  private fuxiFinishingPersists = new Set<Promise<void>>()
+  private approvingIds = new Set<string>()
+  private acpFallbackTools = new Set<string>()
   private readonly root: string
   private readonly records: string
   private recordsWritable = true
@@ -713,6 +748,7 @@ export class AgentService extends EventEmitter {
           acpPreset?: unknown
           acpProfiles?: Record<string, unknown>
           acpTrusted?: unknown
+          fuxiProviders?: Record<string, unknown>
           /** 旧版：只有当前选中预设的一份配置 */
           acpConfig?: Partial<AcpBackendConfig>
           /** 旧版：其他预设只记了席位名 */
@@ -742,6 +778,12 @@ export class AgentService extends EventEmitter {
         if (Array.isArray(saved.acpTrusted)) {
           this.acpTrusted = saved.acpTrusted.filter((v): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)).slice(-ACP_TRUST_LIMIT)
         }
+        if (saved.fuxiProviders && typeof saved.fuxiProviders === 'object' && !Array.isArray(saved.fuxiProviders)) {
+          for (const [k, v] of Object.entries(saved.fuxiProviders)) {
+            const meta = sanitizeFuxiProviderMeta(v)
+            if (meta && k.trim() === meta.name) this.fuxiProviders[meta.name] = meta
+          }
+        }
         const presetId: AcpPresetId = isAcpPresetId(saved.acpPreset)
           ? saved.acpPreset
           : isAcpPresetId(saved.acpConfig?.preset) ? saved.acpConfig.preset : 'antigravity'
@@ -750,6 +792,11 @@ export class AgentService extends EventEmitter {
     } catch { /* 设置损坏时用默认设置 */ }
     this.state.acpConfig = { ...this.acpConfig, args: [...this.acpConfig.args] }
     this.state.seat = this.activeSeat()
+    if (Object.keys(this.fuxiProviders).length) {
+      const providers: Record<string, FuxiProviderMeta> = {}
+      for (const [k, v] of Object.entries(this.fuxiProviders)) providers[k] = { ...v }
+      this.state.fuxiProviders = providers
+    }
     const detectedPresets = detectAllAcpPresets()
     const presetId = this.currentAcpPreset()
     this.state.acp = {
@@ -843,7 +890,18 @@ export class AgentService extends EventEmitter {
       profiles[id] = { ...cfg, args: [...cfg.args] }
     }
     if (Object.keys(profiles).length) snap.acpProfiles = profiles
+    if (Object.keys(this.fuxiProviders).length) {
+      const providers: Record<string, FuxiProviderMeta> = {}
+      for (const [k, v] of Object.entries(this.fuxiProviders)) providers[k] = { ...v }
+      snap.fuxiProviders = providers
+    }
     return snap
+  }
+  hasBoardItem(id: string, board: string): boolean {
+    return this.state.items.some(item => item.id === id && item.board === board)
+  }
+  activeItemBoard(): string | null {
+    return this.item()?.board ?? null
   }
   private item(): AgentWorkItem | undefined { return this.state.items.find(item => item.id === this.state.activeItemId && !item.archived) }
   private currentRun(): AgentRun | undefined { return this.item()?.runs.at(-1) }
@@ -885,19 +943,67 @@ export class AgentService extends EventEmitter {
       }
     }
   }
-  private changed(stream = false): void {
-    if (this.closing) return
-    if (stream) {
-      if (!this.emitTimer) this.emitTimer = setTimeout(() => { this.emitTimer = null; this.emit('state', this.snapshot()) }, 40)
-      return
+  private clearDeltaTimer(): void {
+    if (this.deltaTimer) {
+      clearTimeout(this.deltaTimer)
+      this.deltaTimer = null
     }
+    this.pendingDelta = null
+  }
+  private changed(): void {
+    if (this.closing) return
+    this.clearDeltaTimer()
     if (this.emitTimer) clearTimeout(this.emitTimer)
     this.emitTimer = null
     this.emit('state', this.snapshot())
     if (this.persistTimer) clearTimeout(this.persistTimer)
     this.persistTimer = setTimeout(() => { this.persistTimer = null; void this.persist().catch(error => this.report(error)) }, 250)
   }
+  private flushPendingDelta(): void {
+    const pending = this.pendingDelta
+    this.pendingDelta = null
+    if (!pending || this.closing) return
+    const targetItem = this.state.items.find(i => i.id === pending.itemId && !i.archived)
+    const targetRun = targetItem?.runs.find(r => r.id === pending.runId)
+    if (!targetItem || !targetRun) return
+    const event: AgentDeltaEvent = {
+      board: targetItem.board,
+      itemId: targetItem.id,
+      runId: targetRun.id,
+      ...(pending.draft ? { draft: targetRun.draft } : {}),
+      ...(pending.thinkingDraft ? { thinkingDraft: targetRun.thinkingDraft ?? '' } : {}),
+      ...(pending.telemetry && this.state.telemetry ? { telemetry: { ...this.state.telemetry } } : {})
+    }
+    this.emit('delta', event)
+  }
+  private streamDelta(run: AgentRun | undefined, fields: { draft?: boolean; thinkingDraft?: boolean; telemetry?: boolean }): void {
+    if (this.closing) return
+    const active = this.item()
+    const owner = run ? (active?.runs.includes(run) ? active : this.state.items.find(i => !i.archived && i.runs.includes(run))) : undefined
+    if (!run || !owner) {
+      // Idle telemetry update (e.g. session/new usage_update or idle context): keep throttled state emit
+      if (!this.emitTimer) this.emitTimer = setTimeout(() => { this.emitTimer = null; this.emit('state', this.snapshot()) }, 40)
+      return
+    }
+    if (this.pendingDelta && this.pendingDelta.runId !== run.id) {
+      if (this.deltaTimer) { clearTimeout(this.deltaTimer); this.deltaTimer = null }
+      this.flushPendingDelta()
+    }
+    if (!this.pendingDelta) {
+      this.pendingDelta = { itemId: owner.id, runId: run.id, draft: false, thinkingDraft: false, telemetry: false }
+    }
+    if (fields.draft) this.pendingDelta.draft = true
+    if (fields.thinkingDraft) this.pendingDelta.thinkingDraft = true
+    if (fields.telemetry) this.pendingDelta.telemetry = true
+    if (!this.deltaTimer) {
+      this.deltaTimer = setTimeout(() => {
+        this.deltaTimer = null
+        this.flushPendingDelta()
+      }, 40)
+    }
+  }
   private async persist(): Promise<void> {
+    if (this.persistTimer) { clearTimeout(this.persistTimer); this.persistTimer = null }
     if (!this.recordsWritable) return
     const items = compactItems(this.state.items, this.state.activeItemId)
     if (items.length < this.state.items.length) {
@@ -967,6 +1073,19 @@ export class AgentService extends EventEmitter {
     }
     if (Object.keys(profiles).length) payload.acpProfiles = profiles
     if (this.acpTrusted.length) payload.acpTrusted = this.acpTrusted
+    const fuxiProviders: Record<string, FuxiProviderMeta> = {}
+    for (const [name, meta] of Object.entries(this.fuxiProviders)) {
+      fuxiProviders[name] = {
+        protocol: meta.protocol,
+        name: meta.name,
+        base_url: meta.base_url,
+        model: meta.model,
+        context_window: meta.context_window,
+        max_tokens: meta.max_tokens,
+        vision: meta.vision
+      }
+    }
+    if (Object.keys(fuxiProviders).length) payload.fuxiProviders = fuxiProviders
     await atomicWriteJson(this.settingsPath, payload)
   }
   private resolveAcpBinary(cfg: AcpBackendConfig = this.acpConfig): string {
@@ -1025,6 +1144,7 @@ export class AgentService extends EventEmitter {
     this.acpCancelRequested = false
     this.acpPrePlanMode = null
     this.acpToolInputs.clear()
+    this.acpFallbackTools.clear()
     this.clearAcpCancelTimer()
     // 当前代理和之前没能结束的代理都再结束一次；仍没确认退出的继续记着，它们退出之前不启动新代理
     const pending = [...this.acpStuck]
@@ -1079,6 +1199,7 @@ export class AgentService extends EventEmitter {
         acp: this.acpBaseInfo(),
         acpResume: undefined,
         readOnlyTask: undefined,
+        workspace: this.state.readOnlyTask ? '' : this.state.workspace,
         connection: 'starting',
         error: null,
         telemetry: undefined,
@@ -1120,6 +1241,7 @@ export class AgentService extends EventEmitter {
           ? {
               acpResume: undefined,
               readOnlyTask: undefined,
+              workspace: this.state.readOnlyTask ? '' : this.state.workspace,
               connection: 'starting' as const,
               error: null,
               telemetry: undefined,
@@ -1375,9 +1497,8 @@ export class AgentService extends EventEmitter {
   /** opts.explicit：用户主动打开这项任务；opts.keepSelected：重连时接着用户当前选中的任务（工作目录不在时同样只读，不另起新任务） */
   private async openAcpWorkspace(board: string, item?: AgentWorkItem, cwdOverride?: string, opts?: { explicit?: boolean; keepSelected?: boolean }): Promise<void> {
     const key = createHash('sha256').update(board).digest('hex').slice(0, 16)
-    const hadOverride = Boolean(cwdOverride)
-    let fallbackWorkspace = this.state.workspace
-    let workspaceWarning = hadOverride ? undefined : this.state.workspaceWarning
+    let fallbackWorkspace = this.state.readOnlyTask ? '' : this.state.workspace
+    let workspaceWarning: string | undefined = undefined
     const candidate = cwdOverride || item?.cwd || fallbackWorkspace
     const acp = this.acpHost()
     const prevSession = this.sessionId
@@ -1418,9 +1539,6 @@ export class AgentService extends EventEmitter {
         }
       }
       session ??= await acp.newSession(cwd, mcpServers)
-      if (prevSession && prevSession !== session.sessionId) {
-        void acp.closeSession(prevSession)
-      }
     } catch (error) {
       this.state.connection = 'error'
       for (const work of this.state.items) for (const run of work.runs) {
@@ -1430,10 +1548,19 @@ export class AgentService extends EventEmitter {
       this.changed()
       throw error
     }
+    if (!session || typeof session.sessionId !== 'string' || !session.sessionId.trim()) {
+      const error = new Error('ACP 服务未返回会话 ID')
+      this.state.connection = 'error'
+      this.report(error)
+      this.changed()
+      throw error
+    }
+    if (prevSession && prevSession !== session.sessionId) {
+      void acp.closeSession(prevSession)
+    }
     for (const work of this.state.items) for (const run of work.runs) {
       if (run.status === 'planned') { run.status = 'interrupted'; run.error = '会话已切换，请重新拟定计划后执行。' }
     }
-    if (typeof session.sessionId !== 'string' || !session.sessionId) throw new Error('ACP 服务未返回会话 ID')
     this.board = board
     this.sessionId = session.sessionId
     if (item) {
@@ -1485,9 +1612,8 @@ export class AgentService extends EventEmitter {
   }
   private async openWorkspace(board: string, item?: AgentWorkItem, cwdOverride?: string, opts?: { explicit?: boolean; keepSelected?: boolean }): Promise<void> {
     const key = createHash('sha256').update(board).digest('hex').slice(0, 16)
-    const hadOverride = Boolean(cwdOverride)
-    let fallbackWorkspace = this.state.workspace
-    let workspaceWarning = hadOverride ? undefined : this.state.workspaceWarning
+    let fallbackWorkspace = this.state.readOnlyTask ? '' : this.state.workspace
+    let workspaceWarning: string | undefined = undefined
     const candidate = cwdOverride || item?.cwd || fallbackWorkspace
     if (candidate && !(await stat(candidate).then(info => info.isDirectory(), () => false))) {
       if ((opts?.explicit || opts?.keepSelected) && item && !cwdOverride) {
@@ -1517,10 +1643,16 @@ export class AgentService extends EventEmitter {
       this.changed()
       throw error
     }
+    if (!ready || typeof ready.session_id !== 'string' || !ready.session_id.trim()) {
+      const error = new Error('内核未返回会话 ID')
+      this.state.connection = 'error'
+      this.report(error)
+      this.changed()
+      throw error
+    }
     for (const work of this.state.items) for (const run of work.runs) {
       if (run.status === 'planned') { run.status = 'interrupted'; run.error = '会话已切换，请重新拟定计划后执行。' }
     }
-    if (typeof ready.session_id !== 'string') throw new Error('内核未返回会话 ID')
     this.board = board
     this.sessionId = ready.session_id
     if (item) item.sessionId = ready.session_id
@@ -1585,6 +1717,7 @@ export class AgentService extends EventEmitter {
           acp: this.acpBaseInfo(),
           acpResume: undefined,
           readOnlyTask: undefined,
+          workspace: this.state.readOnlyTask ? '' : this.state.workspace,
           connection: 'starting',
           error: null,
           telemetry: undefined,
@@ -1635,6 +1768,21 @@ export class AgentService extends EventEmitter {
       if (this.currentEngine() !== 'fuxi') throw new Error('模型 API 配置仅适用于内置 Fuxi 内核')
       if (typeof draft.credential !== 'string' || !draft.credential.trim()) throw new Error('请填写 API Key 或 env:环境变量名')
       await this.host().request('provider.add', draft, true)
+      const meta: FuxiProviderMeta = {
+        protocol: draft.protocol,
+        name: draft.name,
+        base_url: draft.base_url,
+        model: draft.model,
+        context_window: draft.context_window,
+        max_tokens: draft.max_tokens,
+        vision: draft.vision
+      }
+      this.fuxiProviders[meta.name] = meta
+      const providers: Record<string, FuxiProviderMeta> = {}
+      for (const [k, v] of Object.entries(this.fuxiProviders)) providers[k] = { ...v }
+      this.state.fuxiProviders = providers
+      await this.persistHostSettings()
+      this.changed()
       if (this.state.setupNeeded || this.state.provider !== draft.name || this.state.model !== draft.model) await this.selectModelInner(draft.name, draft.model)
     })
   }
@@ -1679,7 +1827,7 @@ export class AgentService extends EventEmitter {
   async selectModel(provider: string, model: string): Promise<void> {
     return this.withTransition(() => this.selectModelInner(provider, model))
   }
-  private async ensureItem(board: string): Promise<AgentWorkItem> {
+  private async ensureItem(board: string): Promise<{ item: AgentWorkItem; created: boolean; prevActiveItemId: string | null }> {
     this.requireRecording()
     // 这块画板上选着的是只读任务：直接说明，不必为它启动或连接代理
     if (this.state.readOnlyTask && this.item()?.board === board) this.requireWritableTask()
@@ -1691,12 +1839,20 @@ export class AgentService extends EventEmitter {
     if (this.state.setupNeeded) throw new Error('请先设置模型')
     const engine = this.currentEngine()
     const preset = engine === 'acp' ? this.currentAcpPreset() : undefined
+    const prevActiveItemId = this.state.activeItemId
     if (!item) {
       item = { id: randomUUID(), board, cwd: this.state.workspace, sessionId: this.sessionId, title: '', engine, ...(preset ? { acpPreset: preset } : {}), runs: [] }
       this.state.items.push(item)
       this.state.activeItemId = item.id
+      return { item, created: true, prevActiveItemId }
     }
-    return item
+    return { item, created: false, prevActiveItemId }
+  }
+  private hasRunProgress(run: AgentRun): boolean {
+    return Boolean(
+      run.taskId || run.tools.length || run.approvals.length ||
+      run.reply || run.draft || run.thinking || run.thinkingDraft || run.plan
+    )
   }
   async submit(input: AgentSubmission): Promise<void> {
     return this.withTransition(async () => {
@@ -1709,31 +1865,48 @@ export class AgentService extends EventEmitter {
     })
   }
   private async submitPrepared(input: AgentSubmission): Promise<void> {
-    const engine = this.currentEngine()
-    const preset = engine === 'acp' ? this.currentAcpPreset() : undefined
-    const matchesTarget = (item: AgentWorkItem) =>
-      item.board === input.board && !item.archived && (item.engine ?? 'fuxi') === engine && (engine !== 'acp' || (item.acpPreset ?? 'antigravity') === preset)
-    const current = this.item()
-    const willReconnect = !this.isBackendAlive() || this.state.connection !== 'ready' || this.board !== input.board
-    const existing = current && matchesTarget(current)
-      ? current
-      : willReconnect
-        ? [...this.state.items].reverse().find(matchesTarget)
-        : undefined
-    const previousRun = existing?.runs.at(-1)
+    if (!input.goal.trim() || input.goal.length > 16_000) throw new Error('请填写目标（最多 16000 字符）')
+    if (input.capture.pngBase64 && Buffer.byteLength(input.capture.pngBase64, 'base64') > 5 * 1024 * 1024) throw new Error('画布截图超过 5 MiB，请缩小选区后发送')
     const graph = parseCaptureGraph(input.capture)
-    const followUp = Boolean(existing && existing.runs.some(r => engine === 'acp' ? r.status !== 'failed' : Boolean(r.taskId)))
-    const text = canvasPrompt(input.goal, input.board, input.capture, previousRun, { followUp, graph, seat: this.activeSeat(), engine })
     const annotations = extractImageAnnotations(graph)
     const capturedSourceImageRef = resolveSourceImageRef(graph, annotations, input.capture.selectedIds)
-    if (input.capture.pngBase64 && Buffer.byteLength(input.capture.pngBase64, 'base64') > 5 * 1024 * 1024) throw new Error('画布截图超过 5 MiB，请缩小选区后发送')
-    const item = await this.ensureItem(input.board)
-    const shown = typeof input.display === 'string' && input.display.trim() ? input.display.trim().slice(0, 200) : input.goal
-    if (!item.title) item.title = shown.trim().slice(0, 60)
+    const { item, created, prevActiveItemId } = await this.ensureItem(input.board)
+    const engine = this.currentEngine()
     const previous = item.runs.at(-1)
+    const followUp = item.runs.some(r => engine === 'acp' ? r.status !== 'failed' : Boolean(r.taskId))
+    const prevTitle = item.title
+    const rollbackItem = () => {
+      if (created && item.runs.length === 0) {
+        const idx = this.state.items.indexOf(item)
+        if (idx >= 0) this.state.items.splice(idx, 1)
+        if (this.state.activeItemId === item.id) this.state.activeItemId = prevActiveItemId
+      } else {
+        item.title = prevTitle
+      }
+    }
+    const shown = typeof input.display === 'string' && input.display.trim() ? input.display.trim().slice(0, 200) : input.goal
     const resume = input.resume === true && engine === 'fuxi'
-    if (input.resume === true && engine === 'fuxi' && !(previous?.taskId && previous.mode !== 'plan' && ['interrupted', 'cancelled', 'failed'].includes(previous.status))) throw new Error('没有可续接的原任务，请开始新任务')
+    let text: string
+    try {
+      text = canvasPrompt(input.goal, input.board, input.capture, previous, { followUp, graph, seat: this.activeSeat(), engine })
+      if (input.resume === true && engine === 'fuxi' && !(previous?.taskId && previous.mode !== 'plan' && ['interrupted', 'cancelled', 'failed'].includes(previous.status))) {
+        throw new Error('没有可续接的原任务，请开始新任务')
+      }
+      if (engine === 'acp') {
+        this.acpHost()
+        if (!this.sessionId) throw new Error('ACP 会话尚未就绪')
+        await this.prepareAcpMode(input.mode)
+      } else {
+        this.host()
+      }
+    } catch (error) {
+      rollbackItem()
+      this.changed()
+      throw error
+    }
+    if (!item.title) item.title = shown.trim().slice(0, 60)
     const mode = resume ? 'resume' : input.mode
+    const prevTelemetry = this.state.telemetry ? { ...this.state.telemetry } : undefined
     const run = this.makeRun(item, shown, mode)
     if (annotations.length) run.annotations = annotations
     const sourceImageRef = capturedSourceImageRef ?? (resume ? previous?.sourceImageRef : undefined)
@@ -1741,15 +1914,30 @@ export class AgentService extends EventEmitter {
     const images = this.state.vision && input.capture.pngBase64 ? [{ media_type: 'image/png', data: input.capture.pngBase64 }] : []
     try {
       if (mode !== 'plan') await this.beginBaseline(run, item.cwd)
-      await this.persist()
       if (engine === 'acp') {
-        await this.startAcpRun(run, text, images, input.mode)
+        await this.persist()
+        await this.startAcpRun(run, text, images, input.mode, { modePrepared: true })
         return
       }
       await this.host().request(resume ? 'run.resume' : 'run.start', {
         run_id: run.id, text, images, ...(resume ? { task_id: previous!.taskId } : { mode: input.mode })
       })
-    } catch (error) { this.failed(run, error); throw error }
+      await this.persist()
+    } catch (error) {
+      if (this.hasRunProgress(run)) {
+        this.failed(run, error)
+      } else {
+        const idx = item.runs.indexOf(run)
+        if (idx >= 0) item.runs.splice(idx, 1)
+        this.state.telemetry = prevTelemetry
+        this.autoApproved.clear()
+        this.state.busy = false
+        rollbackItem()
+        this.changed()
+        if (engine === 'acp') await this.persist().catch(() => undefined)
+      }
+      throw error
+    }
   }
   async withBoardChange<T>(board: string, action: () => Promise<T>): Promise<T> {
     if (this.changingBoards.has(board)) throw new Error('画板正在更新，请稍候')
@@ -1780,7 +1968,20 @@ export class AgentService extends EventEmitter {
       }
       if (this.state.activeItemId === item.id) this.state.activeItemId = null
     }
-    if (this.board === board) { this.board = ''; this.sessionId = '' }
+    if (this.board === board) {
+      const prevSession = this.sessionId
+      this.board = ''
+      this.sessionId = ''
+      this.acpModelViaConfigId = null
+      this.acpPrePlanMode = null
+      this.hasRequestContext = false
+      this.state.activeItemId = null
+      this.state.telemetry = undefined
+      this.state.acpResume = undefined
+      this.state.readOnlyTask = undefined
+      if (this.state.connection === 'ready') this.state.connection = 'offline'
+      if (prevSession && this.currentEngine() === 'acp' && this.acpClient?.alive) void this.acpClient.closeSession(prevSession)
+    }
     this.changed()
     await this.persist().catch(error => this.report(error))
   }
@@ -1849,11 +2050,12 @@ export class AgentService extends EventEmitter {
     run: AgentRun,
     text: string,
     images: { media_type: string; data: string }[],
-    mode: 'direct' | 'plan' | 'execute'
+    mode: 'direct' | 'plan' | 'execute',
+    opts?: { modePrepared?: boolean }
   ): Promise<void> {
     const acp = this.acpHost()
     if (!this.sessionId) throw new Error('ACP 会话尚未就绪')
-    await this.prepareAcpMode(mode)
+    if (!opts?.modePrepared) await this.prepareAcpMode(mode)
     const blocks: AcpContentBlock[] = [{ type: 'text', text }]
     // 代理没明确声明能收图片就只发文字（目标、选区和画布结构已在文字里）
     if (this.acpClient?.initialized?.agentCapabilities?.promptCapabilities?.image === true) {
@@ -1865,6 +2067,7 @@ export class AgentService extends EventEmitter {
     this.acpPlanPresented = false
     this.acpPresentedTools.clear()
     this.acpToolInputs.clear()
+    this.acpFallbackTools.clear()
     void this.runAcpPrompt(acp, this.sessionId, run, blocks)
   }
   /** 当前所在的模式：用 configOptions 切时看选项当前值，用 session modes 切时看 currentModeId。 */
@@ -1949,19 +2152,19 @@ export class AgentService extends EventEmitter {
     }
     this.state.connection = 'offline'
     this.state.error = error.message
-    const interrupted = this.interruptRuns('内核连接已中断，尚未确认的工具结果保持未知；计划需要重新确认。')
+    const interrupted = this.interruptRuns('内核连接已中断，尚未确认的工具结果保持未知；计划需要重新确认。', this.fuxiFinishingRunIds)
     this.changed()
     this.runSettlement = this.settleInterruptedRuns(interrupted).catch(error => this.report(error))
   }
   /**
    * 连接断开：进行中和待确认的轮次标成中断，已经收到的回复和思考并入正文；
-   * 返回原本在进行中的轮次（它们可能已经改过文件）。skipRunId 是正在收尾、由收尾自己结束的那一轮。
+   * 返回原本在进行中的轮次（它们可能已经改过文件）。skipRunIds 是正在收尾、由收尾自己结束的轮次。
    */
-  private interruptRuns(reason: string, skipRunId?: string | null): AgentRun[] {
+  private interruptRuns(reason: string, skipRunIds?: string | ReadonlySet<string> | null): AgentRun[] {
     const interrupted: AgentRun[] = []
     const now = new Date().toISOString()
     for (const item of this.state.items) for (const run of item.runs) {
-      if (skipRunId && run.id === skipRunId) continue
+      if (skipRunIds && (typeof skipRunIds === 'string' ? run.id === skipRunIds : skipRunIds.has(run.id))) continue
       if (run.status === 'running') {
         interrupted.push(run)
         this.flushDrafts(run)
@@ -1976,11 +2179,17 @@ export class AgentService extends EventEmitter {
     return interrupted
   }
   /**
-   * 中断的轮次：等结果图片写完、本轮改动快照结算完并落盘，才放开下一轮。
+   * 中断的轮次：等正在排队的收尾事件、结果图片、本轮改动快照结算完并落盘，才放开下一轮。
    * 期间 busy 保持，面板不会自动重连，新一轮的改动也不会被算进这一轮。
    */
   private async settleInterruptedRuns(runs: AgentRun[]): Promise<void> {
     try {
+      while (this.deferredEvents || this.fuxiFinishingPersists.size) {
+        await Promise.allSettled([
+          ...(this.deferredEvents ? [this.deferredEvents] : []),
+          ...this.fuxiFinishingPersists
+        ])
+      }
       if (runs.length && this.imageWrites.size) await Promise.allSettled([...this.imageWrites])
       for (const run of runs) {
         if (!run.baseline || run.roundChanges) continue
@@ -1990,11 +2199,16 @@ export class AgentService extends EventEmitter {
         await diff
       }
     } finally {
+      this.fuxiFinishingRunIds.clear()
+      const needsRelease = runs.length > 0 || this.state.busy
       // 先把中断轮次的最终记录写进磁盘，再放开任务
-      try { await this.persist() }
-      finally {
-        this.state.busy = false
-        this.changed()
+      try {
+        if (runs.length > 0) await this.persist()
+      } finally {
+        if (needsRelease) {
+          this.state.busy = false
+          this.changed()
+        }
       }
     }
   }
@@ -2004,6 +2218,7 @@ export class AgentService extends EventEmitter {
   }
   /** 把还在流式输出的回复和思考并入正文，部分回复照常保留。 */
   private flushDrafts(run: AgentRun): void {
+    if (this.pendingDelta?.runId === run.id) this.clearDeltaTimer()
     if (run.draft) {
       run.reply += `${run.reply ? '\n\n' : ''}${run.draft}`
       run.draft = ''
@@ -2156,7 +2371,7 @@ export class AgentService extends EventEmitter {
       if (typeof update.size === 'number' && update.size > 0) t.contextLimit = update.size
       const targetRun = this.activeAcpRun() ?? (this.state.busy ? this.currentRun() : undefined)
       if (targetRun) this.syncRunUsage(targetRun, t)
-      this.changed(true)
+      this.streamDelta(targetRun, { telemetry: true })
       return
     }
     if (kind === 'current_mode_update' && typeof update.currentModeId === 'string') {
@@ -2202,7 +2417,7 @@ export class AgentService extends EventEmitter {
         const text = extractAcpText(update.content)
         if (text) {
           run.draft += text
-          this.changed(true)
+          this.streamDelta(run, { draft: true })
         }
         break
       }
@@ -2210,7 +2425,7 @@ export class AgentService extends EventEmitter {
         const text = extractAcpText(update.content)
         if (text) {
           run.thinkingDraft = (run.thinkingDraft ?? '') + text
-          this.changed(true)
+          this.streamDelta(run, { thinkingDraft: true })
         }
         break
       }
@@ -2231,8 +2446,23 @@ export class AgentService extends EventEmitter {
       }
       case 'tool_call':
       case 'tool_call_update': {
-        const toolId = String(update.toolCallId ?? update.id ?? `acp-${run.tools.length + 1}`)
+        const explicitId = (typeof update.toolCallId === 'string' ? nonEmptyText(update.toolCallId) : typeof update.toolCallId === 'number' ? String(update.toolCallId) : undefined)
+          ?? (typeof update.id === 'string' ? nonEmptyText(update.id) : typeof update.id === 'number' ? String(update.id) : undefined)
         const rawStatus = String(update.status ?? (kind === 'tool_call' ? 'in_progress' : ''))
+        let toolId = explicitId
+        if (!toolId) {
+          if (kind === 'tool_call_update') {
+            const existingFallback = [...run.tools].reverse().find(t => this.acpFallbackTools.has(t.id) && t.status === 'running')
+              ?? (!rawStatus ? [...run.tools].reverse().find(t => this.acpFallbackTools.has(t.id)) : undefined)
+            toolId = existingFallback?.id
+          }
+          if (!toolId) {
+            let seq = run.tools.length + 1
+            while (run.tools.some(t => t.id === `acp-${seq}`) || this.acpFallbackTools.has(`acp-${seq}`)) seq++
+            toolId = `acp-${seq}`
+            this.acpFallbackTools.add(toolId)
+          }
+        }
         const mappedStatus: 'running' | 'completed' | 'failed' =
           rawStatus === 'completed' ? 'completed' : rawStatus === 'failed' ? 'failed' : 'running'
         const name = typeof update.title === 'string' && update.title.trim()
@@ -2367,21 +2597,44 @@ export class AgentService extends EventEmitter {
       if (!item || previous?.status !== 'planned') throw new Error('没有等待确认的计划')
       await this.lockMissingWorkspace(item)
       this.requireWritableTask()
+      const engine = this.currentEngine()
+      if (engine === 'acp') {
+        this.acpHost()
+        if (!this.sessionId) throw new Error('ACP 会话尚未就绪')
+        await this.prepareAcpMode('execute')
+      } else {
+        this.host()
+      }
+      const prevTelemetry = this.state.telemetry ? { ...this.state.telemetry } : undefined
       const run = this.makeRun(item, text || '按确认的计划执行', 'execute')
       if (previous.sourceImageRef) run.sourceImageRef = previous.sourceImageRef
       if (previous.annotations?.length) run.annotations = previous.annotations
       try {
         await this.beginBaseline(run, item.cwd)
-        await this.persist()
-        if (this.currentEngine() === 'acp') {
+        if (engine === 'acp') {
+          await this.persist()
           const promptText = text.trim()
             ? `已确认上述计划，请按计划开始执行。补充说明：${text.trim()}`
             : '已确认上述计划，请按计划开始执行。'
-          await this.startAcpRun(run, promptText, [], 'execute')
+          await this.startAcpRun(run, promptText, [], 'execute', { modePrepared: true })
           return
         }
         await this.host().request('run.execute_plan', { run_id: run.id, text })
-      } catch (error) { this.failed(run, error); throw error }
+        await this.persist()
+      } catch (error) {
+        if (this.hasRunProgress(run)) {
+          this.failed(run, error)
+        } else {
+          const idx = item.runs.indexOf(run)
+          if (idx >= 0) item.runs.splice(idx, 1)
+          this.state.telemetry = prevTelemetry
+          this.autoApproved.clear()
+          this.state.busy = false
+          this.changed()
+          if (engine === 'acp') await this.persist().catch(() => undefined)
+        }
+        throw error
+      }
     })
   }
   async cancel(): Promise<void> {
@@ -2409,51 +2662,62 @@ export class AgentService extends EventEmitter {
     await this.host().request('run.cancel', { run_id: run.id })
   }
   async approve(requestId: string, approved: boolean, remember = false, always = false): Promise<void> {
+    if (this.approvingIds.has(requestId)) throw new Error('该审批正在处理，请勿重复提交')
     const run = this.currentRun()
     const approval = run?.approvals.find(a => a.requestId === requestId && !a.answered)
-    if (!approval || !this.state.busy) throw new Error('该审批已结束或不属于当前任务')
+    if (!run || !approval || !this.state.busy) throw new Error('该审批已结束或不属于当前任务')
     const acpPending = this.pendingAcpPermissions.get(requestId)
+    let acpOutcome: AcpOutcome | undefined
     if (acpPending) {
       if (remember && (!approved || always || !approval.ruleKey)) throw new Error('这条调用没法记住，只能本次允许')
-      let outcome: AcpOutcome
       if (!approved) {
-        outcome = acpRejectOutcome(acpPending.options)
+        acpOutcome = acpRejectOutcome(acpPending.options)
       } else {
         // 「本次允许」「本任务内都允许」都只选 allow_once；后者由宿主自己记住，不在代理那边留永久授权
         const once = acpAllowOnceOption(acpPending.options)
         const permanent = acpPending.options.find(o => o.kind === 'allow_always')
         if (always) {
           if (!permanent || once) throw new Error('这条审批可以只允许一次，不需要永久授权')
-          outcome = { outcome: 'selected', optionId: permanent.id }
+          acpOutcome = { outcome: 'selected', optionId: permanent.id }
         } else if (once) {
-          outcome = { outcome: 'selected', optionId: once.id }
+          acpOutcome = { outcome: 'selected', optionId: once.id }
         } else {
           throw new Error('这个代理只提供永久授权，没有「只允许这一次」；请明确选择「始终允许」，或者拒绝。')
         }
       }
-      this.pendingAcpPermissions.delete(requestId)
-      acpPending.respond(outcome)
     } else {
       if (always) throw new Error('只有 ACP 代理的审批才有「始终允许」')
       if (remember && (!approved || !approval.preview)) throw new Error('这条调用没法记住，只能本次允许')
-      await this.host().request('approval.respond', { request_id: requestId, decision: approved ? 'approve' : 'reject' })
     }
-    approval.answered = true
-    if (remember) {
-      const item = this.item()!
-      const allowed = item.allowedCommands ?? []
-      const rule = acpPending
-        ? { name: approval.name, input: approval.preview ?? '', key: approval.ruleKey }
-        : { name: approval.name, input: approval.preview! }
-      const same = acpPending
-        ? (r: { key?: string }) => r.key === approval.ruleKey
-        : (r: { key?: string; name: string; input: string }) => !r.key && r.name === approval.name && r.input === approval.preview
-      if (!allowed.some(same)) {
-        allowed.push(rule)
-        item.allowedCommands = allowed.slice(-ALLOWED_LIMIT)
+    this.approvingIds.add(requestId)
+    try {
+      if (acpPending) {
+        this.pendingAcpPermissions.delete(requestId)
+        acpPending.respond(acpOutcome!)
+      } else {
+        await this.host().request('approval.respond', { request_id: requestId, decision: approved ? 'approve' : 'reject' })
       }
+      approval.answered = true
+      if (remember) {
+        const item = this.state.items.find(i => i.runs.includes(run)) ?? this.item()
+        if (item) {
+          const allowed = item.allowedCommands ?? []
+          const rule = acpPending
+            ? { name: approval.name, input: approval.preview ?? '', key: approval.ruleKey }
+            : { name: approval.name, input: approval.preview! }
+          const same = acpPending
+            ? (r: { key?: string }) => r.key === approval.ruleKey
+            : (r: { key?: string; name: string; input: string }) => !r.key && r.name === approval.name && r.input === approval.preview
+          if (!allowed.some(same)) {
+            allowed.push(rule)
+            item.allowedCommands = allowed.slice(-ALLOWED_LIMIT)
+          }
+        }
+      }
+      this.changed()
+    } finally {
+      this.approvingIds.delete(requestId)
     }
-    this.changed()
   }
   /** 清空当前任务里「本任务内都允许」的记录，之后同样的调用重新询问 */
   async clearAllowedCommands(): Promise<void> {
@@ -2576,6 +2840,7 @@ export class AgentService extends EventEmitter {
   private onEvent(event: HostEvent): void {
     const finishing = event.event === 'run_finished' || event.event === 'done'
     if (event.event === 'run_finished') {
+      if (event.run_id) this.fuxiFinishingRunIds.add(event.run_id)
       // 本轮差异要在定收尾状态之前算好：resolveVisualStatus 和改动摘要都用它
       const run = event.run_id ? this.state.items.flatMap(item => item.runs).find(run => run.id === event.run_id) : undefined
       if (run?.baseline && !run.roundChanges) {
@@ -2584,11 +2849,27 @@ export class AgentService extends EventEmitter {
         void diff.finally(() => this.roundDiffs.delete(diff))
       }
     }
-    if (this.deferredEvents || (finishing && (this.imageWrites.size || this.roundDiffs.size))) {
-      const writes = finishing ? [...this.imageWrites, ...this.roundDiffs] : []
+    if (
+      this.deferredEvents
+      || (finishing && (this.imageWrites.size || this.roundDiffs.size || (event.event === 'done' && this.fuxiFinishingPersists.size)))
+    ) {
       const next = (this.deferredEvents ?? Promise.resolve())
-        .then(() => Promise.allSettled(writes))
-        .then(() => this.handleEvent(event))
+        .then(async () => {
+          if (finishing) {
+            while (
+              this.imageWrites.size
+              || this.roundDiffs.size
+              || (event.event === 'done' && this.fuxiFinishingPersists.size)
+            ) {
+              await Promise.allSettled([
+                ...this.imageWrites,
+                ...this.roundDiffs,
+                ...(event.event === 'done' ? this.fuxiFinishingPersists : [])
+              ])
+            }
+          }
+          this.handleEvent(event)
+        })
         .catch(error => this.report(error))
       this.deferredEvents = next
       void next.finally(() => { if (this.deferredEvents === next) this.deferredEvents = null })
@@ -2647,14 +2928,18 @@ export class AgentService extends EventEmitter {
       }
       const targetRun = run ?? (this.state.busy ? this.currentRun() : undefined)
       if (targetRun) this.syncRunUsage(targetRun, t)
-      this.changed(true)
+      this.streamDelta(targetRun, { telemetry: true })
       return
     }
-    if (!run) { this.changed(); return }
+    if (!run) {
+      if (event.event === 'done' && event.run_id) this.fuxiFinishingRunIds.delete(event.run_id)
+      this.changed()
+      return
+    }
     switch (event.event) {
       case 'task_started': run.taskId = String(data.task_id); break
-      case 'text_delta': run.draft += String(data.text ?? ''); break
-      case 'thinking_delta': run.thinkingDraft = (run.thinkingDraft ?? '') + String(data.text ?? ''); break
+      case 'text_delta': run.draft += String(data.text ?? ''); this.streamDelta(run, { draft: true }); return
+      case 'thinking_delta': run.thinkingDraft = (run.thinkingDraft ?? '') + String(data.text ?? ''); this.streamDelta(run, { thinkingDraft: true }); return
       case 'assistant_message': {
         const text = messageText(data.message)
         if (text) run.reply += `${run.reply ? '\n\n' : ''}${text}`
@@ -2731,24 +3016,30 @@ export class AgentService extends EventEmitter {
         run.status = visual.status
         if (visual.compareImageId) run.compareImageId = visual.compareImageId
         if (visual.warning) run.verificationWarning = visual.warning
-        // A stopped turn never sends its final message; keep what was already reasoned.
-        appendThinking(run, run.thinkingDraft ?? '')
-        run.thinkingDraft = ''
-        run.draft = ''
+        this.flushDrafts(run)
         run.endedAt = new Date().toISOString()
         for (const approval of run.approvals) approval.answered = true
         this.autoApproved.clear()
-        break
+        this.changed()
+        const save = this.persist().catch(error => this.report(error))
+        this.fuxiFinishingPersists.add(save)
+        void save.finally(() => this.fuxiFinishingPersists.delete(save))
+        return
       }
-      case 'done': this.autoApproved.clear(); this.state.busy = false; break
+      case 'done':
+        if (event.run_id) this.fuxiFinishingRunIds.delete(event.run_id)
+        this.autoApproved.clear()
+        this.state.busy = false
+        break
     }
-    this.changed(event.event === 'text_delta' || event.event === 'thinking_delta')
-    if (event.event === 'task_started' || event.event === 'run_finished') void this.persist().catch(error => this.report(error))
+    this.changed()
+    if (event.event === 'task_started') void this.persist().catch(error => this.report(error))
   }
   async close(): Promise<void> {
     this.closing = true
     if (this.persistTimer) clearTimeout(this.persistTimer)
     if (this.emitTimer) clearTimeout(this.emitTimer)
+    this.clearDeltaTimer()
     this.persistTimer = null
     this.emitTimer = null
     this.clearAcpCancelTimer()
@@ -2756,14 +3047,16 @@ export class AgentService extends EventEmitter {
     await this.runSettlement
     await this.stopBackends()
     await this.runSettlement
-    while (this.imageWrites.size || this.roundDiffs.size || this.deferredEvents || this.pruning) {
+    while (this.imageWrites.size || this.roundDiffs.size || this.deferredEvents || this.fuxiFinishingPersists.size || this.pruning) {
       await Promise.allSettled([
         ...this.imageWrites,
         ...this.roundDiffs,
         ...(this.deferredEvents ? [this.deferredEvents] : []),
+        ...this.fuxiFinishingPersists,
         ...(this.pruning ? [this.pruning] : [])
       ])
     }
+    this.fuxiFinishingRunIds.clear()
     const interrupted = this.interruptRuns('应用退出时任务尚未结束，已保留收到的回复。')
     if (interrupted.length) await this.settleInterruptedRuns(interrupted)
     else await this.persist()
