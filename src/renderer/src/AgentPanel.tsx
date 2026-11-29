@@ -703,49 +703,45 @@ export function AgentPanel({
       />
       <header className="fd-agent-heading">
         <div className="fd-agent-brand">
-          {isAcp ? <span className="fd-acp-avatar" aria-hidden="true"><AcpAgentMark preset={acpPreset} /></span> : null}
+          <span className="fd-agent-avatar" aria-hidden="true">{isAcp ? <AcpAgentMark preset={acpPreset} /> : <FuxiMark />}</span>
           <div className="fd-agent-title-group">
-            <span className="fd-agent-eyebrow">
-              {isAcp ? `FLYING DRAWS · ${acpBrand.toUpperCase()} ACP` : 'FLYING DRAWS / FUXI'}
-            </span>
-            <h2>{isAcp ? `和 ${acpBrand} 一起画与写` : '一起把想法做出来'}</h2>
-            {isAcp ? (
-              <div className="fd-acp-badges">
-                {state.acp?.tier ? <span className="fd-acp-badge fd-acp-badge-tier">✦ {state.acp.tier}</span> : null}
-                <span className="fd-acp-badge" title="在画布上落笔和提议时使用的席位名">@{seatName}</span>
-                {state.acp?.version ? <span className="fd-acp-badge fd-acp-badge-muted">v{state.acp.version}</span> : null}
-              </div>
-            ) : null}
+            <h2>{isAcp ? acpBrand : 'Fuxi 内置 Agent'}</h2>
+            <div className="fd-acp-badges">
+              {isAcp && state.acp?.tier ? <span className="fd-acp-badge fd-acp-badge-tier">✦ {state.acp.tier}</span> : null}
+              <span className="fd-acp-badge" title="在画布上落笔和提议时使用的席位名">@{seatName}</span>
+              {isAcp && state.acp?.version ? <span className="fd-acp-badge fd-acp-badge-muted">v{state.acp.version}</span> : null}
+              {!isAcp && state.model ? <span className="fd-acp-badge fd-acp-badge-muted" title={state.provider}>{state.model}</span> : null}
+            </div>
           </div>
+        </div>
+        <div className="fd-engine-switch" role="tablist" aria-label="切换 Agent 引擎">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!isAcp}
+            className={!isAcp ? 'fd-engine-tab fd-engine-tab-active' : 'fd-engine-tab'}
+            disabled={state.busy || working}
+            onClick={() => void switchEngine('fuxi')}
+            title="使用内置 Fuxi 内核与自定义 API 模型"
+          >
+            <FuxiMark />
+            <span>Fuxi</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isAcp}
+            className={isAcp ? 'fd-engine-tab fd-engine-tab-active fd-engine-tab-acp' : 'fd-engine-tab'}
+            disabled={state.busy || working}
+            onClick={() => void switchEngine('acp')}
+            title="通过标准 ACP 协议连接本地 Antigravity / Claude / Codex / OpenCode"
+          >
+            <AcpAgentMark preset={acpPreset} />
+            <span>ACP</span>
+          </button>
         </div>
         <button className="fd-agent-icon" onClick={onClose} title="收起 Agent" aria-label="收起 Agent">×</button>
       </header>
-      <div className="fd-engine-switch" role="tablist" aria-label="切换 Agent 引擎">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={!isAcp}
-          className={!isAcp ? 'fd-engine-tab fd-engine-tab-active' : 'fd-engine-tab'}
-          disabled={state.busy || working}
-          onClick={() => void switchEngine('fuxi')}
-          title="使用内置 Fuxi 内核与自定义 API 模型"
-        >
-          <FuxiMark />
-          <span>Fuxi 内置</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={isAcp}
-          className={isAcp ? 'fd-engine-tab fd-engine-tab-active fd-engine-tab-acp' : 'fd-engine-tab'}
-          disabled={state.busy || working}
-          onClick={() => void switchEngine('acp')}
-          title="通过标准 ACP 协议连接本地 Antigravity / Claude / Codex / OpenCode"
-        >
-          <AcpAgentMark preset={acpPreset} />
-          <span>{acpBrand} · ACP</span>
-        </button>
-      </div>
       {isAcp ? (
         <div className="fd-acp-roster" role="tablist" aria-label="切换 ACP Agent">
           {ACP_PRESETS.map(spec => {
@@ -1291,6 +1287,7 @@ export function AgentPanel({
                 <span>已选中一张图片{state.vision ? '' : '（当前模型不支持看图，无法转换）'}</span>
                 <button disabled={disabled || !state.vision || taskLocked} title={`让 ${seatName} 照着这张图画出可编辑的方框、文字和线条，确认后才落到画布上`} onClick={() => void traceSelected()}>转成可编辑图 ↗</button>
               </div> : null}
+              <div className="fd-agent-inputbox">
               <textarea ref={composerRef} aria-label="任务目标" placeholder={readOnlyTask ? '原工作目录已不存在，记录只能查看：请先点上方「开始新任务」' : resumeFailure ? (resumeFailure.reason === 'error' ? '原会话未恢复：请先点上方「重试恢复」或「开始新任务」' : '原会话只能查看：请先点上方「开始新任务」') : last?.status === 'planned' ? '可补充调整，Enter 确认执行，Shift+Enter 换行' : isAcp ? `对 ${acpBrand} 说点什么，或圈出画布再发…（Enter 发送，Shift+Enter 换行）` : '想让 Agent 做什么？（Enter 发送，Shift+Enter 换行）'} value={goal} disabled={state.busy || state.setupNeeded || taskLocked} onChange={e => setGoal(e.target.value)} onKeyDown={e => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return
                 if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); if (taskLocked) return; if (last?.status === 'planned') void execute(); else void send() }
@@ -1300,6 +1297,7 @@ export function AgentPanel({
                 {state.busy ? <button className="fd-agent-stop" disabled={working} onClick={() => void act(() => api.cancel())}>停止</button>
                   : last?.status === 'planned' ? <button className="fd-agent-primary" disabled={disabled || taskLocked} onClick={() => void execute()}>确认并执行 ↗</button>
                     : <button className="fd-agent-primary" disabled={disabled || state.setupNeeded || !goal.trim() || taskLocked} onClick={() => void send()}>{resumePrevious ? '继续原任务' : planFirst && planSupported ? '拟定计划' : '开始执行'} ↗</button>}
+              </div>
               </div>
             </>}
           </div>
@@ -1459,7 +1457,7 @@ function TelemetryBar({ telemetry }: { telemetry: AgentTelemetry }) {
         </span>
         <div className="fd-agent-telemetry-items">
           <span title={hasCache ? `提示词缓存命中率（已观测 ${obs} 次请求）` : `已观测 ${obs} 次请求`}>
-            {hasCache ? `缓存命中 ${Math.round(hit * 100)}%` : '缓存 —'}
+            {hasCache ? `缓存命中 ${Math.round(hit * 100)}%` : '缓存未上报'}
           </span>
           {spent > 0 ? (
             <span title={reqs > 0 ? `本轮消耗 ${spent.toLocaleString()} tokens（${reqs} 次调用）` : `本轮消耗 ${spent.toLocaleString()} tokens`}>
