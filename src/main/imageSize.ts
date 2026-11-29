@@ -113,7 +113,7 @@ export function parseImageBytesSize(buf: Uint8Array): ImagePixelSize | null {
   return null
 }
 
-function parseSvgTextSize(svg: string): ImagePixelSize | null {
+export function parseSvgTextSize(svg: string): ImagePixelSize | null {
   const tagMatch = svg.match(/<svg\b[^>]*>/i)
   if (!tagMatch) return null
   const tag = tagMatch[0]

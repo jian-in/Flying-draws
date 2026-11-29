@@ -5,7 +5,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createDaemonLifecycle, startDaemon, type DaemonHandle } from '../src/main/daemon.ts'
+import { MAX_BODY, createDaemonLifecycle, startDaemon, type DaemonHandle } from '../src/main/daemon.ts'
 
 test('createDaemonLifecycle：startDaemon 尚未完成时触发退出，仍等待其完成后关闭并清理 daemon.json', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'flyingdraws-daemon-'))
@@ -227,8 +227,8 @@ test('startDaemon：四个安全闸门（Origin 403、Host 403、Token 401、MAX
     assert.equal(wrongTokenRes.status, 401)
     assert.match(String(wrongTokenRes.body.error), /token/i)
 
-    // 4. MAX_BODY 闸门：超过 1 MiB 返回 413
-    const oversized = JSON.stringify({ data: 'a'.repeat(1024 * 1024 + 64) })
+    // 4. MAX_BODY 闸门：超过上限返回 413
+    const oversized = JSON.stringify({ data: 'a'.repeat(MAX_BODY + 64) })
     const largeRes = await sendRaw({
       headers: { 'x-flyingdraws-token': info.token },
       body: oversized
@@ -287,7 +287,11 @@ test('startDaemon：客户端断开后 handler 再 reject 或 resolve 不会抛�
   }
 })
 
-test('startDaemon：多块流式超过 1 MiB 请求（fetch ReadableStream 与原始 TCP chunked）稳定返回 413 且服务保持健康', async () => {
+test('startDaemon：多块流式超过 MAX_BODY 的请求（fetch ReadableStream 与原始 TCP chunked）稳定返回 413 且服务保持健康', async () => {
+  // 第一块差 400 KiB 到上限，第二块 500 KiB，合起来超过上限约 100 KiB（和原来 1 MiB 上限时超出的量相当，
+  // 超出部分小，服务端回 413 时客户端已经写完，不会因为还在发大块数据被连接重置）
+  const first = MAX_BODY - 400 * 1024
+  const second = 500 * 1024
   const dir = mkdtempSync(join(tmpdir(), 'flyingdraws-daemon-'))
   const infoPath = join(dir, 'daemon.json')
   let routeHits = 0
@@ -299,12 +303,12 @@ test('startDaemon：多块流式超过 1 MiB 请求（fetch ReadableStream 与�
   })
 
   try {
-    // 1. fetch + ReadableStream（600 KiB + 500 KiB，间隔 15 ms）
+    // 1. fetch + ReadableStream（差 400 KiB 到上限 + 500 KiB，间隔 15 ms）
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
-        controller.enqueue(new TextEncoder().encode(`{"data":"${'a'.repeat(600 * 1024)}`))
+        controller.enqueue(new TextEncoder().encode(`{"data":"${'a'.repeat(first)}`))
         await new Promise((r) => setTimeout(r, 15))
-        controller.enqueue(new TextEncoder().encode(`${'b'.repeat(500 * 1024)}"}`))
+        controller.enqueue(new TextEncoder().encode(`${'b'.repeat(second)}"}`))
         controller.close()
       }
     })
@@ -321,7 +325,7 @@ test('startDaemon：多块流式超过 1 MiB 请求（fetch ReadableStream 与�
     const fetchBody = (await fetchRes.json()) as { error?: string }
     assert.match(String(fetchBody.error), /large/i)
 
-    // 2. 原始 TCP Transfer-Encoding: chunked（600 KiB + 500 KiB，间隔 15 ms）
+    // 2. 原始 TCP Transfer-Encoding: chunked（差 400 KiB 到上限 + 500 KiB，间隔 15 ms）
     const rawWire = await new Promise<string>((resolve, reject) => {
       const sock = net.connect(info.port, '127.0.0.1', async () => {
         sock.write(
@@ -329,13 +333,13 @@ test('startDaemon：多块流式超过 1 MiB 请求（fetch ReadableStream 与�
             `x-flyingdraws-token: ${info.token}\r\n` +
             `Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`
         )
-        const c1 = Buffer.from(`{"data":"${'a'.repeat(600 * 1024)}`)
+        const c1 = Buffer.from(`{"data":"${'a'.repeat(first)}`)
         sock.write(`${c1.length.toString(16)}\r\n`)
         sock.write(c1)
         sock.write('\r\n')
         await new Promise((r) => setTimeout(r, 15))
         if (!sock.destroyed && sock.writable) {
-          const c2 = Buffer.from(`${'b'.repeat(500 * 1024)}"}`)
+          const c2 = Buffer.from(`${'b'.repeat(second)}"}`)
           sock.write(`${c2.length.toString(16)}\r\n`)
           sock.write(c2)
           sock.write('\r\n')

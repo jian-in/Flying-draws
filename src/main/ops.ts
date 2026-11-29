@@ -1,7 +1,7 @@
 // agent 的绘图指令（ops）→ 一份"绘图计划"：每个新元素的 id、位置、大小都在这里定好。
 // 纯函数，不依赖 Electron。页面拿到计划后只负责把它变成 Excalidraw 元素。
 //
-// 新增：add_node、add_edge、add_text；trace_image 把一张图里的内容照原样转成可编辑元素。
+// 新增：add_node、add_edge、add_text、add_image（add_math 先由 imageOps.ts 排版成图片）；trace_image 把一张图里的内容照原样转成可编辑元素。
 // 改动：move、update_node、delete_node、update_edge、delete_edge、update_text、delete_text、delete_strokes、set_style。
 // 改动可以用在任何人画的东西上（用户的、别的 agent 的都行）；还在等用户确认的提议除外。
 // 排版：这一批里没指定坐标的新节点交给 dagre 排成一块，整块放在已有内容下方；
@@ -126,6 +126,49 @@ export type DrawOp =
   | { op: 'delete_strokes'; id: string } // 一组手写或一笔手绘（S1 这类编号）
   | ({ op: 'set_style'; id?: string; from?: string; to?: string } & StyleProps) // id 是节点、文字或手绘；from + to 指一条连线
   | TraceImageOp
+  | AddImageOp
+  | AddMathOp
+
+// 图片和公式放哪：x + y 给左上角；或者 near 贴着一个元素放（side 默认 below，gap 默认 24，
+// 放在下面时和它左对齐、放在旁边时和它顶对齐）；都不给就跟在这批新文字后面往下排。
+export interface ImagePlacement {
+  x?: number
+  y?: number
+  near?: string
+  side?: MoveSide
+  gap?: number
+}
+
+// 解析好的图片数据（由 imageOps.ts 的 resolveImageOps 产出）。w / h 是没指定宽高时画布上的默认尺寸
+export interface ImageSource {
+  dataURL: string
+  mimeType: string
+  fileId: string
+  w: number
+  h: number
+  math?: string // 由 add_math 排出来的公式图片：记下 LaTeX 原文，读画布时照原样给 agent
+}
+
+// svg / data 是 agent 给的原始内容，resolveImageOps 换成 source 之后 planOps 才用
+export interface AddImageOp extends ImagePlacement {
+  op: 'add_image'
+  id?: string // 给这张图起的名字，同一批后面的 add_image / add_math 可以用 near 贴着它放
+  svg?: string
+  data?: string
+  mime_type?: string
+  width?: number
+  height?: number
+  source?: ImageSource
+}
+
+export interface AddMathOp extends ImagePlacement {
+  op: 'add_math'
+  id?: string
+  latex: string
+  display?: boolean
+  font_size?: number
+  color?: string
+}
 
 // 照着画布上的一张图（I1 这类编号），把图里的方框、文字、线条转成可编辑元素。
 // 坐标都在 space 这个坐标系里（通常就是原图的像素尺寸），由这里按比例换算到画布上，agent 不用算画布坐标。
@@ -194,6 +237,19 @@ export interface PlannedLine {
   toElementId?: string
 }
 
+export interface PlannedImage {
+  key: string | null // agent 在 ops 里给这张图起的名字
+  elementId: string
+  fileId: string
+  dataURL: string
+  mimeType: string
+  x: number
+  y: number
+  w: number
+  h: number
+  math?: string
+}
+
 export interface PlannedMove {
   id: string // 指令里的目标编号（rebase 后，如 N1 / T1 / S1 / I1 或稳定 id）
   kind: 'node' | 'text' | 'strokes' | 'image'
@@ -238,6 +294,7 @@ export interface DrawPlan {
   edges: PlannedEdge[]
   texts: PlannedText[]
   lines?: PlannedLine[] // 只有 trace_image 会产生
+  images?: PlannedImage[] // 只有 add_image（含排好的 add_math）会产生
   // 换掉节点里或连线上的文字；textId 是新文字元素的 id。relayout 为 true 表示文字没变，只是节点改了形状或大小，要重新摆一下
   updates: { elementId: string; textId: string; label: string | null; relayout?: boolean }[]
   textEdits: { elementId: string; text: string }[] // 改独立文字的内容
@@ -307,7 +364,9 @@ export function rebaseOps(
   base: readonly { id: string; ref: string; refs?: readonly string[] }[],
   graph: SemanticGraph
 ): { ops: DrawOp[]; gone: string[] } {
-  const fresh = new Set(ops.flatMap((op) => (op.op === 'add_node' ? [String(op.id).trim()] : [])))
+  const fresh = new Set(ops.flatMap((op) => (
+    op.op === 'add_node' || ((op.op === 'add_image' || op.op === 'add_math') && typeof op.id === 'string') ? [String(op.id).trim()] : []
+  )))
   const priorById = new Map(base.map((item) => [item.id, item]))
   const strokeGroups = new Map(graph.strokeGroups.map((group) => [group.id, group.refs]))
   // 元素 → 现在的编号。手绘分组只有在全部成员仍组成同一组时才重映射。
@@ -341,6 +400,9 @@ export function rebaseOps(
         return { ...op, from: fix(op.from), to: fix(op.to) }
       case 'add_text':
         return { ...op, near: fix(op.near) }
+      case 'add_image':
+      case 'add_math':
+        return op.near !== undefined ? { ...op, near: fix(op.near) } : op
       case 'move':
         return { ...op, id: fix(op.id), ...(op.near !== undefined ? { near: fix(op.near) } : {}) }
       case 'update_node':
@@ -412,19 +474,22 @@ const overlaps = (a: Bbox, b: Bbox, margin = 0): boolean =>
 const inside = ([x, y]: [number, number], box: Bbox): boolean =>
   x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
 
+// align：center（默认）和锚点居中对齐；start 放在上下时左对齐、放在左右时顶对齐（公式一步步往下排时用）
 export function placeBeside(
   size: { w: number; h: number },
   anchor: Bbox,
   side: MoveSide,
   gap: number,
-  obstacles: readonly Bbox[]
+  obstacles: readonly Bbox[],
+  align: 'center' | 'start' = 'center'
 ): { x: number; y: number; adjusted: boolean } {
   const center = centerOf(anchor)
   const others = obstacles.filter((box) => !inside(center, box))
   const horizontal = side === 'right' || side === 'left'
   const sign = side === 'right' || side === 'below' ? 1 : -1
-  const x = side === 'right' ? anchor.x + anchor.w + gap : side === 'left' ? anchor.x - size.w - gap : center[0] - size.w / 2
-  const y = side === 'below' ? anchor.y + anchor.h + gap : side === 'above' ? anchor.y - size.h - gap : center[1] - size.h / 2
+  const start = align === 'start'
+  const x = side === 'right' ? anchor.x + anchor.w + gap : side === 'left' ? anchor.x - size.w - gap : start ? anchor.x : center[0] - size.w / 2
+  const y = side === 'below' ? anchor.y + anchor.h + gap : side === 'above' ? anchor.y - size.h - gap : start ? anchor.y : center[1] - size.h / 2
   const free = (x: number, y: number) => !others.some((box) => overlaps({ x, y, ...size }, box, DETOUR_PAD))
   if (free(x, y)) return { x, y, adjusted: false }
   for (let k = 1; k <= 10; k++) {
@@ -715,6 +780,49 @@ function movePosition(op: Extract<DrawOp, { op: 'move' }>, where: string): MoveP
   }
 }
 
+const IMAGE_SIZE_MIN = 4
+const IMAGE_SIZE_MAX = 8000
+const IMAGE_GAP = 24
+
+type ImagePosition =
+  | { mode: 'absolute'; x: number; y: number }
+  | { mode: 'near'; near: string; side: MoveSide; gap: number }
+  | { mode: 'loose' }
+
+function imagePosition(op: ImagePlacement, where: string): ImagePosition {
+  const coords = optionalCoords(op.x, op.y, where)
+  const near = typeof op.near === 'string' ? op.near.trim() : ''
+  if (op.near !== undefined && !near) throw new OpsError(`${where}: near must be a non-empty id`)
+  if (coords && near) throw new OpsError(`${where}: give either x and y, or near, not both`)
+  if (!near && (op.side !== undefined || op.gap !== undefined)) throw new OpsError(`${where}: side and gap require near`)
+  if (coords) return { mode: 'absolute', x: moveNumber(coords.x, 'x', where), y: moveNumber(coords.y, 'y', where) }
+  if (!near) return { mode: 'loose' }
+  const side = op.side === undefined ? 'below' : op.side
+  if (!MOVE_SIDES.includes(side)) throw new OpsError(`${where}: side must be right, left, below, or above`)
+  const gap = op.gap === undefined ? IMAGE_GAP : op.gap
+  if (!isFiniteNumber(gap) || gap < 0 || gap > 400) throw new OpsError(`${where}: gap must be a finite number between 0 and 400`)
+  return { mode: 'near', near, side, gap }
+}
+
+// 画布上的显示尺寸：只给宽或高时按原图比例算另一边，都不给就用 source 的默认尺寸
+function imageDisplaySize(op: AddImageOp, source: ImageSource, where: string): { w: number; h: number } {
+  const dim = (v: unknown, name: string): number | undefined => {
+    if (v === undefined || v === null) return undefined
+    if (!isFiniteNumber(v) || v < IMAGE_SIZE_MIN || v > IMAGE_SIZE_MAX) {
+      throw new OpsError(`${where}: "${name}" must be a number between ${IMAGE_SIZE_MIN} and ${IMAGE_SIZE_MAX}`)
+    }
+    return v
+  }
+  const width = dim(op.width, 'width')
+  const height = dim(op.height, 'height')
+  const ratio = source.w / source.h
+  const round = (v: number) => Math.max(1, Math.round(v * 10) / 10)
+  if (width !== undefined && height !== undefined) return { w: round(width), h: round(height) }
+  if (width !== undefined) return { w: round(width), h: round(width / ratio) }
+  if (height !== undefined) return { w: round(height * ratio), h: round(height) }
+  return { w: round(source.w), h: round(source.h) }
+}
+
 interface MoveTarget {
   id: string
   kind: PlannedMove['kind']
@@ -807,7 +915,16 @@ export function planOps(
   const edgeOps: { from: string; to: string; label: string | null }[] = []
   const traceOps: { op: TraceImageOp; where: string }[] = []
   const textOps: { text: string; near: string | null; x: number | null; y: number | null }[] = []
-  const moveOps: { id: string; target: MoveTarget; anchor?: MoveTarget; position: MovePosition; where: string }[] = []
+  const imagePlans: {
+    key: string | null
+    source: ImageSource
+    size: { w: number; h: number }
+    position: ImagePosition
+    anchor?: MoveTarget
+    where: string
+  }[] = []
+  const imageKeys = new Set<string>()
+  const moveOps:{ id: string; target: MoveTarget; anchor?: MoveTarget; position: MovePosition; where: string }[] = []
   const movingRefs = new Set<string>()
 
   // 改动和删除：谁画的都能动（用户的、别的 agent 的），只有还在等用户确认的提议不行
@@ -1012,9 +1129,27 @@ export function planOps(
     } else if (op.op === 'trace_image') {
       requireSettledRef(String(op.image ?? '').trim(), `ops[${i}].image`)
       traceOps.push({ op, where: `ops[${i}]` })
+    } else if (op.op === 'add_image') {
+      const where = `ops[${i}]`
+      const source = op.source
+      if (!source) throw new OpsError(`${where}: add_image needs "svg", "data" or "path"`)
+      const key = typeof op.id === 'string' && op.id.trim() ? op.id.trim() : null
+      if (key && SHORT_ID_RE.test(key)) throw new OpsError(`${where}: id "${key}" looks like a canvas id; pick a name like "step1"`)
+      if (key && (byKey.has(key) || imageKeys.has(key))) throw new OpsError(`${where}: duplicate id "${key}"`)
+      const position = imagePosition(op, where)
+      let anchor: MoveTarget | undefined
+      if (position.mode === 'near') {
+        if (position.near === key) throw new OpsError(`${where}: an image cannot be placed near itself`)
+        // 贴着这一批新画的节点或前面的图片放，不用查画布；否则是画布上已有的元素
+        if (!byKey.has(position.near) && !imageKeys.has(position.near)) anchor = moveTarget(position.near, `${where}.near`, true)
+      }
+      if (key) imageKeys.add(key)
+      imagePlans.push({ key, source, size: imageDisplaySize(op, source, where), position, anchor, where })
+    } else if (op.op === 'add_math') {
+      throw new OpsError(`ops[${i}]: add_math has to be typeset before planning`)
     } else if (op.op !== 'add_node') {
       throw new OpsError(
-        `ops[${i}]: unknown op "${String((op as { op?: unknown }).op)}". Supported: add_node, add_edge, add_text, trace_image, ` +
+        `ops[${i}]: unknown op "${String((op as { op?: unknown }).op)}". Supported: add_node, add_edge, add_text, add_image, add_math, trace_image, ` +
           'move, update_node, delete_node, update_edge, delete_edge, update_text, delete_text, delete_strokes, set_style'
       )
     }
@@ -1029,6 +1164,9 @@ export function planOps(
     for (const key of [e.from, e.to]) if (deletedKeys.has(key)) throw new OpsError(`this call deletes node ${key} and also adds an arrow to it`)
   }
   for (const t of textOps) if (t.near && deletedKeys.has(t.near)) throw new OpsError(`this call deletes node ${t.near} and also puts text next to it`)
+  for (const p of imagePlans) {
+    if (p.anchor?.elementIds.some((ref) => deletes.has(ref))) throw new OpsError(`${p.where}: the near anchor "${p.anchor.id}" is deleted in this call`)
+  }
   for (const { id, target, anchor, where } of moveOps) {
     if (target.elementIds.some((ref) => deletes.has(ref))) throw new OpsError(`${where}: this call deletes element "${id}" and also moves it`)
     if (anchor?.elementIds.some((ref) => deletes.has(ref))) throw new OpsError(`${where}: the near anchor "${anchor.id}" is deleted in this call`)
@@ -1352,6 +1490,42 @@ export function planOps(
     placedSoFar.push(traced.block)
   }
 
+  // ---------- 图片和公式：按指令顺序摆，后面的可以贴着前面的放 ----------
+  const images: PlannedImage[] = []
+  const imageBoxes = new Map<string, Bbox>()
+  for (const p of imagePlans) {
+    const { w, h } = p.size
+    let x: number
+    let y: number
+    if (p.position.mode === 'absolute') {
+      x = p.position.x
+      y = p.position.y
+    } else if (p.position.mode === 'near') {
+      const fresh = byKey.get(p.position.near)
+      const anchorBox = imageBoxes.get(p.position.near)
+        ?? (fresh ? { x: fresh.x, y: fresh.y, w: fresh.w, h: fresh.h } : currentBox(p.anchor!))
+      const placed = placeBeside({ w, h }, anchorBox, p.position.side, p.position.gap, [...allBoxes, ...placedSoFar], 'start')
+      x = placed.x
+      y = placed.y
+    } else {
+      x = blockLeft
+      y = looseY
+      looseY += h + TEXT_GAP
+    }
+    const box = { x, y, w, h }
+    if (p.key) imageBoxes.set(p.key, box)
+    placedSoFar.push(box)
+    images.push({
+      key: p.key,
+      elementId: newId(),
+      fileId: p.source.fileId,
+      dataURL: p.source.dataURL,
+      mimeType: p.source.mimeType,
+      ...box,
+      ...(p.source.math ? { math: p.source.math } : {})
+    })
+  }
+
   const reroutes: PlannedReroute[] = []
   if (moveByRef.size) {
     const obstacles = [...allBoxes, ...placedSoFar]
@@ -1377,6 +1551,7 @@ export function planOps(
     edges,
     texts,
     ...(lines.length ? { lines } : {}),
+    ...(images.length ? { images } : {}),
     ...(stableRefs.size ? { stableRefs: [...stableRefs] } : {}),
     updates,
     textEdits,
@@ -1695,7 +1870,7 @@ const SHORT_ID_RE = /^[NTSI]\d+$/
 export function collectShortIdRefs(ops: readonly DrawOp[]): string[] {
   const newNodeIds = new Set<string>()
   for (const op of ops) {
-    if (op && typeof op === 'object' && op.op === 'add_node') {
+    if (op && typeof op === 'object' && (op.op === 'add_node' || op.op === 'add_image' || op.op === 'add_math')) {
       const key = String(op.id ?? '').trim()
       if (key) newNodeIds.add(key)
     }
@@ -1716,6 +1891,8 @@ export function collectShortIdRefs(ops: readonly DrawOp[]): string[] {
         addIfShort(op.to)
         break
       case 'add_text':
+      case 'add_image':
+      case 'add_math':
         addIfShort(op.near)
         break
       case 'move':

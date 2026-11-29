@@ -53,6 +53,8 @@ flowchart LR
 | `src/main/ops.ts` | 指令校验、Dagre 自动排版、梁-巴斯基（Liang–Barsky）连线避障、`trace_image` 比例映射、`rebaseOps` 重编号、`elementFingerprints` 指纹、`toProposalPlan` 预览框转换 | 纯函数（仅依赖 `@dagrejs/dagre`） |
 | `src/main/semantic.ts` | 阅读序短编号生成、两阶段并查集手绘聚类与标注圈预判、旁注吸附、裁剪/翻转原图像素逆映射（`canvasRectToImagePixels`） | 纯函数，零外部依赖 |
 | `src/main/imageSize.ts` | PNG / GIF / WebP（VP8/VP8L/VP8X）/ JPEG / SVG 二进制头部零依赖像素尺寸解析 | 纯函数，零外部依赖 |
+| `src/main/imageOps.ts` | `add_image` 的 SVG / base64 按文件头识别格式并解析尺寸，`add_math` 交给页面排版后换成带 LaTeX 原文的图片指令 | 纯函数 + 注入的 `renderMath` |
+| `src/renderer/src/canvas/mathImage.ts` | KaTeX 排版 LaTeX，连同用到的字体（data URL 内嵌）放进 SVG `foreignObject`，按 3 倍栅格化成 PNG | 渲染进程（KaTeX） |
 | `src/main/diff.ts` | `captureBaseline` 提议底稿快照、`diffProposal` 几何去噪与中文自然语言差异合成 | 纯函数，零外部依赖 |
 | `src/main/lineage.ts` | `shouldAutoPlaceResultImage` 画布自拍防递归过滤、`planImageLineage` 多轮 `v1 → v2 → v3` 演进墙横向落位与绑定连线规划 | 纯函数，零外部依赖 |
 | `src/main/dock.ts` & `dockGeometry.ts` | `koffi` Win32/DWM FFI、`SetWinEventHook` 跨进程窗口跟随、`DWMWA_EXTENDED_FRAME_BOUNDS` 跨 DPI 隐形边框二次校准 | 主进程（Windows 原生 API） |
@@ -170,6 +172,7 @@ flowchart TD
   2. 若图片存在水平或垂直翻转（`scale[0] < 0` 或 `scale[1] < 0`），执行镜像反演 $[u_0, u_1] \leftarrow [1 - u_1, 1 - u_0]$；
   3. 投射到裁剪源矩形 `src`（若开启裁剪则为 `el.crop`，否则为 `0, 0, naturalWidth, naturalHeight`），输出精准到原图像素的 `pixelBbox` 与 `pixelPoint`（`ImageRegionAnnotation`）。
 - **正向比例还原（`trace_image`）**：反向同理，Agent 只需在原图像素坐标系 `space: { w, h }` 下描述看到的 `box / text / line`，`planTrace()` 自动按 `sx = box.w / space.w, sy = box.h / space.h` 缩放坐标与字号，默认通过 `placeBlock` 摆在原图右侧空位并保留原图十六进制配色。
+- **公式与图片上画布（`add_math` / `add_image`）**：桥接把 `add_image.path` 读成 base64 再发给画布服务，服务本身不按 agent 给的路径读文件。`drawOps()` 在规划前调用 `resolveImageOps()`：图片按文件头认格式、量尺寸；公式经 `rpc('renderMath')` 交给页面用 KaTeX 排版成 PNG。`planOps()` 只负责摆位置（`x/y`、`near + side`，下方默认左对齐，或跟在新内容后面）。公式图片在 `customData.flyingdraws.math` 里留着 LaTeX 原文，读画布时照原样给出，全是公式时不要求附图。Excalidraw 缩小图片时默认用低质量插值，会丢掉 1～2 像素的细横线；`smoothImages.ts` 在页面启动时把新建 2D 上下文的 `imageSmoothingQuality` 默认设为 `high`。
 
 ### 3. 多轮视觉演进墙与防递归上墙（`src/main/lineage.ts`）
 - **防画中画死循环（`shouldAutoPlaceResultImage`）**：内置 Agent 既会调用 `render_page` / `browser_page` 产出网页渲染截图，也会调用 `canvas_read` 获取画布自身截图。`shouldAutoPlaceResultImage()` 根据工具名与 `toolLabels` 映射严格剔除 `canvas_read` / `canvas_list` 等画布自省工具，确保只有外部页面/产物截图才会触发自动上墙。

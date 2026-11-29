@@ -270,4 +270,40 @@ test('MCP bridge exposes all 10 tools with Codex/OpenAI-compatible inputSchemas 
   })
   assert.notEqual(validAddTextPropose.isError, true, 'valid paired add_text must succeed in canvas_propose')
   assert.equal(drawOrProposeHits().length, hitsBeforeInvalidAddText + 2)
+
+  // add_image / add_math：来源和落点参数在桥接这边先校验，path 读成 base64 再发给画布
+  const hitsBeforeImages = drawOrProposeHits().length
+  for (const badImage of [
+    { op: 'add_image' },
+    { op: 'add_image', svg: '<svg width="1" height="1"/>', data: 'AAAA' },
+    { op: 'add_image', svg: '<svg width="1" height="1"/>', near: 'N1', x: 1, y: 2 },
+    { op: 'add_math', latex: 'x', x: 10 },
+    { op: 'add_math', latex: 'x', side: 'below' },
+    { op: 'add_math', latex: '   ' }
+  ]) {
+    let rejected = false
+    try {
+      const res = await client.callTool({ name: 'canvas_draw', arguments: { ops: [badImage] } })
+      if (res.isError) rejected = true
+    } catch {
+      rejected = true
+    }
+    assert.equal(rejected, true, `canvas_draw must reject ${JSON.stringify(badImage)}`)
+  }
+  const missing = await client.callTool({ name: 'canvas_draw', arguments: { ops: [{ op: 'add_image', path: join(tempRoot, 'missing.png') }] } })
+  assert.equal(missing.isError, true, 'a missing image file is reported, not sent')
+  assert.equal(drawOrProposeHits().length, hitsBeforeImages, 'invalid image ops must be rejected before reaching daemon')
+
+  const pngPath = join(tempRoot, 'formula.png')
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  writeFileSync(pngPath, pngBytes)
+  const fromPath = await client.callTool({
+    name: 'canvas_draw',
+    arguments: { ops: [{ op: 'add_image', id: 'pic', path: pngPath, near: 'N1' }, { op: 'add_math', latex: '\\frac{1}{2}', near: 'pic' }] }
+  })
+  assert.notEqual(fromPath.isError, true, 'add_image with a readable path and add_math reach the canvas')
+  const sentOps = drawOrProposeHits().at(-1)?.body.ops as Record<string, unknown>[]
+  assert.equal(sentOps[0].path, undefined, 'the path itself is not sent to the canvas')
+  assert.equal(sentOps[0].data, pngBytes.toString('base64'))
+  assert.deepEqual(sentOps[1], { op: 'add_math', latex: '\\frac{1}{2}', near: 'pic' })
 })

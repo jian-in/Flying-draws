@@ -15,7 +15,8 @@ export interface DaemonInfo {
   startedAt: string
 }
 
-const MAX_BODY = 1024 * 1024
+// add_image 可以带一张最多 3 MB 的图片（base64 后约 4 MB），留出余量
+export const MAX_BODY = 8 * 1024 * 1024
 
 class HttpError extends Error {
   status: number

@@ -14,6 +14,8 @@ import type { OnChange, SceneArgs, Api, HiddenMap, AuthorFilter, SeatEntry, Skel
 import { SAVE_DELAY_MS, elementsVersion, extractPlacedResults, unmaskElements, visibleArea, snapshot, PAPER_COLOR, boardBackground, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, originalImage, userIsBusy, showElements, AGENT_COLOR } from './canvas/scene'
 import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter, reconcileHiddenState } from './canvas/filters'
 import { applyPlan } from './canvas/applyPlan'
+import { renderMathImages } from './canvas/mathImage'
+import type { MathRenderRequest } from '../../main/imageOps'
 import { resolveProposal } from './canvas/proposal'
 import { ProposalDecisionCache, shouldBlockOpenShortcut } from './canvas/appHelpers'
 import '@excalidraw/excalidraw/index.css'
@@ -662,6 +664,9 @@ export default function App() {
               setDeferredDraw
             )
           )
+        } else if (method === 'renderMath') {
+          const { items } = params as { items: MathRenderRequest[] }
+          window.flyingdraws.rpcReply(id, await renderMathImages(Array.isArray(items) ? items : []))
         } else if (method === 'loadScene') {
           const next = params as { board: string; title: string | null; version: number; json: string | null }
           applyLoadedScene(current, next)

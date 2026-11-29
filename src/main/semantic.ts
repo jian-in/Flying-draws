@@ -57,6 +57,7 @@ export interface SceneElement {
       role?: string
       result?: string
       imageMeta?: ImageSourceMeta
+      math?: string // add_math 排出来的公式图片：LaTeX 原文
     }
   } | null
 }
@@ -157,6 +158,7 @@ export interface SemanticImage {
   naturalSize?: { w: number; h: number } | null
   meta?: ImageSourceMeta | null
   resultImageId?: string | null
+  math?: string // 公式图片的 LaTeX 原文（add_math 画的）
   author: Author
   agent: string | null
   proposed: boolean
@@ -590,6 +592,9 @@ export function buildGraph(
         naturalSize,
         meta,
         resultImageId: el.customData?.flyingdraws?.result ?? null,
+        ...(typeof el.customData?.flyingdraws?.math === 'string' && el.customData.flyingdraws.math.trim()
+          ? { math: el.customData.flyingdraws.math.trim() }
+          : {}),
         ...provenance(el),
         annotations: []
       }
@@ -866,8 +871,9 @@ export function buildGraph(
     }
   }
 
+  // 公式图片的内容在文字描述里给了 LaTeX 原文，不用为它们附图
   const needsImage =
-    images.length > 0 ||
+    images.some((img) => !img.math || img.annotations.length > 0) ||
     lines.length > 0 ||
     strokeGroups.length > 0 ||
     numbered.length > MAX_LISTED_STROKES ||
@@ -985,10 +991,16 @@ export function summarize(graph: SemanticGraph, meta: { board: string; version: 
   }
 
   if (graph.images.length) {
-    out.push(`图片：${graph.images.length} 张（内容请看附图；可用 trace_image 把图里的内容转成可编辑元素）`)
+    const formulas = graph.images.filter((img) => img.math).length
+    out.push(
+      formulas === graph.images.length
+        ? `图片：${graph.images.length} 张，都是公式（后面给了 LaTeX 原文）`
+        : `图片：${graph.images.length} 张（内容请看附图；可用 trace_image 把图里的内容转成可编辑元素${formulas ? `；其中 ${formulas} 张是公式，后面给了 LaTeX 原文` : ''}）`
+    )
     for (const img of graph.images) {
       const metaBits: string[] = []
-      if (img.naturalSize) metaBits.push(`原图 ${img.naturalSize.w}×${img.naturalSize.h} px`)
+      if (img.math) metaBits.push(`公式 $${img.math.length > 300 ? `${img.math.slice(0, 300)}…` : img.math}$`)
+      else if (img.naturalSize) metaBits.push(`原图 ${img.naturalSize.w}×${img.naturalSize.h} px`)
       if (img.meta?.url) metaBits.push(`来源 ${img.meta.url}`)
       else if (img.meta?.sourcePath) metaBits.push(`来源 ${img.meta.sourcePath}`)
       if (img.meta?.viewport) metaBits.push(`视口 ${img.meta.viewport.w}×${img.meta.viewport.h}`)

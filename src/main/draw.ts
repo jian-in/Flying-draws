@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto'
 import { bboxOf, buildGraph, summarize, type SceneElement, type SceneFile } from './semantic'
 import { OpsError, createWriteSerializer, describeSceneData, elementFingerprints, planOps, rebaseOps, throwIfAborted, toProposalPlan, unrecordedShortIdConflictMessage, type DrawOp, type DrawPlan, type FingerprintElement, type PendingChanges, type SceneDescribeInput } from './ops'
+import { resolveImageOps, type MathRenderRequest, type MathRenderResult } from './imageOps'
 import type { DiffElement } from './diff'
 import { SEAT_COLORS, nextSeatColor } from './seats'
 import { validateBoardId } from './boards'
@@ -168,6 +169,15 @@ export async function drawOps(
   const conflictBeforePlan = unrecordedShortIdConflictMessage(ops, base, ver, Boolean(record))
   if (conflictBeforePlan) return fail('conflict', conflictBeforePlan)
 
+  // add_image 的数据先解析成带尺寸的图片；add_math 交给页面用 KaTeX 排版成 PNG
+  try {
+    ops = await resolveImageOps(ops, (items: MathRenderRequest[]) => rpc<MathRenderResult[]>('renderMath', { items }, 20_000))
+  } catch (err) {
+    if (err instanceof OpsError) return fail('invalid', err.message)
+    throw err
+  }
+  throwIfAborted(signal)
+
   let plan: DrawPlan
   try {
     plan = planOps(ops, graph, newElementId, { direction: body.direction === 'down' ? 'down' : 'right', view: snap.view ?? null, elements })
@@ -286,6 +296,14 @@ export async function drawOps(
       ...(m.overlaps?.length ? { overlaps: m.overlaps } : {})
     }
   })
+  const newImages = (plan.images ?? []).map((img) => {
+    const found = after.images.find((x) => x.ref === img.elementId)
+    return {
+      ...(img.key ? { key: img.key } : {}),
+      id: found?.id ?? null,
+      bbox: found?.bbox ?? { x: img.x, y: img.y, w: img.w, h: img.h }
+    }
+  })
   const proposedMoves = proposalId
     ? plannedMoves.map((m) => ({
         id: m.id,
@@ -301,7 +319,7 @@ export async function drawOps(
     elements: afterElements as DiffElement[],
     pending,
     result: {
-      added: { nodes: plan.nodes.length, edges: plan.edges.length, texts: plan.texts.length, lines: plan.lines?.length ?? 0 },
+      added: { nodes: plan.nodes.length, edges: plan.edges.length, texts: plan.texts.length, lines: plan.lines?.length ?? 0, images: newImages.length },
       changed: {
         updated: plan.updates.filter((u) => !u.relayout).length + plan.textEdits.length,
         styled: plan.styles.length,
@@ -310,6 +328,7 @@ export async function drawOps(
         proposed: plan.markers.length
       },
       node_ids: nodeIds,
+      ...(newImages.length ? { new_images: newImages } : {}),
       ...(moved.length ? { moved } : {}),
       ...(proposedMoves.length ? { proposed_moves: proposedMoves } : {}),
       ...describe({ elements: afterElements, files: afterFiles }, newVer, { format: 'summary', image: 'never' }, null, boardId, viewer, after)

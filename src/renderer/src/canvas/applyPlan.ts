@@ -501,6 +501,7 @@ export async function applyPlan(
 
   // 照图还原（trace_image）出来的元素带着原图的颜色、填充、字号，画的时候保留，不换成席位颜色
   const lines = plan.lines ?? []
+  const images = plan.images ?? []
   const bound = (l: (typeof lines)[number]) => Boolean(l.fromElementId || l.toElementId)
   const skeletons = [
     ...plan.nodes.map((n) => ({
@@ -552,8 +553,14 @@ export async function applyPlan(
       text: t.text,
       ...(t.fontSize ? { fontSize: t.fontSize } : {}),
       ...(t.color ? { strokeColor: t.color } : {})
-    }))
+    })),
+    ...images.map((img) => ({ type: 'image' as const, id: img.elementId, fileId: img.fileId, x: img.x, y: img.y, width: img.w, height: img.h }))
   ] as unknown as SkeletonList
+  // 图片元素引用的文件数据要先放进场景；同一张图（同一份内容）的 fileId 相同，重复放也没关系
+  if (images.length) {
+    type FileList = Parameters<Api['addFiles']>[0]
+    api.addFiles(images.map((img) => ({ id: img.fileId, dataURL: img.dataURL, mimeType: img.mimeType, created: Date.now() })) as unknown as FileList)
+  }
   const created = skeletons.length ? convertToExcalidrawElements(skeletons, { regenerateIds: false }) : []
 
   // 标上"agent 画的"和席位信息，并把箭头两端绑到节点上（这样用户拖节点时箭头会跟着走）
@@ -583,12 +590,14 @@ export async function applyPlan(
     ...lines.map((l) => l.elementId)
   ])
   const lineById = new Map(lines.map((l) => [l.elementId, l]))
+  const mathById = new Map(images.flatMap((img) => (img.math ? [[img.elementId, img.math] as const] : [])))
   const fresh = created.map((el) => {
     // 照图还原的元素（含方框里的文字）保留自己的颜色；提议时照样是虚线半透明，接受后虚线框线恢复成原样
     const isTraced = traced.has(el.id) || (el.type === 'text' && el.containerId !== null && traced.has(el.containerId ?? ''))
     const line = lineById.get(el.id)
+    const math = mathById.get(el.id)
     const ownLook = isTraced ? (proposalId ? { opacity: PROPOSAL_OPACITY, strokeStyle: 'dashed' as const } : {}) : look
-    const ownMark = isTraced ? { ...mark, traced: true, ...(line?.dashed ? { dashed: true } : {}) } : mark
+    const ownMark = isTraced ? { ...mark, traced: true, ...(line?.dashed ? { dashed: true } : {}) } : math ? { ...mark, math } : mark
     const tagged = { ...el, ...ownLook, customData: { ...el.customData, flyingdraws: ownMark } }
     if (line && el.type === 'arrow' && (line.fromElementId || line.toElementId)) {
       if (line.fromElementId) attach(line.fromElementId, el.id)

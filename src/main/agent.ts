@@ -447,6 +447,15 @@ export function reviewContext(previous: Pick<AgentRun, 'review' | 'status'> | un
   return [`上一轮的改动用户看过对照图，认为没改对${note ? `。用户的说明：${note.slice(0, 2000)}` : '，但没写具体原因，请结合本轮圈选判断哪里不对'}。这一轮在上一轮结果的基础上继续修正。`]
 }
 
+// 外部 ACP 代理拿得到整台机器的文件和窗口。工具做不到的事它会自己绕路（改画板文件、往窗口里模拟粘贴），
+// 又慢又会抢用户的剪贴板和前台窗口，这里明确划出边界。
+export const ACP_CANVAS_ONLY_RULE =
+  '只通过画布 MCP 工具读写画布：不要直接读写画板文件（.excalidraw），不要用剪贴板、模拟按键或窗口操作往应用里粘贴，' +
+  '也不要为了绕开工具限制去翻 Flying draws 的源码或安装目录。工具做不到的事，直接告诉用户。'
+export const CANVAS_MATH_RULE =
+  '数学公式用 canvas_draw / canvas_propose 的 add_math 放上画布（写 LaTeX，画布用 KaTeX 排版）：一步推导一条 add_math，' +
+  '用 near 加 side "below" 往下排；不要把分式写成 a/b 这样的纯文字。自己生成的图片用 add_image 放上画布。'
+
 export function canvasPrompt(
   goal: string,
   board: string,
@@ -472,14 +481,16 @@ export function canvasPrompt(
   const toolRules = opts?.engine === 'acp'
     ? (followUp
         ? [
-            '沿用本会话已约定的画布协作规范（引用已有元素前先用 canvas_read 取当前 base_version，需要用户确认的修改用 canvas_propose）。',
+            '沿用本会话已约定的画布协作规范（引用已有元素前先用 canvas_read 取当前 base_version，需要用户确认的修改用 canvas_propose，只通过画布 MCP 工具改画布，公式用 add_math）。',
             `调用画布 MCP 工具（canvas_read / canvas_draw / canvas_propose 等）时均显式传 board=${JSON.stringify(board)}、as=${JSON.stringify(seat)}。`
           ]
         : [
             directStableTrace
               ? '目标已指定稳定图片元素 ID，可直接按该稳定 ID 调用 canvas_propose，无需先调用 canvas_read。'
               : '这份快照中的短编号仅用于解释本次输入；引用已有画布元素前，先调用 canvas_read 获取当前 base_version 和编号。',
-            `调用画布 MCP 工具（canvas_read / canvas_draw / canvas_propose 等）时均显式传 board=${JSON.stringify(board)}、as=${JSON.stringify(seat)}。需要用户确认的画布修改使用 canvas_propose。`
+            `调用画布 MCP 工具（canvas_read / canvas_draw / canvas_propose 等）时均显式传 board=${JSON.stringify(board)}、as=${JSON.stringify(seat)}。需要用户确认的画布修改使用 canvas_propose。`,
+            ACP_CANVAS_ONLY_RULE,
+            CANVAS_MATH_RULE
           ])
     : (followUp
         ? [
@@ -491,6 +502,7 @@ export function canvasPrompt(
               ? '目标已指定稳定图片元素 ID，可直接按该稳定 ID 调用 canvas_propose，无需先调用 canvas_read。'
               : '这份快照中的短编号仅用于解释本次输入；引用已有画布元素前，先调用 canvas_read 获取当前 base_version 和编号。',
             `画布工具均显式使用 board=${JSON.stringify(board)}、as=${JSON.stringify(seat)}。需要用户确认的画布修改使用 canvas_propose；根据工具描述读取结果。`,
+            CANVAS_MATH_RULE,
             '查看目录、搜索和读取文件时优先用 glob、grep、read_file 这类工具，不要用 shell 去列目录或读文件。',
             '需要开发服务器预览页面时，用普通的后台 job 启动（不要设 keep_alive），预览完关掉它。',
             '用 browser_page 截本轮自己启动的页面时不要带 actions，需要等页面渲染就用 wait_ms；这样截图不用用户确认。',

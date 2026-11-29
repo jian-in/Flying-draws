@@ -1,7 +1,11 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import { preferSmoothImageScaling } from './canvas/smoothImages'
 import './styles.css'
+
+// 在 Excalidraw 建任何画布之前改好默认插值质量，缩小的图片（公式、截图）不丢细线
+preferSmoothImageScaling()
 
 // 字体从本地加载（scripts/copy-fonts.mjs 会把字体拷到 public/fonts），
 // 不依赖 CDN，断网也能用。开发模式（http）和打包后（file://）都适用。

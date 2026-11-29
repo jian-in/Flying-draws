@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AgentService, KEEP_ARCHIVED_ITEMS, KEEP_ITEMS_PER_BOARD, canvasPrompt, compactItems } from '../src/main/agent.ts'
+import { ACP_CANVAS_ONLY_RULE, AgentService, CANVAS_MATH_RULE, KEEP_ARCHIVED_ITEMS, KEEP_ITEMS_PER_BOARD, canvasPrompt, compactItems } from '../src/main/agent.ts'
 import { AGENT_SEAT, toolDisplayName, type AgentWorkItem } from '../src/shared/agent.ts'
 
 test('选区上下文保留稳定ID、画板及不可信输入边界，不把短编号当实时版本', () => {
@@ -834,4 +834,17 @@ test('E2-15: configure() 持久化非密 fuxiProviders 到 host-settings.json（
   })
   assert.equal('credential' in (reloadedMeta as Record<string, unknown>), false)
   await reloaded.close()
+})
+
+test('ACP 提示只许用画布工具改画布，公式用 add_math；续轮也带上这两条约定', () => {
+  const capture = { sceneJson: '{"elements":[]}', selectedIds: [], pngBase64: null }
+  const first = canvasPrompt('讲一下例 58', 'math', capture, undefined, { engine: 'acp', seat: 'Codex' })
+  assert.ok(first.includes(ACP_CANVAS_ONLY_RULE))
+  assert.ok(first.includes(CANVAS_MATH_RULE))
+  const followUp = canvasPrompt('别跳步', 'math', capture, undefined, { engine: 'acp', seat: 'Codex', followUp: true })
+  assert.match(followUp, /只通过画布 MCP 工具改画布/)
+  assert.match(followUp, /公式用 add_math/)
+  const fuxi = canvasPrompt('讲一下例 58', 'math', capture)
+  assert.ok(fuxi.includes(CANVAS_MATH_RULE), '内置 Agent 也知道公式怎么放')
+  assert.ok(!fuxi.includes(ACP_CANVAS_ONLY_RULE), '只给外部 ACP 代理划窗口和文件的边界')
 })

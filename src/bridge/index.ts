@@ -985,6 +985,57 @@ const addOps = [
   })
 ] as const
 
+// 图片和公式共用的落点参数
+const imagePlaceFields = {
+  id: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe('A name you choose for this image (e.g. "step1"), so later add_math / add_image ops in the same call can use it as "near".'),
+  near: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe('Place it next to this element, avoiding overlaps: an existing id ("N1", "T1", "I1"), a new add_node id, or the id of an earlier add_math / add_image in this call.'),
+  side: z
+    .enum(['right', 'left', 'below', 'above'])
+    .optional()
+    .describe('Used with "near" (default "below"). "below"/"above" line up the left edges; "right"/"left" line up the top edges.'),
+  gap: z.number().min(0).max(400).optional().describe('Used with "near": spacing in px (default 24).'),
+  x: z.number().optional().describe('Exact top-left canvas position, together with y. Omit x, y and near to stack it under the new content.'),
+  y: z.number().optional()
+}
+
+const addImageOps = [
+  z.object({
+    op: z.literal('add_math'),
+    latex: z
+      .string()
+      .trim()
+      .min(1)
+      .max(4000)
+      .describe(
+        'The formula in LaTeX (KaTeX syntax), without $ delimiters, e.g. \\frac{dy}{dx}=\\frac{2y}{x}-1 (escape each backslash once in JSON). ' +
+          'Use \\text{…} for words (Chinese works), and \\begin{aligned} … \\end{aligned} with & and \\\\ to line up a multi-line derivation.'
+      ),
+    display: z.boolean().optional().describe('Display style (default true): full-size fractions, limits above and below ∑ and ∫. false gives inline style.'),
+    font_size: z.number().min(8).max(120).optional().describe('Height of normal letters in px (default 20, the same as canvas text).'),
+    color: z.string().optional().describe('Formula color as hex (default "#1e1e1e").'),
+    ...imagePlaceFields
+  }),
+  z.object({
+    op: z.literal('add_image'),
+    path: z.string().trim().min(1).optional().describe('Path of a local PNG, JPEG, WebP, GIF or SVG file (at most 3 MB); an absolute path is safest. The canvas tool reads the file.'),
+    svg: z.string().min(1).optional().describe('SVG markup that starts with <svg and has width/height or a viewBox.'),
+    data: z.string().min(1).optional().describe('Base64 image data, or a data URL like "data:image/png;base64,…".'),
+    width: z.number().min(4).max(8000).optional().describe('Width on the canvas in px. Give only width or only height to keep the aspect ratio. Default: the image size, at most 1200 px on the long side.'),
+    height: z.number().min(4).max(8000).optional().describe('Height on the canvas in px.'),
+    ...imagePlaceFields
+  })
+] as const
+
 // 照图还原：坐标都在 space 坐标系里（通常就是原图像素），画布负责换算，不用算画布坐标
 const tracePoint = z.array(z.number()).length(2)
 const traceElement = z.discriminatedUnion('kind', [
@@ -1029,7 +1080,41 @@ const traceOp = z.object({
   elements: z.array(traceElement).min(1).max(500).describe('Every box, text and line you see in the image, with positions, colors and text as in the image.')
 })
 
-const drawOpSchema = z.discriminatedUnion('op', [...addOps, ...modifyOps, traceOp])
+const drawOpSchema = z.discriminatedUnion('op', [...addOps, ...addImageOps, ...modifyOps, traceOp])
+type DrawOpInput = z.infer<typeof drawOpSchema>
+
+const MAX_IMAGE_FILE_BYTES = 3 * 1024 * 1024
+
+// add_image 的 path 在桥接这边读成 base64 再发给画布：画布服务不按 agent 给的路径读文件
+function loadImagePaths(ops: readonly DrawOpInput[]): { ops: DrawOpInput[] } | { error: string } {
+  const out: DrawOpInput[] = []
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]
+    if (op.op !== 'add_image' || op.path === undefined) {
+      out.push(op)
+      continue
+    }
+    const full = resolve(op.path)
+    let size: number
+    try {
+      const st = statSync(full)
+      if (!st.isFile()) return { error: `ops[${i}]: "${op.path}" is not a file.` }
+      size = st.size
+    } catch {
+      return { error: `ops[${i}]: cannot read "${op.path}" (resolved to ${full}).` }
+    }
+    if (size > MAX_IMAGE_FILE_BYTES) return { error: `ops[${i}]: "${op.path}" is larger than 3 MB.` }
+    let data: string
+    try {
+      data = readFileSync(full).toString('base64')
+    } catch (err) {
+      return { error: `ops[${i}]: cannot read "${op.path}": ${err instanceof Error ? err.message : String(err)}` }
+    }
+    const { path: _path, ...rest } = op
+    out.push({ ...rest, data })
+  }
+  return { ops: out }
+}
 
 const directionSchema = z
   .enum(['right', 'down'])
@@ -1065,6 +1150,14 @@ const newNodeIds = (res: Record<string, unknown>): string =>
     .map(([key, id]) => `${key} = ${id}`)
     .join(', ')
 
+const newImageIds = (res: Record<string, unknown>): string =>
+  (Array.isArray(res.new_images) ? (res.new_images as { key?: string; id?: string | null; bbox?: { x: number; y: number; w: number; h: number } }[]) : [])
+    .map((m) => {
+      const at = m.bbox ? ` @(${Math.round(m.bbox.x)},${Math.round(m.bbox.y)} ${Math.round(m.bbox.w)}×${Math.round(m.bbox.h)})` : ''
+      return `${m.key ? `${m.key} = ` : ''}${m.id ?? '?'}${at}`
+    })
+    .join(', ')
+
 type MoveSummaryItem = {
   id: string
   now_id?: string | null
@@ -1097,6 +1190,15 @@ const formatProposedMoves = (res: Record<string, unknown>): string =>
 function validateDrawOps(ops: readonly z.infer<typeof drawOpSchema>[]): string | null {
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i]
+    if (op.op === 'add_image' || op.op === 'add_math') {
+      if (op.op === 'add_image' && [op.path, op.svg, op.data].filter((v) => v !== undefined).length !== 1) {
+        return `ops[${i}]: add_image needs exactly one of "path", "svg" or "data".`
+      }
+      if ((op.x === undefined) !== (op.y === undefined)) return `ops[${i}]: ${op.op} requires both "x" and "y" when specifying coordinates.`
+      if (op.near !== undefined && op.x !== undefined) return `ops[${i}]: ${op.op} takes either x and y, or near, not both.`
+      if (op.near === undefined && (op.side !== undefined || op.gap !== undefined)) return `ops[${i}]: "side" and "gap" can only be used together with "near".`
+      continue
+    }
     if (op.op === 'add_text') {
       if (!op.text.trim()) {
         return `ops[${i}]: add_text needs non-empty "text".`
@@ -1148,11 +1250,14 @@ server.registerTool(
   ({ board, as, ops, question, direction, base_version }, extra) => guarded(async () => {
     const invalidOp = validateDrawOps(ops)
     if (invalidOp) return { content: text(`Nothing was drawn: ${invalidOp}`).content, isError: true }
-    const res = await daemon('/propose', { board, as: rememberSeat(as), ops, question, direction, base_version }, 60_000, extra.signal)
+    const loaded = loadImagePaths(ops)
+    if ('error' in loaded) return { content: text(`Nothing was drawn: ${loaded.error}`).content, isError: true }
+    const res = await daemon('/propose', { board, as: rememberSeat(as), ops: loaded.ops, question, direction, base_version }, 60_000, extra.signal)
     const failure = drawFailure(res, base_version)
     if (failure) return failure
     if (res.status !== 'proposed') return text(JSON.stringify(res))
     const ids = newNodeIds(res)
+    const images = newImageIds(res)
     const proposedMoves = formatProposedMoves(res)
     const changed = (res.changed ?? {}) as { proposed?: number }
     const markerNote = changed.proposed ? ` (${changed.proposed} edit marker(s))` : ''
@@ -1162,6 +1267,7 @@ server.registerTool(
         `Proposal ${res.request_id} is shown on the canvas${markerNote} and the user is being asked: "${question}". ` +
           `Now call canvas_wait with request_id "${res.request_id}" to get their answer.` +
           (ids ? ` Your proposed nodes: ${ids}.` : '') +
+          (images ? ` Your proposed images: ${images}.` : '') +
           (proposedMoves ? ` Planned moves: ${proposedMoves}.` : '')
       )
     }
@@ -1182,6 +1288,10 @@ server.registerTool(
       'it still works if unrelated parts of the canvas changed since, unless an element you modify/move was changed by someone else. ' +
       'Note that element short ids (like N1, N2) follow reading order and may renumber after moving — check the returned moved mapping and updated summary. ' +
       'To turn a diagram image on the canvas (I1) into editable shapes, use trace_image: describe its boxes, texts and lines in the image\'s own pixel coordinates; the canvas scales them and keeps their colors. ' +
+      'For math, use add_math with LaTeX: the canvas typesets it with KaTeX (real fractions, integrals, matrices) and later reads show the LaTeX. ' +
+      'Put one equation or one derivation step per add_math, give each an id, and stack the steps with near + side "below"; never write fractions as a/b in plain text. ' +
+      'To place a picture or chart you made yourself, use add_image with a file path, SVG markup or base64 data. ' +
+      'Only these tools change the canvas: do not edit board files or paste into the app window. ' +
       'Returns the updated canvas description. Things you drew are tagged with your agent name in later reads.',
     inputSchema: {
       board: boardSchema,
@@ -1194,11 +1304,13 @@ server.registerTool(
   ({ board, as, ops, base_version, direction }, extra) => guarded(async () => {
     const invalidOp = validateDrawOps(ops)
     if (invalidOp) return { content: text(`Nothing was drawn: ${invalidOp}`).content, isError: true }
-    const res = await daemon('/draw', { board, as: rememberSeat(as), ops, base_version, direction }, 60_000, extra.signal)
+    const loaded = loadImagePaths(ops)
+    if ('error' in loaded) return { content: text(`Nothing was drawn: ${loaded.error}`).content, isError: true }
+    const res = await daemon('/draw', { board, as: rememberSeat(as), ops: loaded.ops, base_version, direction }, 60_000, extra.signal)
     const failure = drawFailure(res, base_version)
     if (failure) return failure
     if (res.status !== 'drawn') return text(JSON.stringify(res))
-    const added = res.added as { nodes: number; edges: number; texts: number; lines?: number }
+    const added = res.added as { nodes: number; edges: number; texts: number; lines?: number; images?: number }
     const changed = (res.changed ?? { updated: 0, styled: 0, moved: 0, deleted: 0 }) as {
       updated: number
       styled?: number
@@ -1212,12 +1324,14 @@ server.registerTool(
       changed.deleted ? `${changed.deleted} deleted` : ''
     ].filter(Boolean)
     const ids = newNodeIds(res)
+    const images = newImageIds(res)
     const movedSummary = formatMoved(res)
     const header =
-      `Drawn: ${added.nodes} node(s), ${added.edges} arrow(s), ${added.texts} text(s)${added.lines ? `, ${added.lines} line(s)` : ''}.` +
+      `Drawn: ${added.nodes} node(s), ${added.edges} arrow(s), ${added.texts} text(s)${added.lines ? `, ${added.lines} line(s)` : ''}${added.images ? `, ${added.images} image(s)` : ''}.` +
       (changeParts.length ? ` Changed: ${changeParts.join(', ')}.` : '') +
       ` The canvas is now at version ${res.version}.` +
       (ids ? ` Your new nodes: ${ids}.` : '') +
+      (images ? ` Your new images: ${images}.` : '') +
       (movedSummary ? ` Moved ids: ${movedSummary}.` : '')
     return { content: boardContent(res, header) }
   })
