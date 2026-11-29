@@ -12,9 +12,10 @@ import { hasUnsafeCustomData, sanitizeElement, sanitizeScene } from '../../share
 import { scenePrefsKey } from '../../shared/scenePrefs'
 import type { OnChange, SceneArgs, Api, HiddenMap, AuthorFilter, SeatEntry, SkeletonList, SceneEl, Loose } from './canvas/types'
 import { SAVE_DELAY_MS, elementsVersion, extractPlacedResults, unmaskElements, visibleArea, snapshot, PAPER_COLOR, boardBackground, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, originalImage, userIsBusy, showElements, AGENT_COLOR } from './canvas/scene'
-import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter } from './canvas/filters'
+import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter, reconcileHiddenState } from './canvas/filters'
 import { applyPlan } from './canvas/applyPlan'
 import { resolveProposal } from './canvas/proposal'
+import { ProposalDecisionCache, shouldBlockOpenShortcut } from './canvas/appHelpers'
 import '@excalidraw/excalidraw/index.css'
 
 type Status =
@@ -61,6 +62,10 @@ export default function App() {
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [switchingBoard, setSwitchingBoard] = useState(false)
+  const modalOpenRef = useRef(false)
+  modalOpenRef.current = creating || renaming || confirmDelete
+  const boardOpLockRef = useRef(false)
   // Excalidraw 的查看模式（右键菜单可开关）：自己的「重置画布」菜单项和自带的一样，查看模式下不显示
   const [viewMode, setViewMode] = useState(false)
   const viewModeRef = useRef(false)
@@ -153,8 +158,24 @@ export default function App() {
   const lastSavedVersion = useRef<number | null>(null)
   const lastSavedPrefs = useRef<string | null>(null) // 背景色、网格这类不改元素版本的设置
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const suppressAutoSaveRef = useRef(false)
+  const pendingFilterSyncRef = useRef(false)
+  const pendingElementScanRef = useRef(false)
+  const elementScanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const proposalDecisionCacheRef = useRef(new ProposalDecisionCache<Awaited<ReturnType<typeof snapshot>>>())
   const apiRef = useRef<Api | null>(null)
   apiRef.current = api
+  useEffect(() => {
+    proposalDecisionCacheRef.current.prune(hub.pending.map((p) => p.id))
+  }, [hub.pending])
+  useEffect(() => {
+    return () => {
+      if (elementScanTimerRef.current) {
+        clearTimeout(elementScanTimerRef.current)
+        elementScanTimerRef.current = null
+      }
+    }
+  }, [])
   const [libraryAdapter] = useState(
     () =>
       ({
@@ -206,6 +227,7 @@ export default function App() {
         version: number
         json: string | null
         path?: string
+        created?: boolean
         boards?: BoardSummary[]
         hubState?: HubState
       }
@@ -214,15 +236,19 @@ export default function App() {
         clearTimeout(timer.current)
         timer.current = null
       }
+      if (elementScanTimerRef.current) {
+        clearTimeout(elementScanTimerRef.current)
+        elementScanTimerRef.current = null
+      }
+      pendingElementScanRef.current = false
+      pendingFilterSyncRef.current = false
+      proposalDecisionCacheRef.current.clear()
       const parsed = res.json
         ? sanitizeScene(
             JSON.parse(res.json) as { elements?: SceneEl[]; appState?: Record<string, unknown>; files?: Record<string, unknown>; flyingdraws?: unknown }
           ).scene
         : null
       const nextElements = parsed?.elements ?? []
-      lastSavedVersion.current = elementsVersion(nextElements)
-      lastSavedPrefs.current = null
-      latest.current = null
       boardIdRef.current = res.board
       sceneEpoch.current += 1
       hiddenStateRef.current.clear()
@@ -234,19 +260,34 @@ export default function App() {
       const nextPlaced = extractPlacedResults(nextElements)
       lastPlacedKeyRef.current = nextPlaced.join('|')
       setPlacedResultIds(new Set(nextPlaced))
-      currentApi.resetScene()
-      if (parsed?.files && Object.keys(parsed.files).length > 0) {
-        currentApi.addFiles(Object.values(parsed.files) as Parameters<Api['addFiles']>[0])
-      }
       const nextAppState: Record<string, unknown> = { ...parsed?.appState }
       delete nextAppState.collaborators
       nextAppState.viewBackgroundColor = boardBackground(nextAppState.viewBackgroundColor, parsed?.flyingdraws)
-      currentApi.updateScene({
-        elements: nextElements,
-        appState: nextAppState as unknown as Parameters<Api['updateScene']>[0]['appState'],
-        captureUpdate: CaptureUpdateAction.NEVER
-      })
+      suppressAutoSaveRef.current = true
+      try {
+        flushSync(() => {
+          currentApi.resetScene()
+          if (parsed?.files && Object.keys(parsed.files).length > 0) {
+            currentApi.addFiles(Object.values(parsed.files) as Parameters<Api['addFiles']>[0])
+          }
+          currentApi.updateScene({
+            elements: nextElements,
+            appState: nextAppState as unknown as Parameters<Api['updateScene']>[0]['appState'],
+            captureUpdate: CaptureUpdateAction.NEVER
+          })
+        })
+      } finally {
+        if (timer.current) {
+          clearTimeout(timer.current)
+          timer.current = null
+        }
+        lastSavedVersion.current = elementsVersion(currentApi.getSceneElementsIncludingDeleted())
+        lastSavedPrefs.current = scenePrefsKey(currentApi.getAppState())
+        latest.current = null
+        suppressAutoSaveRef.current = false
+      }
       currentApi.history.clear()
+      minimapRef.current?.scheduleDraw()
       setBoardInfo({ board: res.board, title: res.title })
       if (res.boards) setBoards(res.boards)
       else void window.flyingdraws.listBoards().then((list) => setBoards(list.boards)).catch(() => undefined)
@@ -257,7 +298,7 @@ export default function App() {
       }
       setComposing(false)
       setStatus(
-        res.json && res.path
+        res.json && res.path && !res.created
           ? { kind: 'saved', path: res.path, version: res.version, savedAt: new Date().toISOString() }
           : { kind: 'idle' }
       )
@@ -265,12 +306,21 @@ export default function App() {
     []
   )
 
-  const save = useCallback(async (): Promise<boolean> => {
+  const save = useCallback(async (force = false): Promise<boolean> => {
     if (timer.current) {
       clearTimeout(timer.current)
       timer.current = null
     }
-    const scene = latest.current
+    const current = apiRef.current
+    if (!force && current && userIsBusy(current)) {
+      timer.current = setTimeout(() => void save(false), SAVE_DELAY_MS)
+      return false
+    }
+    const scene: SceneArgs | null =
+      latest.current ??
+      (force && current
+        ? [current.getSceneElementsIncludingDeleted(), current.getAppState(), current.getFiles()]
+        : null)
     if (!scene) return true
     const [elements, appState, files] = scene
     const epoch = sceneEpoch.current
@@ -282,7 +332,7 @@ export default function App() {
       if (res.skipped) {
         // 画板在存盘途中被改了名（内容没换）：等页面拿到新名字后再存一次
         if (timer.current) clearTimeout(timer.current)
-        timer.current = setTimeout(() => void save(), SAVE_DELAY_MS)
+        timer.current = setTimeout(() => void save(false), SAVE_DELAY_MS)
         return false
       }
       lastSavedVersion.current = elementsVersion(elements)
@@ -388,6 +438,15 @@ export default function App() {
     // 自带的 loadScene 动作已在 UIOptions 里关掉，Ctrl/Cmd+O 改走自己的打开
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') {
+        if (
+          shouldBlockOpenShortcut({
+            reactModalOpen: modalOpenRef.current,
+            hasDomModal: Boolean(document.querySelector('.fd-modal-backdrop, .fd-agent-lightbox')),
+            excalidrawOpenDialog: apiRef.current?.getAppState().openDialog
+          })
+        ) {
+          return
+        }
         e.preventDefault()
         openSceneFile()
       }
@@ -406,6 +465,33 @@ export default function App() {
     [importSceneFile]
   )
 
+  const runElementScans = useCallback(
+    (targetElements: readonly SceneEl[]) => {
+      const nextSeatInfo = extractSeats(targetElements)
+      const nextSeatsKey = seatsKeyOf(nextSeatInfo)
+      if (nextSeatsKey !== lastSeatsKeyRef.current) {
+        lastSeatsKeyRef.current = nextSeatsKey
+        setSeatInfo(nextSeatInfo)
+      }
+      const nextPlaced = extractPlacedResults(targetElements)
+      const nextPlacedKey = nextPlaced.join('|')
+      if (nextPlacedKey !== lastPlacedKeyRef.current) {
+        lastPlacedKeyRef.current = nextPlacedKey
+        setPlacedResultIds(new Set(nextPlaced))
+      }
+      const version = elementsVersion(targetElements)
+      if (lastSavedVersion.current === null) {
+        // 第一次回调是载入已有画板，记下版本，不重复保存
+        lastSavedVersion.current = version
+        return
+      }
+      if (version === lastSavedVersion.current) return
+      if (timer.current) clearTimeout(timer.current)
+      timer.current = setTimeout(() => void save(false), SAVE_DELAY_MS)
+    },
+    [save]
+  )
+
   const onChange = useCallback<OnChange>(
     (elements, appState, files) => {
       // Excalidraw 载入完成后才会调 onChange：这时把载入前藏起的画布放出来
@@ -419,10 +505,32 @@ export default function App() {
         document.documentElement.dataset.fdTheme = appState.theme
         window.flyingdraws.setTheme(appState.theme === 'dark' ? 'dark' : 'light')
       }
+      const prevElements = prevElementsRef.current as readonly SceneEl[] | null
+      const elementsChanged = elements !== prevElementsRef.current
+      const selectionChanged = appState.selectedElementIds !== prevSelectedIdsRef.current
+      prevElementsRef.current = elements
+      prevSelectedIdsRef.current = appState.selectedElementIds
+
+      // 选区或元素引用变了才重算选中数与选中图片（平移、缩放、悬停移动直接跳过）
+      if (elementsChanged || selectionChanged) {
+        const picked = Object.keys(appState.selectedElementIds).filter((id) => appState.selectedElementIds[id])
+        if (picked.length !== selectedCountRef.current) {
+          selectedCountRef.current = picked.length
+          setSelectedCount(picked.length)
+        }
+        const pickedImage =
+          picked.length === 1 ? (elements.find((el) => el.id === picked[0] && el.type === 'image' && !el.isDeleted)?.id ?? null) : null
+        if (pickedImage !== selectedImageRef.current) {
+          selectedImageRef.current = pickedImage
+          setSelectedImage(pickedImage)
+        }
+      }
+      if (suppressAutoSaveRef.current) return
+
       // 兜底：「打开」菜单、拖入文件、粘贴、素材插入都走 Excalidraw 自己的导入，
       // 进来的 iframe 元素可能带 customData.generationData.html（CVE-2026-97224），
       // 在它的 srcdoc 加载之前（微任务里）就把字段剥掉。
-      if (elements !== prevElementsRef.current && elements.some(hasUnsafeCustomData)) {
+      if (elementsChanged && elements.some(hasUnsafeCustomData)) {
         const current = apiRef.current
         if (current) {
           queueMicrotask(() => {
@@ -443,57 +551,66 @@ export default function App() {
       // 只换了背景色、开关了网格：元素版本不变，下面那条路径认不出来，单独排一次保存
       const prefs = scenePrefsKey(appState)
       if (lastSavedPrefs.current === null) lastSavedPrefs.current = prefs
-      else if (prefs !== lastSavedPrefs.current && !timer.current) timer.current = setTimeout(() => void save(), SAVE_DELAY_MS)
-      const elementsChanged = elements !== prevElementsRef.current
-      const selectionChanged = appState.selectedElementIds !== prevSelectedIdsRef.current
-      prevElementsRef.current = elements
-      prevSelectedIdsRef.current = appState.selectedElementIds
+      else if (prefs !== lastSavedPrefs.current && !timer.current) timer.current = setTimeout(() => void save(false), SAVE_DELAY_MS)
 
-      // 选区或元素引用变了才重算选中数与选中图片（平移、缩放、悬停移动直接跳过）
-      if (elementsChanged || selectionChanged) {
-        const picked = Object.keys(appState.selectedElementIds).filter((id) => appState.selectedElementIds[id])
-        if (picked.length !== selectedCountRef.current) {
-          selectedCountRef.current = picked.length
-          setSelectedCount(picked.length)
-        }
-        const pickedImage =
-          picked.length === 1 ? (elements.find((el) => el.id === picked[0] && el.type === 'image' && !el.isDeleted)?.id ?? null) : null
-        if (pickedImage !== selectedImageRef.current) {
-          selectedImageRef.current = pickedImage
-          setSelectedImage(pickedImage)
-        }
-      }
-      if (!elementsChanged) return
+      const current = apiRef.current
+      const busy = Boolean(current && userIsBusy(current))
 
-      const nextSeatInfo = extractSeats(elements)
-      const nextSeatsKey = seatsKeyOf(nextSeatInfo)
-      if (nextSeatsKey !== lastSeatsKeyRef.current) {
-        lastSeatsKeyRef.current = nextSeatsKey
-        setSeatInfo(nextSeatInfo)
+      if (elementsChanged && (filterRef.current !== 'all' || hiddenStateRef.current.size > 0)) {
+        const { needsReapply } = reconcileHiddenState(
+          elements,
+          prevElements,
+          hiddenStateRef.current,
+          filterRef.current,
+          primaryAgentRef.current
+        )
+        if (needsReapply) pendingFilterSyncRef.current = true
       }
-      const nextPlaced = extractPlacedResults(elements)
-      const nextPlacedKey = nextPlaced.join('|')
-      if (nextPlacedKey !== lastPlacedKeyRef.current) {
-        lastPlacedKeyRef.current = nextPlacedKey
-        setPlacedResultIds(new Set(nextPlaced))
+      if (pendingFilterSyncRef.current && filterRef.current !== 'all' && !busy && current) {
+        pendingFilterSyncRef.current = false
+        queueMicrotask(() => {
+          if (suppressAutoSaveRef.current || filterRef.current === 'all') return
+          if (userIsBusy(current)) {
+            pendingFilterSyncRef.current = true
+            return
+          }
+          const liveElements = current.getSceneElementsIncludingDeleted()
+          applyAuthorFilter(
+            current,
+            filterRef.current,
+            hiddenStateRef.current,
+            primaryAgentRef.current,
+            isDynamicSeats(extractSeats(liveElements))
+          )
+        })
       }
-      const version = elementsVersion(elements)
-      if (lastSavedVersion.current === null) {
-        // 第一次回调是载入已有画板，记下版本，不重复保存
-        lastSavedVersion.current = version
-        return
+
+      if (elementsChanged) pendingElementScanRef.current = true
+      if (!pendingElementScanRef.current) return
+
+      if (!busy) {
+        if (elementScanTimerRef.current) {
+          clearTimeout(elementScanTimerRef.current)
+          elementScanTimerRef.current = null
+        }
+        pendingElementScanRef.current = false
+        runElementScans(elements)
+      } else if (!elementScanTimerRef.current) {
+        elementScanTimerRef.current = setTimeout(() => {
+          elementScanTimerRef.current = null
+          if (suppressAutoSaveRef.current || !pendingElementScanRef.current || !latest.current) return
+          pendingElementScanRef.current = false
+          runElementScans(latest.current[0])
+        }, 200)
       }
-      if (version === lastSavedVersion.current) return
-      if (timer.current) clearTimeout(timer.current)
-      timer.current = setTimeout(() => void save(), SAVE_DELAY_MS)
     },
-    [save]
+    [save, runElementScans]
   )
 
   // 关窗口前把还没落盘的修改补存一次
   useEffect(() => {
     const flush = () => {
-      if (timer.current) void save()
+      if (timer.current || pendingElementScanRef.current) void save(true)
     }
     window.addEventListener('beforeunload', flush)
     return () => window.removeEventListener('beforeunload', flush)
@@ -557,6 +674,17 @@ export default function App() {
             boards: BoardSummary[]
             hubState: HubState
           }
+          const prevBoard = boardIdRef.current
+          if (next.board !== prevBoard) {
+            sceneEpoch.current += 1
+            if (prevBoard !== null) {
+              proposalDecisionCacheRef.current.renameBoard(prevBoard, next.board)
+            }
+            if (timer.current) {
+              clearTimeout(timer.current)
+              timer.current = null
+            }
+          }
           boardIdRef.current = next.board
           setBoardInfo({ board: next.board, title: next.title })
           setBoards(next.boards)
@@ -580,13 +708,22 @@ export default function App() {
   const handleSwitchBoard = useCallback(
     async (targetBoard: string) => {
       const current = apiRef.current
-      if (!current || targetBoard === boardInfo.board) return
+      if (!current || boardOpLockRef.current || targetBoard === (boardIdRef.current ?? boardInfo.board)) return
+      boardOpLockRef.current = true
+      setSwitchingBoard(true)
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = null
+      }
       try {
         const snap = await snapshot(current, false, hiddenStateRef.current)
         const res = await window.flyingdraws.switchBoard({ board: targetBoard, currentSceneJson: snap.sceneJson })
         applyLoadedScene(current, res)
       } catch (err) {
         setStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) })
+      } finally {
+        boardOpLockRef.current = false
+        setSwitchingBoard(false)
       }
     },
     [applyLoadedScene, boardInfo.board]
@@ -595,56 +732,111 @@ export default function App() {
   const handleCreateBoard = useCallback(
     async (rawName: string) => {
       const current = apiRef.current
-      if (!current) return
-      const trimmed = rawName.trim()
-      const snap = await snapshot(current, false, hiddenStateRef.current)
-      const res = await window.flyingdraws.createBoard({
-        name: trimmed,
-        title: /\s/.test(trimmed) ? trimmed : undefined,
-        currentSceneJson: snap.sceneJson
-      })
-      applyLoadedScene(current, res)
-      setCreating(false)
-      setToast(`已新建画板「${res.board}」`)
+      if (!current || boardOpLockRef.current) return
+      boardOpLockRef.current = true
+      setSwitchingBoard(true)
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = null
+      }
+      try {
+        const trimmed = rawName.trim()
+        const snap = await snapshot(current, false, hiddenStateRef.current)
+        const res = await window.flyingdraws.createBoard({
+          name: trimmed,
+          title: /\s/.test(trimmed) ? trimmed : undefined,
+          currentSceneJson: snap.sceneJson
+        })
+        applyLoadedScene(current, res)
+        setCreating(false)
+        setToast(`已新建画板「${res.board}」`)
+      } finally {
+        boardOpLockRef.current = false
+        setSwitchingBoard(false)
+      }
     },
     [applyLoadedScene]
   )
 
   const handleRenameBoard = useCallback(async (rawName: string) => {
     const current = apiRef.current
-    if (!current) return
-    const trimmed = rawName.trim()
-    const snap = await snapshot(current, false, hiddenStateRef.current)
-    const res = await window.flyingdraws.renameBoard({
-      board: boardInfo.board,
-      name: trimmed,
-      title: /\s/.test(trimmed) ? trimmed : null,
-      currentSceneJson: snap.sceneJson
-    })
-    boardIdRef.current = res.board
-    setBoardInfo({ board: res.board, title: res.title })
-    setBoards(res.boards)
-    if (res.hubState) {
-      lastInbox.current = res.hubState.inbox
-      setHub(res.hubState)
+    if (!current || boardOpLockRef.current) return
+    boardOpLockRef.current = true
+    setSwitchingBoard(true)
+    if (timer.current) {
+      clearTimeout(timer.current)
+      timer.current = null
     }
-    setStatus({ kind: 'saved', path: res.path, version: res.version, savedAt: new Date().toISOString() })
-    setRenaming(false)
-    setToast(`已重命名画板为「${res.board}」`)
-  }, [boardInfo.board])
+    try {
+      const trimmed = rawName.trim()
+      const snapVersion = elementsVersion(current.getSceneElementsIncludingDeleted())
+      const snapPrefs = scenePrefsKey(current.getAppState())
+      const snap = await snapshot(current, false, hiddenStateRef.current)
+      const res = await window.flyingdraws.renameBoard({
+        board: boardInfo.board,
+        name: trimmed,
+        title: /\s/.test(trimmed) ? trimmed : null,
+        currentSceneJson: snap.sceneJson
+      })
+      sceneEpoch.current += 1
+      const prevBoard = boardIdRef.current ?? boardInfo.board
+      if (prevBoard !== res.board) proposalDecisionCacheRef.current.renameBoard(prevBoard, res.board)
+      boardIdRef.current = res.board
+      lastSavedVersion.current = snapVersion
+      lastSavedPrefs.current = snapPrefs
+      setBoardInfo({ board: res.board, title: res.title })
+      setBoards(res.boards)
+      if (res.hubState) {
+        lastInbox.current = res.hubState.inbox
+        setHub(res.hubState)
+      }
+      const liveScene = latest.current
+      const liveVersion = elementsVersion(liveScene ? liveScene[0] : current.getSceneElementsIncludingDeleted())
+      const livePrefs = scenePrefsKey(liveScene ? liveScene[1] : current.getAppState())
+      const hasInFlightEdits =
+        liveVersion !== lastSavedVersion.current ||
+        livePrefs !== lastSavedPrefs.current ||
+        pendingElementScanRef.current
+      if (!hasInFlightEdits) {
+        if (timer.current) {
+          clearTimeout(timer.current)
+          timer.current = null
+        }
+        setStatus({ kind: 'saved', path: res.path, version: res.version, savedAt: new Date().toISOString() })
+      } else if (!timer.current && !pendingElementScanRef.current) {
+        timer.current = setTimeout(() => void save(false), SAVE_DELAY_MS)
+      }
+      setRenaming(false)
+      setToast(`已重命名画板为「${res.board}」`)
+    } finally {
+      boardOpLockRef.current = false
+      setSwitchingBoard(false)
+    }
+  }, [boardInfo.board, save])
 
   const handleDeleteBoard = useCallback(async () => {
     const current = apiRef.current
-    if (!current) return
-    const snap = await snapshot(current, false, hiddenStateRef.current)
-    const target = boardInfo.board
-    const res = await window.flyingdraws.deleteBoard({
-      board: target,
-      currentSceneJson: snap.sceneJson
-    })
-    applyLoadedScene(current, res)
-    setConfirmDelete(false)
-    setToast(`已删除画板「${res.deleted ?? target}」`)
+    if (!current || boardOpLockRef.current) return
+    boardOpLockRef.current = true
+    setSwitchingBoard(true)
+    if (timer.current) {
+      clearTimeout(timer.current)
+      timer.current = null
+    }
+    try {
+      const snap = await snapshot(current, false, hiddenStateRef.current)
+      const target = boardInfo.board
+      const res = await window.flyingdraws.deleteBoard({
+        board: target,
+        currentSceneJson: snap.sceneJson
+      })
+      applyLoadedScene(current, res)
+      setConfirmDelete(false)
+      setToast(`已删除画板「${res.deleted ?? target}」`)
+    } finally {
+      boardOpLockRef.current = false
+      setSwitchingBoard(false)
+    }
   }, [applyLoadedScene, boardInfo.board])
 
   const submit = useCallback(
@@ -669,30 +861,48 @@ export default function App() {
     const current = apiRef.current
     if (!current) return
     const targetBoard = boardIdRef.current ?? undefined
-    if (hiddenStateRef.current.size > 0) {
-      const unmasked = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
-      hiddenStateRef.current.clear()
-      flushSync(() => {
-        current.updateScene({ elements: unmasked, captureUpdate: CaptureUpdateAction.NEVER })
-      })
-    }
+    const boardKey = targetBoard ?? ''
+    const cached = proposalDecisionCacheRef.current.get(requestId)
     let skipped: string[] = []
-    if (filterRef.current !== 'all') {
-      flushSync(() => {
-        skipped = resolveProposal(current, proposalId, accept, (pending as PendingChanges | null | undefined) ?? null, hiddenStateRef.current)
-      })
-      const afterResolve = current.getSceneElementsIncludingDeleted()
-      applyAuthorFilter(current, filterRef.current, hiddenStateRef.current, primaryAgentRef.current, isDynamicSeats(extractSeats(afterResolve)))
+    let snap: Awaited<ReturnType<typeof snapshot>>
+    if (cached && cached.board === boardKey) {
+      if (cached.accept !== accept) {
+        throw new Error(
+          cached.accept
+            ? '提议已按“对，就这样”应用到画布，请点“对，就这样”重新发送'
+            : '提议已按“不对，去掉”从画布移除，请点“不对，去掉”重新发送'
+        )
+      }
+      skipped = cached.skipped
+      snap = cached.snap
     } else {
-      skipped = resolveProposal(current, proposalId, accept, (pending as PendingChanges | null | undefined) ?? null, hiddenStateRef.current)
+      if (hiddenStateRef.current.size > 0) {
+        const unmasked = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
+        hiddenStateRef.current.clear()
+        flushSync(() => {
+          current.updateScene({ elements: unmasked, captureUpdate: CaptureUpdateAction.NEVER })
+        })
+      }
+      if (filterRef.current !== 'all') {
+        flushSync(() => {
+          skipped = resolveProposal(current, proposalId, accept, (pending as PendingChanges | null | undefined) ?? null, hiddenStateRef.current)
+        })
+        const afterResolve = current.getSceneElementsIncludingDeleted()
+        applyAuthorFilter(current, filterRef.current, hiddenStateRef.current, primaryAgentRef.current, isDynamicSeats(extractSeats(afterResolve)))
+      } else {
+        skipped = resolveProposal(current, proposalId, accept, (pending as PendingChanges | null | undefined) ?? null, hiddenStateRef.current)
+      }
+      snap = await snapshot(current, true, hiddenStateRef.current)
+      proposalDecisionCacheRef.current.set(requestId, { board: boardKey, accept, skipped, snap })
     }
-    const snap = await snapshot(current, true, hiddenStateRef.current)
     await window.flyingdraws.submit({ board: targetBoard, requestId, note, decision: accept ? 'accepted' : 'rejected', skipped, ...snap })
+    proposalDecisionCacheRef.current.delete(requestId)
     lastSavedVersion.current = elementsVersion(current.getSceneElementsIncludingDeleted())
   }, [])
 
   const selectFilter = useCallback((next: AuthorFilter) => {
     const target: AuthorFilter = next !== 'all' && filterRef.current === next ? 'all' : next
+    pendingFilterSyncRef.current = false
     filterRef.current = target
     setFilter(target)
     if (apiRef.current) {
@@ -771,6 +981,7 @@ export default function App() {
             className="fd-board-select"
             aria-label="切换画板"
             title="切换当前画板"
+            disabled={switchingBoard}
             value={boardInfo.board}
             onChange={(e) => void handleSwitchBoard(e.target.value)}
           >
@@ -785,6 +996,7 @@ export default function App() {
           </select>
           <button
             className="fd-icon fd-new-board"
+            disabled={switchingBoard}
             onClick={() => setCreating(true)}
             aria-label="新建画板"
             title="新建一块空白画板"
@@ -793,8 +1005,8 @@ export default function App() {
           </button>
           <MoreMenu
             items={[
-              { label: '重命名', title: '重命名当前画板', onSelect: () => setRenaming(true) },
-              { label: '立即保存', title: '立即把当前画布写入文件', onSelect: () => void save() },
+              { label: '重命名', title: '重命名当前画板', disabled: switchingBoard, onSelect: () => setRenaming(true) },
+              { label: '立即保存', title: '立即把当前画布写入文件', onSelect: () => void save(true) },
               {
                 label: '打开文件位置',
                 title: '在资源管理器中显示画板文件',
@@ -805,7 +1017,7 @@ export default function App() {
                 label: '重新加载',
                 title: '重新载入页面（没存盘的修改会先保存）',
                 sepBefore: true,
-                onSelect: () => void save().then((ok) => { if (ok) window.flyingdraws.reloadWindow() })
+                onSelect: () => void save(true).then((ok) => { if (ok) window.flyingdraws.reloadWindow() })
               },
               { label: '开发者工具', title: '打开或关闭开发者工具', onSelect: () => window.flyingdraws.toggleDevTools() },
               {
@@ -813,7 +1025,7 @@ export default function App() {
                 label: '删除',
                 title: boards.length <= 1 ? '至少保留一块画板' : '删除当前画板',
                 danger: true,
-                disabled: boards.length <= 1,
+                disabled: switchingBoard || boards.length <= 1,
                 onSelect: () => setConfirmDelete(true)
               }
             ]}

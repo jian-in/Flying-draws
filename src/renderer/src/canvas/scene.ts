@@ -35,6 +35,7 @@ export function extractPlacedResults(elements: readonly SceneEl[]): string[] {
 export function unmaskElements(elements: readonly SceneEl[], hidden: HiddenMap): SceneEl[] {
   if (!hidden.size) return elements as SceneEl[]
   return elements.map((el) => {
+    if (el.isDeleted) return el
     const saved = hidden.get(el.id)
     if (!saved) return el
     // 读快照和存盘时把筛选隐藏掉的元素还原，不动 version，避免污染画板文件；

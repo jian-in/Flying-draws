@@ -10,6 +10,7 @@ import {
   worldToMinimap,
   type MinimapTransform
 } from './canvas/minimapGeometry'
+import { userIsBusy } from './canvas/scene'
 import type { Api, Loose, SceneEl } from './canvas/types'
 
 export interface CanvasMinimapHandle {
@@ -51,6 +52,8 @@ export const CanvasMinimap = forwardRef<CanvasMinimapHandle, { api: Api | null }
   const [zoomPct, setZoomPct] = useState(100)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const rafRef = useRef<number | null>(null)
+  const throttleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastDrawAtRef = useRef(0)
   const transformRef = useRef<MinimapTransform | null>(null)
   const dragTransformRef = useRef<MinimapTransform | null>(null)
   const draggingRef = useRef(false)
@@ -72,6 +75,7 @@ export const CanvasMinimap = forwardRef<CanvasMinimapHandle, { api: Api | null }
   }, [])
 
   const drawNow = useCallback(() => {
+    if (!open) return
     detectLeftInspector()
     if (!api) return
     const appState = api.getAppState()
@@ -80,7 +84,6 @@ export const CanvasMinimap = forwardRef<CanvasMinimapHandle, { api: Api | null }
       lastZoomRef.current = pct
       setZoomPct(pct)
     }
-    if (!open) return
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
@@ -227,12 +230,36 @@ export const CanvasMinimap = forwardRef<CanvasMinimapHandle, { api: Api | null }
   }, [api, open, detectLeftInspector])
 
   const scheduleDraw = useCallback(() => {
+    if (!open) {
+      if (throttleTimerRef.current !== null) {
+        clearTimeout(throttleTimerRef.current)
+        throttleTimerRef.current = null
+      }
+      return
+    }
     if (rafRef.current !== null) return
     rafRef.current = window.requestAnimationFrame(() => {
       rafRef.current = null
+      if (!open) return
+      if (api && !draggingRef.current && userIsBusy(api)) {
+        const elapsed = performance.now() - lastDrawAtRef.current
+        if (elapsed < 100) {
+          if (throttleTimerRef.current === null) {
+            throttleTimerRef.current = setTimeout(() => {
+              throttleTimerRef.current = null
+              scheduleDraw()
+            }, Math.max(16, 100 - elapsed))
+          }
+          return
+        }
+      } else if (throttleTimerRef.current !== null) {
+        clearTimeout(throttleTimerRef.current)
+        throttleTimerRef.current = null
+      }
+      lastDrawAtRef.current = performance.now()
       drawNow()
     })
-  }, [drawNow])
+  }, [api, open, drawNow])
 
   useImperativeHandle(ref, () => ({ scheduleDraw }), [scheduleDraw])
 
@@ -251,6 +278,10 @@ export const CanvasMinimap = forwardRef<CanvasMinimapHandle, { api: Api | null }
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current)
         rafRef.current = null
+      }
+      if (throttleTimerRef.current !== null) {
+        clearTimeout(throttleTimerRef.current)
+        throttleTimerRef.current = null
       }
     }
   }, [scheduleDraw])

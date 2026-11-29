@@ -111,7 +111,12 @@ export function applyChanges(
     let bound = (target.boundElements ?? []).filter((b) => b.id !== old?.id)
     const label = u.label ?? (u.relayout && old ? ((old as Loose & { originalText?: string }).originalText ?? (old as Loose & { text?: string }).text ?? null) : null)
     const oldFontSize = (old as (Loose & { fontSize?: number }) | undefined)?.fontSize
-    const labelProps = { text: label, ...(oldFontSize ? { fontSize: oldFontSize } : {}) }
+    const oldFontFamily = (old as (Loose & { fontFamily?: number }) | undefined)?.fontFamily
+    const labelProps = {
+      text: label,
+      ...(oldFontSize ? { fontSize: oldFontSize } : {}),
+      ...(oldFontFamily ? { fontFamily: oldFontFamily } : {})
+    }
     const grow: Record<string, unknown> = {}
     if (label) {
       let text: SceneEl | undefined
@@ -125,7 +130,15 @@ export function applyChanges(
         let nextW = target.width
         if (!explicitW) {
           const measured = convertToExcalidrawElements(
-            [{ type: 'text', id: 'sl_m', x: 0, y: 0, text: label, ...(oldFontSize ? { fontSize: oldFontSize } : {}) }] as unknown as SkeletonList,
+            [{
+              type: 'text',
+              id: 'sl_m',
+              x: 0,
+              y: 0,
+              text: label,
+              ...(oldFontSize ? { fontSize: oldFontSize } : {}),
+              ...(oldFontFamily ? { fontFamily: oldFontFamily } : {})
+            }] as unknown as SkeletonList,
             { regenerateIds: false }
           )[0]
           const naturalW = measured?.width ?? 0

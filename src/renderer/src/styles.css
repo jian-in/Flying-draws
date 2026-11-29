@@ -905,7 +905,7 @@ body {
 }
 
 .fd-status button:hover:not(:disabled),
-.fd-status select:hover,
+.fd-status select:hover:not(:disabled),
 .fd-banner button:hover:not(:disabled),
 .fd-modal button:hover:not(:disabled) {
   background: var(--fd-surface-hover);
@@ -947,6 +947,7 @@ body {
 }
 
 .fd-status button:disabled,
+.fd-status select:disabled,
 .fd-banner button:disabled,
 .fd-modal button:disabled {
   opacity: 0.5;

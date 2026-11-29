@@ -81,3 +81,62 @@ export function applyAuthorFilter(api: Api, nextFilter: AuthorFilter, hidden: Hi
     captureUpdate: CaptureUpdateAction.NEVER
   })
 }
+
+export function reconcileHiddenState(
+  elements: readonly SceneEl[],
+  prevElements: readonly SceneEl[] | null,
+  hidden: HiddenMap,
+  filter: AuthorFilter,
+  preferredAgent: string | null = null
+): { changed: boolean; needsReapply: boolean } {
+  if (filter === 'all') {
+    if (hidden.size > 0) {
+      hidden.clear()
+      return { changed: true, needsReapply: false }
+    }
+    return { changed: false, needsReapply: false }
+  }
+
+  let changed = false
+  let needsReapply = false
+  const byId = new Map<string, SceneEl>()
+  for (const el of elements) byId.set(el.id, el)
+
+  for (const id of [...hidden.keys()]) {
+    const el = byId.get(id)
+    if (!el || el.isDeleted) {
+      hidden.delete(id)
+      changed = true
+      continue
+    }
+    if (el.opacity !== 0 || !el.locked) {
+      hidden.delete(id)
+      changed = true
+      needsReapply = true
+    }
+  }
+
+  if (prevElements) {
+    const prevDeleted = new Set<string>()
+    for (const prev of prevElements) {
+      if (prev.isDeleted) prevDeleted.add(prev.id)
+    }
+    if (prevDeleted.size > 0) {
+      let dynamicSeats: boolean | null = null
+      let primary: string | null = null
+      for (const el of elements) {
+        if (el.isDeleted || !prevDeleted.has(el.id) || hidden.has(el.id)) continue
+        if (dynamicSeats === null) {
+          dynamicSeats = isDynamicSeats(extractSeats(elements))
+          primary = primaryAgentOf(elements, preferredAgent)
+        }
+        if (!matchesFilter(el, byId, filter, primary, dynamicSeats)) {
+          needsReapply = true
+          break
+        }
+      }
+    }
+  }
+
+  return { changed, needsReapply }
+}

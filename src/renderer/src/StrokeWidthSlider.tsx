@@ -10,6 +10,13 @@ type Api = Parameters<NonNullable<ComponentProps<typeof Excalidraw>['excalidrawA
 
 const HOST_CLASS = 'fd-stroke-slider'
 const FIELDSET_CLASS = 'fd-stroke-host'
+const STROKE_TOOLS = new Set(['rectangle', 'diamond', 'ellipse', 'arrow', 'line', 'freedraw'])
+
+function mayShowStrokePanel(appState: ReturnType<Api['getAppState']>): boolean {
+  if (appState.viewModeEnabled || appState.openDialog?.name === 'elementLinkSelector') return false
+  if (appState.activeTool?.type && STROKE_TOOLS.has(appState.activeTool.type)) return true
+  return Boolean(appState.selectedElementIds && Object.values(appState.selectedElementIds).some(Boolean))
+}
 
 // 面板上该显示的宽度：选中了东西就看选中的第一个，没选中就看「接下来要画的」
 function currentWidth(api: Api): number {
@@ -23,18 +30,30 @@ function currentWidth(api: Api): number {
 
 export function StrokeWidthSlider({ api }: { api: Api }) {
   const [host, setHost] = useState<HTMLElement | null>(null)
+  const hostRef = useRef<HTMLElement | null>(null)
   const [value, setValue] = useState(() => strokeWidthToSlider(currentWidth(api)))
   const rangeRef = useRef<HTMLInputElement | null>(null)
   const bubbleRef = useRef<HTMLDivElement | null>(null)
   // 正拖着滑杆时：记着按下那一刻各个选中元素原来的宽度（没在拖是 null）
   const dragging = useRef<Map<string, number> | null>(null)
 
-  // 找到「描边宽度」那一栏并把挂载点放进去；那一栏消失（取消选中、换工具）后清掉
+  // 找到「描边宽度」那一栏并把挂载点放进去；那一栏消失（取消选中、换工具）后清掉。
+  // 用 mount + rAF 兜底 + resize + api.onChange 面板可见性变化代替全子树 MutationObserver。
   useEffect(() => {
+    let rafId: number | null = null
+    const cancelRaf = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId)
+        rafId = null
+      }
+    }
     const sync = () => {
       const fieldset = document.querySelector('.excalidraw input[name="stroke-width"]')?.closest('fieldset') ?? null
       if (!fieldset) {
-        setHost((prev) => (prev && !prev.isConnected ? null : prev))
+        if (hostRef.current && !hostRef.current.isConnected) {
+          hostRef.current = null
+          setHost(null)
+        }
         return
       }
       let el = fieldset.querySelector<HTMLElement>(`:scope > .${HOST_CLASS}`)
@@ -44,35 +63,82 @@ export function StrokeWidthSlider({ api }: { api: Api }) {
         fieldset.appendChild(el)
         fieldset.classList.add(FIELDSET_CLASS)
       }
-      const next = el
-      setHost((prev) => (prev === next ? prev : next))
-    }
-    sync()
-    const observer = new MutationObserver(sync)
-    observer.observe(document.querySelector('.fd-canvas') ?? document.body, { childList: true, subtree: true })
-    return () => observer.disconnect()
-  }, [])
-
-  // 画布上的选中或默认宽度变了，滑杆跟着走；用户正拖着滑杆时不跟，免得和手上的动作打架
-  useEffect(() => {
-    let prevElements: unknown = null
-    let prevSelected: unknown = null
-    let prevDefaultWidth: number | null = null
-    return api.onChange((elements, appState) => {
-      if (dragging.current) return
-      if (
-        elements === prevElements &&
-        appState.selectedElementIds === prevSelected &&
-        appState.currentItemStrokeWidth === prevDefaultWidth
-      ) {
-        return
+      if (hostRef.current !== el) {
+        hostRef.current = el
+        setHost(el)
       }
-      prevElements = elements
+    }
+    const scheduleSync = () => {
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        sync()
+      })
+    }
+
+    sync()
+    if (!hostRef.current) scheduleSync()
+
+    window.addEventListener('resize', sync)
+
+    const initialState = api.getAppState()
+    let prevSelected: unknown = initialState.selectedElementIds
+    let prevTool: unknown = initialState.activeTool?.type
+    let prevMenu: unknown = initialState.openMenu
+    let prevPopup: unknown = initialState.openPopup
+    let prevViewMode = initialState.viewModeEnabled
+    let prevZenMode = initialState.zenModeEnabled
+    let prevDialog: unknown = initialState.openDialog
+    let prevWidth = initialState.width
+    let prevElements: unknown = null
+    let prevDefaultWidth: number | null = initialState.currentItemStrokeWidth
+
+    const off = api.onChange((elements, appState) => {
+      const disconnectedHost = Boolean(hostRef.current && !hostRef.current.isConnected)
+      const panelChanged =
+        disconnectedHost ||
+        appState.selectedElementIds !== prevSelected ||
+        appState.activeTool?.type !== prevTool ||
+        appState.openMenu !== prevMenu ||
+        appState.openPopup !== prevPopup ||
+        appState.viewModeEnabled !== prevViewMode ||
+        appState.zenModeEnabled !== prevZenMode ||
+        appState.openDialog !== prevDialog ||
+        appState.width !== prevWidth
+
+      if (panelChanged) {
+        prevTool = appState.activeTool?.type
+        prevMenu = appState.openMenu
+        prevPopup = appState.openPopup
+        prevViewMode = appState.viewModeEnabled
+        prevZenMode = appState.zenModeEnabled
+        prevDialog = appState.openDialog
+        prevWidth = appState.width
+        sync()
+        if (!hostRef.current && mayShowStrokePanel(appState)) scheduleSync()
+        else if (hostRef.current || !mayShowStrokePanel(appState)) cancelRaf()
+      }
+
+      if (!dragging.current) {
+        if (
+          elements !== prevElements ||
+          appState.selectedElementIds !== prevSelected ||
+          appState.currentItemStrokeWidth !== prevDefaultWidth
+        ) {
+          prevElements = elements
+          prevDefaultWidth = appState.currentItemStrokeWidth
+          const next = strokeWidthToSlider(currentWidth(api))
+          setValue((prev) => (prev === next ? prev : next))
+        }
+      }
       prevSelected = appState.selectedElementIds
-      prevDefaultWidth = appState.currentItemStrokeWidth
-      const next = strokeWidthToSlider(currentWidth(api))
-      setValue((prev) => (prev === next ? prev : next))
     })
+
+    return () => {
+      cancelRaf()
+      window.removeEventListener('resize', sync)
+      off()
+    }
   }, [api])
 
   // 数字跟着滑块走，滑块左边那段轨道着色（和 Excalidraw 自己的透明度滑杆一个样子）
