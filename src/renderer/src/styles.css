@@ -90,7 +90,11 @@ body.fd-resizing { cursor: col-resize !important; user-select: none !important; 
 .fd-agent-plan-note { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--fd-border); }
 .fd-agent-plan-note > strong { display: block; font-size: 11px; margin-bottom: 5px; color: var(--fd-muted); }
 .fd-markdown { min-width: 0; max-width: 100%; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
-.fd-markdown :is(p, ul, ol, blockquote, pre, hr, .fd-md-table) { margin: .55em 0; }
+.fd-markdown :is(p, ul, ol, blockquote, pre, hr, .fd-md-table, .fd-math-block) { margin: .55em 0; }
+.fd-markdown .katex { font-size: 1.1em; }
+/* 独立公式比面板宽时在公式内横向滚动，不撑宽整栏 */
+.fd-markdown .katex-display { margin: .35em 0; padding: .1em 0; overflow-x: auto; overflow-y: hidden; }
+.fd-math-block .katex-display { margin: 0; }
 .fd-markdown p { white-space: pre-line; }
 .fd-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 1em 0 .35em; line-height: 1.35; color: var(--fd-ink); }
 .fd-markdown h1 { font-size: 17px; }

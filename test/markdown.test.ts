@@ -61,3 +61,50 @@ test('HTML 始终是文本，只有绝对 HTTP(S) 链接能生成链接节点', 
     assert.deepEqual(parseMarkdown('[**说明**](' + url + ')'), [para({ kind: 'link', href: url, children: [{ kind: 'strong', children: ['说明'] }] })])
   }
 })
+
+const r = String.raw
+const tex = (value: string, display = false) => ({ kind: 'math', tex: value, display })
+const mathBlock = (value: string) => ({ kind: 'math', tex: value })
+
+test('行内公式：$…$、\\(…\\)、段内 $$…$$，公式里的 * | 不当作 Markdown', () => {
+  assert.deepEqual(parseMarkdown('水平线的方程本身就是 $y = C$（$C$ 为常数）。'),
+    [para('水平线的方程本身就是 ', tex('y = C'), '（', tex('C'), ' 为常数）。')])
+  assert.deepEqual(parseMarkdown(r`当 $x \to \pm\infty$ 时，$\frac{x^2 + 6x - 2}{x + 3} \sim x$`),
+    [para('当 ', tex(r`x \to \pm\infty`), ' 时，', tex(r`\frac{x^2 + 6x - 2}{x + 3} \sim x`))])
+  assert.deepEqual(parseMarkdown('x*y 与 $a*b$ 和 $|x|$'), [para('x*y 与 ', tex('a*b'), ' 和 ', tex('|x|'))])
+  assert.deepEqual(parseMarkdown(r`由 \(a_1\) 得 $$\int_0^1 f$$ 成立`), [para('由 ', tex('a_1'), ' 得 ', tex(r`\int_0^1 f`, true), ' 成立')])
+  assert.deepEqual(parseMarkdown('**结论：$y = x + 4$**'), [para({ kind: 'strong', children: ['结论：', tex('y = x + 4')] })])
+  assert.deepEqual(parseMarkdown('*含 $a*b$ 的斜体*'), [para({ kind: 'em', children: ['含 ', tex('a*b'), ' 的斜体'] })])
+})
+
+test('金额、转义的 $、代码里的 $ 和没闭合的 $ 都保持原文', () => {
+  for (const value of ['价格 $5 和 $10', '折后$3，原价 $5', '只有一个 $x', '$ x$ 和 $x $', '$$']) {
+    assert.deepEqual(parseMarkdown(value), [para(value)])
+  }
+  assert.deepEqual(parseMarkdown(r`\$5 到 \$10`), [para('$', '5 到 ', '$', '10')])
+  assert.deepEqual(parseMarkdown('`echo $a $b` 与 $c$'), [para({ kind: 'code', text: 'echo $a $b' }, ' 与 ', tex('c'))])
+  assert.deepEqual(parseMarkdown('*价格 $5*'), [para({ kind: 'em', children: ['价格 $5'] })])
+})
+
+test('独立公式块：$$ 或 \\[ 独占若干行，没闭合或夹空行时按普通文字', () => {
+  assert.deepEqual(parseMarkdown(r`得
+$$
+\lim_{x \to +\infty} f(x) = C_1
+$$
+所以`), [para('得'), mathBlock(r`\lim_{x \to +\infty} f(x) = C_1`), para('所以')])
+  assert.deepEqual(parseMarkdown(r`$$ y = \frac{\pi}{2} $$`), [mathBlock(r`y = \frac{\pi}{2}`)])
+  assert.deepEqual(parseMarkdown('\\[\na \\\\\nb\n\\]'), [mathBlock('a \\\\\nb')])
+  assert.deepEqual(parseMarkdown('$$a$$ 是常数'), [para(tex('a', true), ' 是常数')])
+  assert.deepEqual(parseMarkdown('$$\nx^2'), [para('$$\nx^2')])
+  assert.deepEqual(parseMarkdown('$$\nx\n\ny\n$$'), [para('$$\nx'), para('y\n$$')])
+  assert.deepEqual(parseMarkdown('1. 斜渐近线：\n   $$\n   y = x + 4\n   $$'), [{
+    kind: 'list', ordered: true, start: 1, items: [[para('斜渐近线：'), mathBlock('y = x + 4')]]
+  }])
+  assert.deepEqual(parseMarkdown('```\n$$\nx\n$$\n```'), [{ kind: 'code', text: '$$\nx\n$$' }])
+})
+
+test('表格单元格里公式的竖线不拆列，金额照常拆列', () => {
+  const [table] = parseMarkdown('| 函数 | 价格 | 备注 |\n|---|---|---|\n| $f(x)=|x|$ | $5 | $10 |')
+  assert.equal(table.kind, 'table')
+  assert.deepEqual(table.rows[0], [[tex('f(x)=|x|')], ['$5'], ['$10']])
+})

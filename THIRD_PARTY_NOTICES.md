@@ -45,6 +45,7 @@ For Electron and Chromium component notices in packaged desktop distributions, s
 | **Nunito** | SIL OFL-1.1 | Copyright 2014 The Nunito Project Authors (`https://github.com/googlefonts/nunito`). |
 | **Lilita One** | SIL OFL-1.1 | Copyright (c) 2011 Juan Montoreano, with Reserved Font Name `Lilita One`. |
 | **Comic Shanns** | MIT | Copyright (c) 2018 Shannon Miwa; 2023 Jesus Gonzalez; 2023 Rodrigo Batista de Moraes; 2024 Fini Jastrow; 2024 Kyle Beechly. |
+| **KaTeX fonts** (`KaTeX_*`, bundled from the `katex` package into renderer assets for formulas in the agent panel) | MIT | Copyright (c) 2013-2020 Khan Academy and other contributors. |
 | **Liberation Sans** (`v1.05`, Excalidraw fallback) | GPL-2.0-with-font-exception | Digitized data (c) 2007 Ascender Corporation. Liberation is a trademark of Red Hat, Inc. Upstream source: `https://github.com/liberationfonts/liberation-fonts` (distributed unmodified via `@excalidraw/excalidraw`). |
 
 ---
