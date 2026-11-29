@@ -1,17 +1,23 @@
 // 真 Electron + 真 Fuxi 内核 + 本机 SSE 假供应商。仅写隔离目录，不调用外部模型。
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { createServer as createTcpServer } from 'node:net'
 import { execFile, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import {
+  createIsolatedHome,
+  resolveDebugPort,
+  snapshotUserHome,
+  verifyUserHomeUntouched
+} from './lib/e2e-harness.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const home = join(root, 'out', `agent-e2e-${randomUUID()}`)
-const output = join(root, 'out', 'e2e')
+const userHomeBefore = snapshotUserHome()
+const isolated = createIsolatedHome({ prefix: 'agent-e2e', baseDir: join(root, 'out') })
+const home = isolated.home
+const output = resolve(process.env.FLYINGDRAWS_E2E_OUT || join(root, 'out', 'e2e'))
 await mkdir(home, { recursive: true })
 await mkdir(output, { recursive: true })
 await mkdir(join(home, 'agent'), { recursive: true })
@@ -52,11 +58,10 @@ const provider = createServer(async (req, res) => {
 })
 await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
 const providerPort = provider.address().port
-const reservation = createTcpServer()
-await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
-const debugPort = reservation.address().port
-await new Promise(resolve => reservation.close(resolve))
-const env = { ...process.env, FLYINGDRAWS_HOME: relative(root, home), FLYINGDRAWS_DEBUG_PORT: String(debugPort), FLYINGDRAWS_TEST_HIDDEN: '1' }
+const debugPort = await resolveDebugPort()
+const relHome = relative(root, home)
+const homeEnv = relHome && !relHome.startsWith('..') && !isAbsolute(relHome) ? relHome : home
+const env = { ...process.env, FLYINGDRAWS_HOME: homeEnv, FLYINGDRAWS_DEBUG_PORT: String(debugPort), FLYINGDRAWS_TEST_HIDDEN: '1' }
 delete env.ELECTRON_RUN_AS_NODE
 const packaged = process.env.FLYINGDRAWS_E2E_APP
 const bridgeRoot = packaged ? join(dirname(packaged), 'resources', 'app') : root
@@ -302,7 +307,6 @@ try {
   ws?.close()
   provider.closeAllConnections()
   await new Promise(resolve => provider.close(resolve))
-  const relativeHome = relative(join(root, 'out'), home)
-  if (relativeHome.startsWith('..') || isAbsolute(relativeHome)) throw new Error('拒绝清理工作区外的测试目录')
-  await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  await isolated.cleanup()
+  verifyUserHomeUntouched(userHomeBefore)
 }

@@ -3,60 +3,48 @@
 // 用法（先 npm run build）：
 //   node scripts/e2e-draw.mjs
 //
-// 用 FLYINGDRAWS_HOME 把画板和连接信息都指到 out/e2e-home，
+// 用 FLYINGDRAWS_HOME（默认系统临时目录）把画板和连接信息隔离，
 // 不会碰用户的 ~/.flyingdraws，也不用先关掉用户开着的画布。
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import {
+  ROOT,
+  connectCdpPage,
+  createIsolatedHome,
+  createMcpClient,
+  delay as sleep,
+  killProcessTree,
+  readDaemonInfo,
+  resolveDebugPort,
+  snapshotUserHome,
+  stopElectron,
+  verifyUserHomeUntouched,
+  waitForHealthDown,
+  waitForPidExit
+} from './lib/e2e-harness.mjs'
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const sdk = (p) => pathToFileURL(join(ROOT, 'node_modules/@modelcontextprotocol/sdk/dist/esm', p)).href
-const { Client } = await import(sdk('client/index.js'))
-const { StdioClientTransport } = await import(sdk('client/stdio.js'))
-
-const HOME = join(ROOT, 'out', 'e2e-home')
-const OUT = join(ROOT, 'out', 'e2e')
-rmSync(HOME, { recursive: true, force: true })
-mkdirSync(HOME, { recursive: true })
+const userHomeBefore = snapshotUserHome()
+const isolated = createIsolatedHome({ prefix: 'flyingdraws-e2e-draw' })
+const HOME = isolated.home
+const OUT = resolve(process.env.FLYINGDRAWS_E2E_OUT || process.argv[2] || join(ROOT, 'out', 'e2e'))
 mkdirSync(OUT, { recursive: true })
 
-const DEBUG_PORT = 9334 // 隔离实例的 DevTools 端口，用来扮演用户点按钮
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const DEBUG_PORT = await resolveDebugPort() // 隔离实例的 DevTools 端口，用来扮演用户点按钮
+const openPages = new Set()
+
+async function killAndWaitDown(homeDir) {
+  const info = readDaemonInfo(homeDir)
+  if (!info?.pid) return null
+  await killProcessTree(info.pid)
+  await waitForPidExit(info.pid, 8000)
+  if (info.port) await waitForHealthDown(info.port, 8000)
+  return info.pid
+}
 
 // 连上画布窗口，返回几个扮演用户的动作
 async function connectPage() {
-  let page
-  for (let i = 0; i < 40 && !page; i++) {
-    try {
-      page = (await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json`)).json()).find((t) => t.type === 'page')
-    } catch {}
-    if (!page) await sleep(500)
-  }
-  if (!page) throw new Error('找不到画布窗口')
-  const ws = new WebSocket(page.webSocketDebuggerUrl)
-  await new Promise((r) => ws.addEventListener('open', r))
-  let cid = 0
-  const pending = new Map()
-  ws.addEventListener('message', (ev) => {
-    const m = JSON.parse(ev.data)
-    if (m.id && pending.has(m.id)) {
-      pending.get(m.id)(m)
-      pending.delete(m.id)
-    }
-  })
-  const cdp = (method, params = {}) =>
-    new Promise((res) => {
-      const i = ++cid
-      pending.set(i, res)
-      ws.send(JSON.stringify({ id: i, method, params }))
-    })
-  const js = async (e) => {
-    const reply = await cdp('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true })
-    if (reply.result?.exceptionDetails) {
-      throw new Error(reply.result.exceptionDetails.exception?.description || 'CDP Runtime.evaluate exception')
-    }
-    return reply.result?.result?.value
-  }
+  const cdpPage = await connectCdpPage(DEBUG_PORT, { timeoutMs: 20000, connectTimeoutMs: 20000 })
+  openPages.add(cdpPage)
   const waitFor = async (fn, ms = 10000) => {
     const end = Date.now() + ms
     while (Date.now() < end) {
@@ -67,24 +55,18 @@ async function connectPage() {
     return null
   }
   return {
-    bannerText: () => js(`document.querySelector('.fd-banner')?.innerText ?? null`),
-    waitForBanner: () => waitFor(() => js(`document.querySelector('.fd-banner')?.innerText ?? null`)),
-    waitForNoBanner: () => waitFor(() => js(`!document.querySelector('.fd-banner')`)),
+    bannerText: () => cdpPage.js(`document.querySelector('.fd-banner')?.innerText ?? null`),
+    waitForBanner: () => waitFor(() => cdpPage.js(`document.querySelector('.fd-banner')?.innerText ?? null`)),
+    waitForNoBanner: () => waitFor(() => cdpPage.js(`!document.querySelector('.fd-banner')`)),
     click: (label) =>
-      waitFor(
-        () =>
-          js(
-            `(() => { const b=[...document.querySelectorAll('button')].find(b=>!b.disabled&&b.textContent.trim()===${JSON.stringify(label)}); if(!b) return false; b.click(); return true })()`
-          ),
-        8000
-      ),
-    typeNote: async (t) => {
-      await js(`document.querySelector('.fd-banner-note')?.focus()`)
-      await cdp('Input.insertText', { text: t })
-    },
-    js,
-    screenshot: async (file) => writeFileSync(file, Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')),
-    close: () => ws.close()
+      cdpPage.click(label, { exact: true, timeout: 8000 }).catch(() => null),
+    typeNote: (t) => cdpPage.typeInto('.fd-banner-note', t),
+    js: cdpPage.js,
+    screenshot: cdpPage.screenshot,
+    close: () => {
+      openPages.delete(cdpPage)
+      cdpPage.close()
+    }
   }
 }
 
@@ -94,19 +76,21 @@ const check = (ok, label) => {
   if (!ok) failures += 1
 }
 
-const client = new Client({ name: 'flying-draws-e2e-draw', version: '0.0.1' })
-await client.connect(
-  new StdioClientTransport({
-    command: process.execPath,
-    args: [join(ROOT, 'out/bridge/index.js')],
-    env: { ...process.env, FLYINGDRAWS_HOME: HOME, FLYINGDRAWS_DEBUG_PORT: String(DEBUG_PORT) },
-    stderr: 'inherit'
-  })
-)
-const call = (name, args = {}) => client.callTool({ name, arguments: args }, undefined, { timeout: 120000 })
-const textOf = (res) => res.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n')
+let mcp1 = null
+let call
+let textOf
 
 try {
+  mcp1 = await createMcpClient({
+    name: 'flying-draws-e2e-draw',
+    version: '0.0.1',
+    home: HOME,
+    debugPort: DEBUG_PORT,
+    stderr: 'inherit'
+  })
+  const { client } = mcp1
+  call = mcp1.call
+  textOf = mcp1.textOf
   const tools = (await client.listTools()).tools.map((t) => t.name)
   const expectedTools = [
     'canvas_open',
@@ -469,7 +453,11 @@ try {
   )
   const pB = textOf(await call('canvas_propose', { question: '（自动测试）提议乙：要不要加重试？', ops: [{ op: 'add_node', id: 'retry', label: '重试三次' }] }))
   const [reqA, reqB] = [pA, pB].map((t) => t.match(/req_\w+/)?.[0])
-  const bannerA = (await user.waitForBanner()) ?? ''
+  let bannerA = ''
+  await until(async () => {
+    bannerA = (await user.bannerText()) ?? ''
+    return /提议甲/.test(bannerA) && /后面还有 1 个请求/.test(bannerA)
+  })
   check(/提议甲/.test(bannerA) && /后面还有 1 个请求/.test(bannerA), '两个提议排队：横幅先问第一个，并写明后面还有 1 个')
 
   // 扮演用户直接改画布：把「发告警」往下拖、改成「发短信」，再自己画一个框
@@ -503,14 +491,16 @@ try {
   const boardA = rA.slice(rA.indexOf('画板「')) // 只看画布描述那一段，前面的改动说明里本来就会提到旧文字
   check(/「发短信」矩形【agent 画的】/.test(boardA) && !/发告警/.test(boardA), '接受后画布上是用户改过的样子')
 
-  const bannerB = (await user.waitForBanner()) ?? ''
+  let bannerB = ''
+  await until(async () => {
+    bannerB = (await user.bannerText()) ?? ''
+    return /提议乙/.test(bannerB) && !/后面还有/.test(bannerB)
+  })
   check(/提议乙/.test(bannerB) && !/后面还有/.test(bannerB), '处理完第一个，横幅接着问第二个')
 
   // 第四次：提议还没处理，应用被强杀后重启
   user.close()
-  const oldPid = JSON.parse(readFileSync(join(HOME, 'daemon.json'), 'utf8')).pid
-  process.kill(oldPid)
-  await sleep(1500)
+  const oldPid = await killAndWaitDown(HOME)
   const afterRestart = textOf(await call('canvas_wait', { request_id: reqB, timeout_s: 3, image: 'never' }))
   const newPid = JSON.parse(readFileSync(join(HOME, 'daemon.json'), 'utf8')).pid
   check(newPid !== oldPid && /has not sent anything yet/.test(afterRestart), '应用重启后，原来的 request_id 还认得（不是 unknown_request）')
@@ -526,8 +516,15 @@ try {
   check(/ACCEPTED/.test(rB) && /「重试三次」矩形【agent 画的】/.test(rB), '重启后照样能接受提议')
   // 提议乙画上去之后，用户才加了那个框，所以对乙来说它也是"后来加的"；乙本身没被改
   check(/自己加了：节点一个没有文字的图形/.test(rB) && !/把节点|删掉了/.test(rB), '重启后底稿还在：改动对比照常工作')
-  const pendingFile = JSON.parse(readFileSync(join(HOME, 'pending.json'), 'utf8'))
-  check(Object.keys(pendingFile.boards ?? {}).length === 0, '处理完后，存盘的待处理请求清空了')
+  const pendingCleared = await until(() => {
+    try {
+      const pendingFile = JSON.parse(readFileSync(join(HOME, 'pending.json'), 'utf8'))
+      return Object.keys(pendingFile.boards ?? {}).length === 0
+    } catch {
+      return false
+    }
+  })
+  check(pendingCleared, '处理完后，存盘的待处理请求清空了')
 
   // 第五次：多画板新建、切换与隔离
   const listed1 = textOf(await call('canvas_list'))
@@ -589,10 +586,8 @@ try {
     '未取走的收件箱消息已经写入 pending.json'
   )
 
-  const pidBeforeInboxRestart = JSON.parse(readFileSync(join(HOME, 'daemon.json'), 'utf8')).pid
   user2.close()
-  process.kill(pidBeforeInboxRestart)
-  await sleep(1500)
+  await killAndWaitDown(HOME)
   await call('canvas_open')
   const user3 = await connectPage()
   const waitingAfterRestart = await until(
@@ -682,16 +677,14 @@ try {
   // 第八次：多席位联手作画、动态席位配色/筛选与 canvas_pass 递画笔
   await call('canvas_open', { board: 'collab', title: '联手作画' })
   await sleep(300)
-  const client2 = new Client({ name: 'flying-draws-e2e-peer', version: '0.0.1' })
-  await client2.connect(
-    new StdioClientTransport({
-      command: process.execPath,
-      args: [join(ROOT, 'out/bridge/index.js')],
-      env: { ...process.env, FLYINGDRAWS_HOME: HOME, FLYINGDRAWS_DEBUG_PORT: String(DEBUG_PORT) },
-      stderr: 'inherit'
-    })
-  )
-  const call2 = (name, args = {}) => client2.callTool({ name, arguments: args }, undefined, { timeout: 120000 })
+  const mcp2 = await createMcpClient({
+    name: 'flying-draws-e2e-peer',
+    version: '0.0.1',
+    home: HOME,
+    debugPort: DEBUG_PORT,
+    stderr: 'inherit'
+  })
+  const { client: client2, call: call2 } = mcp2
   try {
     // 还没落笔前，先读一次画布声明席位，状态栏应该立刻显示两个在线席位
     await call('canvas_read', { board: 'collab', as: '前端', image: 'never' })
@@ -827,8 +820,10 @@ try {
 
     // 等一块不存在的画板不会无声地一直等：直接报错，并带上数据目录，方便发现连错了实例
     const missingBoard = textOf(await call2('canvas_wait', { board: 'no-such-board-e2e', as: '后端', timeout_s: 3, image: 'never' }))
+    const escapedHome = HOME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const missingBoardRe = new RegExp(`does not exist in the canvas whose data directory is .*${escapedHome}`, process.platform === 'win32' ? 'i' : '')
     check(
-      /does not exist in the canvas whose data directory is .*e2e-home/.test(missingBoard),
+      missingBoardRe.test(missingBoard),
       'canvas_wait 等一块不存在的画板时直接报错并说明数据目录'
     )
   } finally {
@@ -1599,11 +1594,14 @@ try {
 
   user3.close()
 } finally {
-  await client.close()
-  // 关掉测试开的那个画布实例
-  try {
-    process.kill(JSON.parse(readFileSync(join(HOME, 'daemon.json'), 'utf8')).pid)
-  } catch {}
+  for (const page of [...openPages]) {
+    try { page.close() } catch {}
+  }
+  openPages.clear()
+  await mcp1?.close().catch(() => {})
+  await stopElectron({ home: HOME })
+  await isolated.cleanup()
+  verifyUserHomeUntouched(userHomeBefore)
 }
 console.log(`\n${failures ? `✖ ${failures} 项失败` : '✔ 全部通过'}，截图在 ${join(OUT, 'draw.png')}`)
 process.exit(failures ? 1 : 0)

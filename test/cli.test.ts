@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path'
 import { before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
+import { collectScriptFiles, extractRuntimeDependencies, nextKeepOldPath } from '../scripts/package-desktop.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const BRIDGE_JS = join(ROOT, 'out', 'bridge', 'index.js')
@@ -71,6 +72,13 @@ test('CLI setup / config 输出各主流客户端可复制配置且路径斜杠�
   assert.equal(codexRes.status, 0)
   assert.ok(codexRes.stdout.includes(`codex mcp add flying-draws -- node "${BRIDGE_POSIX}"`))
   assert.ok(codexRes.stdout.includes('[mcp_servers.flying-draws]'))
+
+  const fakeExe = join(ROOT, 'Flying draws.exe').replace(/\\/g, '/')
+  const codexEnvRes = runBridge(['setup', 'codex'], { FLYINGDRAWS_APP: fakeExe })
+  assert.equal(codexEnvRes.status, 0)
+  assert.ok(codexEnvRes.stdout.includes(`codex mcp add --env FLYINGDRAWS_APP="${fakeExe}" flying-draws -- node "${BRIDGE_POSIX}"`))
+  assert.ok(codexEnvRes.stdout.includes('[mcp_servers.flying-draws.env]'))
+  assert.ok(codexEnvRes.stdout.includes(`FLYINGDRAWS_APP = "${fakeExe}"`))
 
   for (const client of ['cursor', 'antigravity'] as const) {
     const jsonRes = runBridge(['setup', client, '--json'], { FLYINGDRAWS_APP: '' })
@@ -215,6 +223,23 @@ test('CLI call：校验参数、列出工具；对在线画布调用工具时转
     assert.ok(wait, '没有收到 /wait 请求')
     assert.equal(wait.as, 'Cursor')
     assert.equal(wait.agent, 'cursor-cli')
+
+    const hitsBeforeBadAddText = seen.length
+    for (const toolName of ['canvas_draw', 'canvas_propose'] as const) {
+      for (const badAddText of [
+        { op: 'add_text', text: '   ' },
+        { op: 'add_text', text: 'hi', x: 10 },
+        { op: 'add_text', text: 'hi', y: 20 }
+      ]) {
+        const payload = JSON.stringify({
+          ...(toolName === 'canvas_propose' ? { question: 'confirm' } : {}),
+          ops: [badAddText]
+        })
+        const badRes = await runBridgeAsync(['call', toolName, payload], { FLYINGDRAWS_HOME: tempHome })
+        assert.equal(badRes.status, 1, `CLI call ${toolName} must fail for ${JSON.stringify(badAddText)}`)
+      }
+    }
+    assert.equal(seen.length, hitsBeforeBadAddText, 'CLI call must reject invalid add_text before daemon')
   } finally {
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
     rmSync(tempHome, { recursive: true, force: true })
@@ -316,6 +341,69 @@ test('package-desktop.mjs 参数校验拒绝冲突与未知参数', () => {
   })
   assert.notEqual(unknown.status, 0)
   assert.match(unknown.stderr, /未知参数/)
+})
+
+test('package-desktop.mjs 递归扫描脚本、静态 import/export 与 require 依赖及 --keep-old 防冲突命名', async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'flyingdraws-pkg-helpers-'))
+  try {
+    // 1. collectScriptFiles 递归收集 .js/.mjs/.cjs，跳过非脚本文件
+    const dirA = join(tempDir, 'main', 'chunks')
+    const dirB = join(tempDir, 'bridge')
+    mkdirSync(dirA, { recursive: true })
+    mkdirSync(dirB, { recursive: true })
+    writeFileSync(join(tempDir, 'main', 'index.js'), 'require("koffi")', 'utf8')
+    writeFileSync(join(dirA, 'worker.mjs'), 'import { z } from "zod"', 'utf8')
+    writeFileSync(join(dirB, 'helper.cjs'), 'require("@modelcontextprotocol/sdk/server/mcp.js")', 'utf8')
+    writeFileSync(join(dirA, 'ignore.map'), '{}', 'utf8')
+
+    const found = await collectScriptFiles([join(tempDir, 'main'), dirB])
+    assert.deepEqual(
+      found.map((p) => p.slice(tempDir.length + 1).replace(/\\/g, '/')),
+      ['bridge/helper.cjs', 'main/chunks/worker.mjs', 'main/index.js']
+    )
+
+    // 2. extractRuntimeDependencies 覆盖 require / 静态 import / export from / 作用域包，过滤内置与相对路径
+    const deps = extractRuntimeDependencies([
+      `
+      const a = require("koffi");
+      const b = require('electron');
+      const c = require('node:fs');
+      const d = require('fs/promises');
+      const e = require('./local.js');
+      import x from 'lodash-es/debounce';
+      import { McpServer, Stdio } from "@modelcontextprotocol/sdk/server/mcp.js";
+      import{foo}from"@scope/pkg/sub";
+      import "side-effect-pkg";
+      import * as ns from 'yaml';
+      export { bar } from 'zod/v4';
+      export * from '@dagrejs/dagre';
+      `
+    ])
+    assert.deepEqual(deps, [
+      '@dagrejs/dagre',
+      '@modelcontextprotocol/sdk',
+      '@scope/pkg',
+      'koffi',
+      'lodash-es',
+      'side-effect-pkg',
+      'yaml',
+      'zod'
+    ])
+
+    // 3. nextKeepOldPath 使用 YYYYMMDD-HHMMSS 并在同秒撞名时自动追加 -2、-3
+    const dest = join(tempDir, 'Flying-draws-win32-x64')
+    const stamp = new Date(2026, 10, 27, 9, 5, 3) // 2026-11-27 09:05:03
+    const baseKept = nextKeepOldPath(dest, stamp)
+    assert.equal(baseKept, `${dest}-prev-20261127-090503`)
+    mkdirSync(baseKept)
+    const secondKept = nextKeepOldPath(dest, stamp)
+    assert.equal(secondKept, `${dest}-prev-20261127-090503-2`)
+    mkdirSync(secondKept)
+    const thirdKept = nextKeepOldPath(dest, stamp)
+    assert.equal(thirdKept, `${dest}-prev-20261127-090503-3`)
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
 })
 
 test('fetch-fuxi.mjs 支持解压校验 SHA-256、幂等跳过、篡改拒绝与离线优雅降级', async () => {
