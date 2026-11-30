@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true
+  },
+  "include": ["test/**/*.ts", "src/renderer/src/env.d.ts", "src/renderer/src/assets.d.ts"]
+}

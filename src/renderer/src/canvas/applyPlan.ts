@@ -1,8 +1,8 @@
 // 把主进程算好的绘图计划落到 Excalidraw 场景上。
 import { flushSync } from 'react-dom'
 import { CaptureUpdateAction, convertToExcalidrawElements, newElementWith } from '@excalidraw/excalidraw'
-import { AUTO_TEXT_MAX_W, containerWidthFor, exitPoint, polylineMidpoint, type ShapeBox } from '../../../main/geometry'
-import type { DrawPlan, PlannedMove, PlannedReroute } from '../../../main/ops'
+import { AUTO_TEXT_MAX_W, containerWidthFor, exitPoint, polylineMidpoint, type ShapeBox } from '../../../shared/geometry'
+import type { DrawPlan, PlannedMove, PlannedReroute } from '../../../shared/canvasPlan'
 import { type Api, type HiddenMap, type AuthorFilter, type SkeletonList, type SceneEl, type Loose, patch } from './types'
 import { unmaskElements, elementBox, snapshot, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, userIsBusy, showElements, AGENT_COLOR, PROPOSAL_OPACITY } from './scene'
 import { extractSeats, isDynamicSeats, applyAuthorFilter } from './filters'

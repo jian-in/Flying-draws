@@ -1,7 +1,7 @@
 import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { resetExcalidrawStub } from './helpers/excalidrawStub.ts'
-import type { PendingChanges } from '../src/main/ops.ts'
+import type { PendingChanges } from '../src/shared/canvasPlan.ts'
 import type { Api, HiddenMap, SceneEl } from '../src/renderer/src/canvas/types.ts'
 
 const { GHOST_NUDGE_THRESHOLD, nudgeWords, resolveProposal } = await import('../src/renderer/src/canvas/proposal.ts')
@@ -97,12 +97,12 @@ test('resolveProposal (accept=true): 处理局部否决、落点微调阈值、�
       { id: 'N2', kind: 'node', targetKey: 'n2', elementIds: ['n2'], dx: 150, dy: 0, fromBbox: { x: 50, y: 200, w: 100, h: 60 }, toBbox: { x: 200, y: 200, w: 100, h: 60 } }
     ],
     markers: [
-      { frameId: 'mk1', noteId: 'mkn1', x: 50, y: 50, w: 100, h: 60, tone: 'change', note: '移', targets: ['n1'], summary: '移动「N1」' },
-      { frameId: 'mk2', noteId: 'mkn2', x: 50, y: 200, w: 100, h: 60, tone: 'change', note: '移', targets: ['n2'], summary: '移动「N2」' }
+      { frameId: 'mk1', targets: ['n1'], summary: '移动「N1」' },
+      { frameId: 'mk2', targets: ['n2'], summary: '移动「N2」' }
     ],
     moveGhosts: [
-      { ghostId: 'gh1', frameId: 'mk1', targetKey: 'n1', elementIds: ['n1'], x: 200, y: 50, w: 100, h: 60, dx: 150, dy: 0, label: '移到这里', summary: '移动「N1」' },
-      { ghostId: 'gh2', frameId: 'mk2', targetKey: 'n2', elementIds: ['n2'], x: 200, y: 200, w: 100, h: 60, dx: 150, dy: 0, label: '移到这里', summary: '移动「N2」' }
+      { ghostId: 'gh1', frameId: 'mk1', targetKey: 'n1', elementIds: ['n1'], x: 200, y: 50, dx: 150, dy: 0, summary: '移动「N1」' },
+      { ghostId: 'gh2', frameId: 'mk2', targetKey: 'n2', elementIds: ['n2'], x: 200, y: 200, dx: 150, dy: 0, summary: '移动「N2」' }
     ]
   }
 
@@ -153,12 +153,12 @@ test('resolveProposal (accept=true, 无 moveGhosts / ghostId 被删 / 小于阈�
       deletes: [],
       moves: [],
       markers: [
-        { frameId: 'mk1', noteId: 'n_mk1', x: 10, y: 10, w: 100, h: 60, tone: 'change', note: '移', targets: ['n1'], summary: '移动「N1」' },
-        { frameId: 'mk2', noteId: 'n_mk2', x: 10, y: 120, w: 100, h: 60, tone: 'change', note: '移', targets: ['n2'], summary: '移动「N2」' }
+        { frameId: 'mk1', targets: ['n1'], summary: '移动「N1」' },
+        { frameId: 'mk2', targets: ['n2'], summary: '移动「N2」' }
       ],
       moveGhosts: [
-        { ghostId: 'gh1', frameId: 'mk1', targetKey: 'n1', elementIds: ['n1'], x: 110, y: 10, w: 100, h: 60, dx: 100, dy: 0, label: '移', summary: '移动「N1」' },
-        { ghostId: 'gh2_missing', frameId: 'mk2', targetKey: 'n2', elementIds: ['n2'], x: 110, y: 120, w: 100, h: 60, dx: 100, dy: 0, label: '移', summary: '移动「N2」' }
+        { ghostId: 'gh1', frameId: 'mk1', targetKey: 'n1', elementIds: ['n1'], x: 110, y: 10, dx: 100, dy: 0, summary: '移动「N1」' },
+        { ghostId: 'gh2_missing', frameId: 'mk2', targetKey: 'n2', elementIds: ['n2'], x: 110, y: 120, dx: 100, dy: 0, summary: '移动「N2」' }
       ]
     },
     new Map()

@@ -4,6 +4,9 @@
 import { createHash } from 'node:crypto'
 import { parseImageBytesSize, parseSvgTextSize } from './imageSize.ts'
 import { OpsError, type AddImageOp, type AddMathOp, type DrawOp, type ImageSource } from './ops.ts'
+import type { MathRenderer, MathRenderRequest, MathRenderResult } from '../shared/canvasPlan.ts'
+
+export type { MathRenderer, MathRenderRequest, MathRenderResult }
 
 export const MAX_IMAGE_BYTES = 3 * 1024 * 1024 // 单张图片解码后的大小上限
 export const MAX_MATH_PER_CALL = 60
@@ -14,17 +17,6 @@ export const DEFAULT_MATH_COLOR = '#1e1e1e'
 
 const COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
-
-export interface MathRenderRequest {
-  latex: string
-  display: boolean
-  fontSize: number
-  color: string
-}
-
-// width / height 是画布上的显示尺寸；dataURL 是按更高倍率栅格化的 PNG
-export type MathRenderResult = { ok: true; dataURL: string; width: number; height: number } | { ok: false; error: string }
-export type MathRenderer = (items: MathRenderRequest[]) => Promise<MathRenderResult[]>
 
 const fileIdOf = (dataURL: string): string => createHash('sha1').update(dataURL).digest('hex')
 

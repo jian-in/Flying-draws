@@ -1,4 +1,11 @@
-// 主进程排版和页面改样式都要用的几何小工具。纯函数，不依赖别的模块（页面也会打包它）。
+// 主进程排版和页面改样式都要用的几何小工具。纯函数，零外部依赖，主进程与渲染进程共用。
+
+export interface Bbox {
+  x: number
+  y: number
+  w: number
+  h: number
+}
 
 export interface ShapeBox {
   x: number

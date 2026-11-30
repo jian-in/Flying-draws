@@ -6,7 +6,7 @@ import {
   containerWidthFor,
   exitPoint,
   polylineMidpoint
-} from '../src/main/geometry.ts'
+} from '../src/shared/geometry.ts'
 
 test('containerWidthFor 与 containerHeightFor 按形状内切留白系数计算', () => {
   assert.equal(AUTO_TEXT_MAX_W, 320)

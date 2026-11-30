@@ -346,7 +346,7 @@ test('Fuxi 内核意外断开：已显示的半句回复并入正文，先落盘
   assert.match(run.reply, /已经显示的半句回复/, '已显示的回复并入正文')
   assert.equal(run.draft, '')
   assert.ok(diskAtRelease, '收到了放开任务的状态通知')
-  const saved = diskAtRelease!.flatMap(item => item.runs).find(r => r.id === runId)!
+  const saved = (diskAtRelease as AgentWorkItem[]).flatMap(item => item.runs).find(r => r.id === runId)!
   assert.equal(saved.status, 'interrupted', '放开任务时磁盘上已经是最终记录')
   assert.match(saved.reply, /已经显示的半句回复/)
 })

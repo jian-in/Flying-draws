@@ -2,13 +2,9 @@
 // 纯函数，不依赖 Electron，可以直接用 node --test 测试。
 import { parseImageHeaderSize } from './imageSize.ts'
 import type { ImageSourceMeta } from '../shared/agent.ts'
+import type { Bbox } from '../shared/geometry.ts'
 
-export interface Bbox {
-  x: number
-  y: number
-  w: number
-  h: number
-}
+export type { Bbox }
 
 export interface SceneFile {
   mimeType?: string
@@ -51,6 +47,7 @@ export interface SceneElement {
     flyingdraws?: {
       author?: string
       layer?: string
+      proposal?: string
       agent?: string
       seat?: boolean
       color?: string

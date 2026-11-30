@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentService, canvasPrompt, reviewContext } from '../src/main/agent.ts'
-import { mapAnnotationsToImage, planImageLineage, type LineageCanvasElement } from '../src/main/lineage.ts'
+import { mapAnnotationsToImage, planImageLineage, type LineageCanvasElement } from '../src/shared/lineage.ts'
 import { isMarker } from '../src/main/semantic.ts'
 import { pickCompareImage, resolveVisualStatus, type AgentResultImage, type AgentWorkItem, type ImageRegionAnnotation } from '../src/shared/agent.ts'
 

@@ -13,8 +13,8 @@ function rect(x: number, y: number, w = 100, h = 60, extra: Partial<SceneElement
 function label(container: SceneElement, text: string): SceneElement {
   return { id: `t${++seq}`, type: 'text', x: container.x + 10, y: container.y + 10, width: 50, height: 20, text, containerId: container.id }
 }
-function text(x: number, y: number, t: string): SceneElement {
-  return { id: `t${++seq}`, type: 'text', x, y, width: 80, height: 20, text: t, containerId: null }
+function text(x: number, y: number, t: string, extra: Partial<SceneElement> = {}): SceneElement {
+  return { id: `t${++seq}`, type: 'text', x, y, width: 80, height: 20, text: t, containerId: null, ...extra }
 }
 function arrow(from: [number, number], to: [number, number], extra: Partial<SceneElement> = {}): SceneElement {
   return {

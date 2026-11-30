@@ -148,7 +148,6 @@ async function healthy(info: DaemonInfo | null): Promise<boolean> {
 function tryResolveElectron(): string | null {
   try {
     // 在 Node 里加载 electron 包拿到的是 Electron 可执行文件的路径
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const electronPath = require('electron') as unknown
     if (typeof electronPath === 'string' && electronPath && existsSync(electronPath)) {
       return electronPath

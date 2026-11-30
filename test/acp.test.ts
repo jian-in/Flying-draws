@@ -1054,7 +1054,7 @@ test('ACP 中途退出：已收到的回复保留并落盘，本轮改动快照�
 
   // 放开任务那一刻，磁盘上的记录里已经有这句回复和改动（重新打开记录、应用异常退出都不会丢）
   assert.ok(diskAtRelease, '收到了放开任务的状态通知')
-  const savedRun = diskAtRelease!.flatMap(item => item.runs).find(r => r.id === run.id)!
+  const savedRun = (diskAtRelease as AgentWorkItem[]).flatMap(item => item.runs).find(r => r.id === run.id)!
   assert.equal(savedRun.status, 'interrupted')
   assert.match(savedRun.reply, /已写入中断前的文件/)
   assert.ok(savedRun.roundChanges)

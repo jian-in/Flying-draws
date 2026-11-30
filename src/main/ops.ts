@@ -8,419 +8,89 @@
 // 已有元素只在收到 move 指令时平移。
 import dagre from '@dagrejs/dagre'
 // 带 .ts 后缀：单元测试是用 node 直接跑这些文件的，node 不会自己补后缀
-import { AUTO_TEXT_MAX_W, containerHeightFor, containerWidthFor, exitPoint, type ShapeBox } from './geometry.ts'
-import { bboxOf, buildGraph, summarize, type Bbox, type SceneElement, type SceneFile, type SemanticGraph } from './semantic.ts'
+import { AUTO_TEXT_MAX_W, containerHeightFor, containerWidthFor, exitPoint, type Bbox, type ShapeBox } from '../shared/geometry.ts'
+import type {
+  AddImageOp,
+  AddMathOp,
+  Direction,
+  DrawOp,
+  DrawPlan,
+  ImagePlacement,
+  ImageSource,
+  MoveSide,
+  NodeShape,
+  PendingChanges,
+  PlannedEdge,
+  PlannedImage,
+  PlannedLine,
+  PlannedMarker,
+  PlannedMove,
+  PlannedMoveGhost,
+  PlannedNode,
+  PlannedReroute,
+  PlannedStyle,
+  PlannedText,
+  StyleProps,
+  TraceElement,
+  TraceImageOp
+} from '../shared/canvasPlan.ts'
+import { bboxOf, type SceneElement, type SemanticGraph } from './semantic.ts'
+import {
+  SHORT_ID_RE,
+  abortError,
+  collectShortIdRefs,
+  createWriteSerializer,
+  describeSceneData,
+  elementFingerprints,
+  rebaseOps,
+  throwIfAborted,
+  unrecordedShortIdConflictMessage,
+  type FingerprintElement,
+  type SceneDescribeInput
+} from './opsRebase.ts'
+import { toProposalPlan } from './opsProposal.ts'
 
-export interface FingerprintElement extends SceneElement {
-  version?: number
-  boundElements?: readonly { id: string; type: string }[] | null
-  strokeColor?: string
-  backgroundColor?: string
-  fillStyle?: string
-  strokeStyle?: string
-  strokeWidth?: number
-  opacity?: number
-  roughness?: number
-  roundness?: { type: number; value?: number } | null
-  locked?: boolean
-  link?: string | null
-  fontSize?: number
-  fontFamily?: number
-  lineHeight?: number
-  textAlign?: string
-  verticalAlign?: string
-  autoResize?: boolean
-  originalText?: string
-  pressures?: readonly number[]
-  simulatePressure?: boolean
+export type {
+  AddImageOp,
+  AddMathOp,
+  Direction,
+  DrawOp,
+  DrawPlan,
+  FingerprintElement,
+  ImagePlacement,
+  ImageSource,
+  MoveSide,
+  NodeShape,
+  PendingChanges,
+  PlannedEdge,
+  PlannedImage,
+  PlannedLine,
+  PlannedMarker,
+  PlannedMove,
+  PlannedMoveGhost,
+  PlannedNode,
+  PlannedReroute,
+  PlannedStyle,
+  PlannedText,
+  SceneDescribeInput,
+  StyleProps,
+  TraceElement,
+  TraceImageOp
 }
 
-const textFingerprint = (text: FingerprintElement | undefined) => text ? [
-  text.text, text.originalText, text.strokeColor, text.opacity, text.fontSize, text.fontFamily,
-  text.lineHeight, text.textAlign, text.verticalAlign, text.autoResize
-] : null
-
-/**
- * 计算每个元素的冲突检测指纹。
- * - 普通元素使用实际内容、几何和样式，提议连线增删反向绑定时不会造成冲突；
- * - 已绑定到节点的箭头（startBinding / endBinding）：拖动或缩放端点节点时 Excalidraw 会连带递增箭头及其文字坐标的 version，
- *   但箭头的连接关系、折点数、文字内容与样式并未被改动，不应误判冲突；真改了连线文字、样式、方向、折点或自由端坐标时指纹仍会变化。
- */
-export function elementFingerprints(elements: readonly FingerprintElement[]): Map<string, string> {
-  const boundTextByContainer = new Map<string, FingerprintElement>()
-  for (const el of elements) {
-    if (!el.isDeleted && el.type === 'text' && el.containerId) {
-      boundTextByContainer.set(el.containerId, el)
-    }
-  }
-  const out = new Map<string, string>()
-  for (const el of elements) {
-    if (el.isDeleted) continue
-    const bt = boundTextByContainer.get(el.id)
-    if (el.type === 'arrow' && (el.startBinding || el.endBinding)) {
-      const pts = el.points && el.points.length >= 2 ? el.points : ([[0, 0], [el.width, el.height]] as const)
-      const first = pts[0]
-      const last = pts[pts.length - 1]
-      const freeStart = el.startBinding ? '' : `${Math.round(el.x + first[0])},${Math.round(el.y + first[1])}`
-      const freeEnd = el.endBinding ? '' : `${Math.round(el.x + last[0])},${Math.round(el.y + last[1])}`
-      const labelSig = bt ? `${bt.text ?? ''}\0${bt.strokeColor ?? ''}\0${bt.fontSize ?? ''}` : ''
-      out.set(
-        el.id,
-        [
-          'bound-arrow',
-          el.startBinding?.elementId ?? '',
-          el.endBinding?.elementId ?? '',
-          el.startArrowhead ?? '',
-          el.endArrowhead ?? '',
-          pts.length,
-          freeStart,
-          freeEnd,
-          el.strokeColor ?? '',
-          el.strokeStyle ?? '',
-          el.strokeWidth ?? '',
-          el.opacity ?? '',
-          el.customData?.flyingdraws?.layer ?? '',
-          labelSig
-        ].join('|')
-      )
-    } else {
-      const crop = el.crop
-      out.set(el.id, JSON.stringify([
-        el.type, el.x, el.y, el.width, el.height, el.angle ?? 0,
-        el.strokeColor, el.backgroundColor, el.fillStyle, el.strokeStyle, el.strokeWidth, el.opacity,
-        el.roughness, el.roundness?.type, el.roundness?.value, el.locked, el.link,
-        el.name, el.groupIds, el.frameId, el.containerId, el.fileId, el.scale,
-        crop && [crop.x, crop.y, crop.width, crop.height, crop.naturalWidth, crop.naturalHeight],
-        el.startArrowhead, el.endArrowhead, el.points, el.pressures, el.simulatePressure,
-        el.customData?.flyingdraws?.layer, textFingerprint(el.type === 'text' ? el : undefined), textFingerprint(bt)
-      ]))
-    }
-  }
-  return out
+export {
+  abortError,
+  collectShortIdRefs,
+  createWriteSerializer,
+  describeSceneData,
+  elementFingerprints,
+  rebaseOps,
+  throwIfAborted,
+  toProposalPlan,
+  unrecordedShortIdConflictMessage
 }
-
-export type NodeShape = 'rectangle' | 'ellipse' | 'diamond'
-export type Direction = 'right' | 'down'
-export type MoveSide = 'right' | 'left' | 'below' | 'above'
-
-export interface StyleProps {
-  color?: string // 线条和文字的颜色
-  fill?: string // 填充色，只对节点有用；"transparent" 表示不填充
-  shape?: NodeShape // 只对节点有用
-  width?: number // 只对节点有用；中心不动
-  height?: number
-}
-
-export type DrawOp =
-  | { op: 'add_node'; id: string; label?: string; shape?: NodeShape; x?: number; y?: number }
-  | { op: 'add_edge'; from: string; to: string; label?: string }
-  | { op: 'add_text'; text: string; near?: string; x?: number; y?: number }
-  // 下面这些会改动已有元素
-  | { op: 'move'; id: string; x?: number; y?: number; dx?: number; dy?: number; near?: string; side?: MoveSide; gap?: number }
-  | { op: 'update_node'; id: string; label: string }
-  | { op: 'delete_node'; id: string }
-  | { op: 'update_edge'; from: string; to: string; label: string }
-  | { op: 'delete_edge'; from: string; to: string }
-  | { op: 'update_text'; id: string; text: string } // 独立文字（T1 这类编号）
-  | { op: 'delete_text'; id: string }
-  | { op: 'delete_strokes'; id: string } // 一组手写或一笔手绘（S1 这类编号）
-  | ({ op: 'set_style'; id?: string; from?: string; to?: string } & StyleProps) // id 是节点、文字或手绘；from + to 指一条连线
-  | TraceImageOp
-  | AddImageOp
-  | AddMathOp
-
-// 图片和公式放哪：x + y 给左上角；或者 near 贴着一个元素放（side 默认 below，gap 默认 24，
-// 放在下面时和它左对齐、放在旁边时和它顶对齐）；都不给就跟在这批新文字后面往下排。
-export interface ImagePlacement {
-  x?: number
-  y?: number
-  near?: string
-  side?: MoveSide
-  gap?: number
-}
-
-// 解析好的图片数据（由 imageOps.ts 的 resolveImageOps 产出）。w / h 是没指定宽高时画布上的默认尺寸
-export interface ImageSource {
-  dataURL: string
-  mimeType: string
-  fileId: string
-  w: number
-  h: number
-  math?: string // 由 add_math 排出来的公式图片：记下 LaTeX 原文，读画布时照原样给 agent
-}
-
-// svg / data 是 agent 给的原始内容，resolveImageOps 换成 source 之后 planOps 才用
-export interface AddImageOp extends ImagePlacement {
-  op: 'add_image'
-  id?: string // 给这张图起的名字，同一批后面的 add_image / add_math 可以用 near 贴着它放
-  svg?: string
-  data?: string
-  mime_type?: string
-  width?: number
-  height?: number
-  source?: ImageSource
-}
-
-export interface AddMathOp extends ImagePlacement {
-  op: 'add_math'
-  id?: string
-  latex: string
-  display?: boolean
-  font_size?: number
-  color?: string
-}
-
-// 照着画布上的一张图（I1 这类编号），把图里的方框、文字、线条转成可编辑元素。
-// 坐标都在 space 这个坐标系里（通常就是原图的像素尺寸），由这里按比例换算到画布上，agent 不用算画布坐标。
-export interface TraceImageOp {
-  op: 'trace_image'
-  image: string // I1 这类编号，或图片元素的稳定 id
-  space: { w: number; h: number }
-  place?: 'beside' | 'over' // beside（默认）：画在原图旁边的空位，大小和原图一样；over：直接叠在原图上
-  elements: TraceElement[]
-}
-
-export type TraceElement =
-  | { kind: 'box'; id?: string; x: number; y: number; w: number; h: number; shape?: NodeShape; label?: string; color?: string; fill?: string; font_size?: number }
-  | { kind: 'text'; x: number; y: number; text: string; color?: string; font_size?: number }
-  | { kind: 'line'; points: [number, number][]; arrow?: 'none' | 'end' | 'start' | 'both'; color?: string; dashed?: boolean; from?: string; to?: string }
 
 export const MODIFY_OPS = ['move', 'update_node', 'delete_node', 'update_edge', 'delete_edge', 'update_text', 'delete_text', 'delete_strokes', 'set_style']
-
-export interface PlannedNode {
-  key: string // agent 在 ops 里起的名字
-  elementId: string
-  shape: NodeShape
-  label: string | null
-  x: number
-  y: number
-  w: number
-  h: number
-  // 下面几项只有照图还原（trace_image）的元素才有：保留原图的颜色和字号，不换成席位颜色
-  traced?: true
-  color?: string
-  fill?: string
-  fontSize?: number
-}
-
-export interface PlannedEdge {
-  elementId: string
-  fromElementId: string
-  toElementId: string
-  label: string | null
-  x: number // 起点
-  y: number
-  points: [number, number][] // 相对起点的折线，第一个点是 [0, 0]；超过两个点说明绕开了别的节点
-}
-
-export interface PlannedText {
-  elementId: string
-  text: string
-  x: number
-  y: number
-  traced?: true
-  color?: string
-  fontSize?: number
-}
-
-// 照图还原出来的线条或箭头：不一定连着节点。from/to 给了就绑到对应的方框上，拖方框时线会跟着走。
-export interface PlannedLine {
-  elementId: string
-  x: number // 起点
-  y: number
-  points: [number, number][] // 相对起点，第一个点是 [0, 0]
-  startArrow: boolean
-  endArrow: boolean
-  color?: string
-  dashed: boolean
-  fromElementId?: string
-  toElementId?: string
-}
-
-export interface PlannedImage {
-  key: string | null // agent 在 ops 里给这张图起的名字
-  elementId: string
-  fileId: string
-  dataURL: string
-  mimeType: string
-  x: number
-  y: number
-  w: number
-  h: number
-  math?: string
-}
-
-export interface PlannedMove {
-  id: string // 指令里的目标编号（rebase 后，如 N1 / T1 / S1 / I1 或稳定 id）
-  kind: 'node' | 'text' | 'strokes' | 'image'
-  targetKey: string // 主元素 Excalidraw id（节点/文字/图片为自身 id，手绘组为首笔 id）
-  elementIds: string[] // 要平移的全部底层元素 id（手绘组含组内全部笔画；节点内绑定文字由渲染端随容器平移）
-  dx: number
-  dy: number
-  fromBbox: Bbox
-  toBbox: Bbox
-  toTopLeft?: { x: number; y: number } // x,y / near 绝对目标左上角（渲染端按实测扩宽后框体对齐此左上角，消除估算偏差）
-  adjusted?: boolean // near 理想贴边位被占而发生避障滑动时为 true
-  overlaps?: string[] // x,y / dx,dy 精确落位与已有非自身元素重叠时的提示编号（如 ["N4"]）
-}
-
-export interface PlannedReroute {
-  arrowId: string
-  fromElementId?: string
-  toElementId?: string
-  x: number
-  y: number
-  points: [number, number][] // 相对起点的折线，首点 [0, 0]
-}
-
-// 提议层里的移动落点虚线框：用户可直接拖拽调整最终落点，或删掉它/原位标记框来否决这次移动
-export interface PlannedMoveGhost {
-  ghostId: string
-  frameId: string // 关联的原位 PlannedMarker.frameId
-  targetKey: string
-  elementIds: string[]
-  x: number
-  y: number
-  w: number
-  h: number
-  dx: number // 计划平移量
-  dy: number
-  label: string // 框内提示文字，如"「登录」移到这里"
-  summary: string // 否决/调整时拼给 agent 的主语，如"移动节点「登录」"
-}
-
-export interface DrawPlan {
-  nodes: PlannedNode[]
-  edges: PlannedEdge[]
-  texts: PlannedText[]
-  lines?: PlannedLine[] // 只有 trace_image 会产生
-  images?: PlannedImage[] // 只有 add_image（含排好的 add_math）会产生
-  // 换掉节点里或连线上的文字；textId 是新文字元素的 id。relayout 为 true 表示文字没变，只是节点改了形状或大小，要重新摆一下
-  updates: { elementId: string; textId: string; label: string | null; relayout?: boolean }[]
-  textEdits: { elementId: string; text: string }[] // 改独立文字的内容
-  styles: PlannedStyle[]
-  deletes: string[] // 要删的元素（节点、连线、独立文字、手绘笔画）。绑在上面的文字、连着被删节点的 agent 连线由页面一并处理
-  moves: PlannedMove[] // 要平移的元素（节点、独立文字、手绘单笔/整组、图片）
-  reroutes?: PlannedReroute[] // 节点移动后，主进程为受影响连线重新算出的绕障折线
-  markers: PlannedMarker[] // 只有提议里才有：改动先不执行，画一个标记框告诉用户"打算改这里"
-  moveGhosts?: PlannedMoveGhost[] // 只有提议里才有：移动目标落点的可拖拽虚线预览框
-  targetGroups: string[][] // 每条改动指令对应的元素。一组手写是好几个元素，要合在一起标记
-  existingRefs: string[] // 这批指令引用到的已有元素（Excalidraw id），页面执行前要确认它们还在
-  // 用稳定 id（元素自己的 id）而不是 N1/I1 这类短编号引用的元素：不会随版本错位，不要求 base_version，但执行前同样要确认还在
-  stableRefs?: string[]
-  modifiedRefs: string[] // 其中要被改动或删除的。这些元素在 agent 读过之后不能被别人动过
-}
-
-export interface PlannedStyle {
-  elementId: string
-  color?: string
-  fill?: string
-  shape?: NodeShape
-  w?: number
-  h?: number
-}
-
-// 提议里的一处改动：围着目标画一个虚线框，旁边写上打算怎么改。用户把框删掉就表示不同意这一处。
-export interface PlannedMarker {
-  frameId: string
-  noteId: string
-  x: number
-  y: number
-  w: number
-  h: number
-  tone: 'delete' | 'change' // 删除用红色，其他改动用蓝色
-  note: string // 写在框旁边的话，如"删除"、"改成「登录」"
-  targets: string[] // 这个标记对应的元素
-  summary: string // 给 agent 看的一句话，如"删除节点「登录」"
-}
-
-// 提议被接受时才执行的改动。存在请求上，跟着 pending.json 落盘。
-export interface PendingChanges {
-  updates: DrawPlan['updates']
-  textEdits: DrawPlan['textEdits']
-  styles: PlannedStyle[]
-  deletes: string[]
-  moves?: PlannedMove[]
-  reroutes?: PlannedReroute[]
-  moveGhosts?: {
-    ghostId: string
-    frameId: string
-    targetKey: string
-    elementIds: string[]
-    x: number
-    y: number
-    dx: number
-    dy: number
-    summary: string
-  }[]
-  markers: { frameId: string; targets: string[]; summary: string }[]
-}
-
-// agent 上一次读到的编号 → 现在的编号。
-// N1 这类编号按阅读顺序排，画板一变就可能指向别的节点；这里用 agent 读的那个版本的对照表，
-// 把指令里的旧编号换成同一个元素现在的编号。元素已经不在了的，记进 gone。
-export function rebaseOps(
-  ops: readonly DrawOp[],
-  base: readonly { id: string; ref: string; refs?: readonly string[] }[],
-  graph: SemanticGraph
-): { ops: DrawOp[]; gone: string[] } {
-  const fresh = new Set(ops.flatMap((op) => (
-    op.op === 'add_node' || ((op.op === 'add_image' || op.op === 'add_math') && typeof op.id === 'string') ? [String(op.id).trim()] : []
-  )))
-  const priorById = new Map(base.map((item) => [item.id, item]))
-  const strokeGroups = new Map(graph.strokeGroups.map((group) => [group.id, group.refs]))
-  // 元素 → 现在的编号。手绘分组只有在全部成员仍组成同一组时才重映射。
-  const nowOf = new Map<string, string>()
-  for (const n of graph.nodes) nowOf.set(n.ref, n.id)
-  for (const n of graph.notes) nowOf.set(n.ref, n.id)
-  for (const s of graph.strokes) nowOf.set(s.ref, s.id)
-  for (const g of graph.strokeGroups) for (const ref of g.refs) nowOf.set(ref, g.id)
-  for (const img of graph.images) nowOf.set(img.ref, img.id)
-  const gone = new Set<string>()
-  const fix = <T>(id: T): T => {
-    if (typeof id !== 'string') return id
-    const key = id.trim()
-    const prior = fresh.has(key) ? undefined : priorById.get(key)
-    if (!prior) return key as T
-    const now = nowOf.get(prior.ref)
-    const refs = prior.refs
-    if (!now || (refs && refs.length > 1 && (
-      strokeGroups.get(now)?.length !== refs.length || refs.some((ref) => nowOf.get(ref) !== now)
-    ))) {
-      gone.add(prior.id)
-      return key as T
-    }
-    return now as T
-  }
-  const out = ops.map((op): DrawOp => {
-    switch (op.op) {
-      case 'add_edge':
-      case 'update_edge':
-      case 'delete_edge':
-        return { ...op, from: fix(op.from), to: fix(op.to) }
-      case 'add_text':
-        return { ...op, near: fix(op.near) }
-      case 'add_image':
-      case 'add_math':
-        return op.near !== undefined ? { ...op, near: fix(op.near) } : op
-      case 'move':
-        return { ...op, id: fix(op.id), ...(op.near !== undefined ? { near: fix(op.near) } : {}) }
-      case 'update_node':
-      case 'delete_node':
-      case 'update_text':
-      case 'delete_text':
-      case 'delete_strokes':
-        return { ...op, id: fix(op.id) }
-      case 'set_style':
-        return { ...op, id: fix(op.id), from: fix(op.from), to: fix(op.to) }
-      case 'trace_image':
-        return { ...op, image: fix(op.image) }
-      default:
-        return op
-    }
-  })
-  return { ops: out, gone: [...gone] }
-}
 
 export class OpsError extends Error {}
 
@@ -1715,258 +1385,4 @@ function planTrace(
     lines.push(line)
   })
   return { imageRef: image.ref, byStableId: image.id !== key, nodes, texts, lines, block: { x: ox, y: oy, w: box.w, h: box.h } }
-}
-
-const SHAPE_WORDS: Record<NodeShape, string> = { rectangle: '矩形', ellipse: '椭圆', diamond: '菱形' }
-const MARKER_PAD = 10
-const clip = (s: string, max = 30): string => (s.length > max ? `${s.slice(0, max)}…` : s)
-
-// 把一份带改动的计划变成"提议"：新增的照常画在提议层上，改动先不执行，
-// 每处改动换成一个标记框（围着目标的虚线框加一句说明），真正的改动放进 pending，等用户接受时再做。
-// info.box 给出元素现在的位置，info.name 给出给 agent 看的叫法（如"节点「登录」"）。
-export function toProposalPlan(
-  plan: DrawPlan,
-  info: { box: (ref: string) => Bbox | null; name: (refs: string[]) => string },
-  newId: () => string
-): { plan: DrawPlan; pending: PendingChanges | null } {
-  const groups = new Map<string, Set<string>>()
-  for (const refs of plan.targetGroups) {
-    const key = refs[0]
-    if (!key) continue
-    const group = groups.get(key) ?? new Set<string>()
-    for (const ref of refs) group.add(ref)
-    groups.set(key, group)
-  }
-  const movedByKey = new Map(plan.moves.map((move) => [move.targetKey, move]))
-  const markers: PlannedMarker[] = []
-  const moveGhosts: PlannedMoveGhost[] = []
-  for (const [key, group] of groups) {
-    const refs = [...group]
-    const move = movedByKey.get(key)
-    const boxes = refs.map((ref) => info.box(ref)).filter((b) => b !== null)
-    if (!boxes.length && move) boxes.push(move.fromBbox)
-    if (!boxes.length) continue
-    const x0 = Math.min(...boxes.map((b) => b.x)) - MARKER_PAD
-    const y0 = Math.min(...boxes.map((b) => b.y)) - MARKER_PAD
-    const x1 = Math.max(...boxes.map((b) => b.x + b.w)) + MARKER_PAD
-    const y1 = Math.max(...boxes.map((b) => b.y + b.h)) + MARKER_PAD
-
-    const parts: string[] = []
-    const removed = refs.every((ref) => plan.deletes.includes(ref))
-    if (removed) {
-      parts.push('删除')
-    } else {
-      const update = plan.updates.find((u) => u.elementId === key && !u.relayout)
-      if (update) parts.push(update.label ? `改成「${clip(update.label)}」` : '去掉文字')
-      const edit = plan.textEdits.find((t) => t.elementId === key)
-      if (edit) parts.push(`改成「${clip(edit.text)}」`)
-      const style = plan.styles.find((s) => s.elementId === key)
-      if (style) {
-        const bits = [
-          style.color ? `颜色 ${style.color}` : '',
-          style.fill ? `填充 ${style.fill === 'transparent' ? '去掉' : style.fill}` : '',
-          style.shape ? `形状 ${SHAPE_WORDS[style.shape]}` : '',
-          style.w || style.h ? `大小 ${style.w ?? '不变'}×${style.h ?? '不变'}` : ''
-        ].filter(Boolean)
-        parts.push(`改样式：${bits.join('、')}`)
-      }
-    }
-    const moveOnly = Boolean(move && !parts.length)
-    if (move) parts.push('移走')
-    if (!parts.length) continue
-    const note = parts.join('，')
-    const name = info.name(refs)
-    const frameId = newId()
-    markers.push({
-      frameId,
-      noteId: newId(),
-      x: x0,
-      y: y0,
-      w: x1 - x0,
-      h: y1 - y0,
-      tone: removed ? 'delete' : 'change',
-      note,
-      targets: refs,
-      summary: removed ? `删除${name}` : moveOnly ? `移动${name}` : `把${name}${note}`
-    })
-    if (move) {
-      const { targetKey, elementIds, dx, dy, toBbox } = move
-      const quotedName = name.match(/「(.+)」/s)?.[1] ?? ''
-      const [firstLine, nextLine] = quotedName.split(/\r\n?|\n/, 2)
-      const chars = Array.from(firstLine)
-      const ellipsis = chars.length > 8 || nextLine !== undefined ? '…' : ''
-      const label = chars.length ? `「${chars.slice(0, 8).join('')}${ellipsis}」` : `${move.id} `
-      moveGhosts.push({
-        ghostId: newId(), frameId, targetKey, elementIds, dx, dy, ...toBbox,
-        label: `${label}移到这里`,
-        summary: `移动${name}`
-      })
-    }
-  }
-  if (!markers.length) return { plan, pending: null }
-  return {
-    plan: { ...plan, updates: [], textEdits: [], styles: [], deletes: [], moves: [], reroutes: undefined, markers, ...(moveGhosts.length ? { moveGhosts } : {}) },
-    pending: {
-      updates: plan.updates,
-      textEdits: plan.textEdits,
-      styles: plan.styles,
-      deletes: plan.deletes,
-      ...(moveGhosts.length ? {
-        moves: plan.moves,
-        reroutes: plan.reroutes,
-        moveGhosts: moveGhosts.map(({ ghostId, frameId, targetKey, elementIds, x, y, dx, dy, summary }) => (
-          { ghostId, frameId, targetKey, elementIds, x, y, dx, dy, summary }
-        ))
-      } : {}),
-      markers: markers.map(({ frameId, targets, summary }) => ({ frameId, targets, summary }))
-    }
-  }
-}
-
-export function abortError(): Error {
-  return Object.assign(new Error('request aborted'), { name: 'AbortError' })
-}
-
-export function throwIfAborted(signal?: AbortSignal): void {
-  if (signal?.aborted) throw abortError()
-}
-
-export function createWriteSerializer() {
-  let chain: Promise<unknown> = Promise.resolve()
-  const run = <T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
-    if (signal?.aborted) return Promise.reject(abortError())
-    const step = () => {
-      throwIfAborted(signal)
-      return fn()
-    }
-    const pending = chain.then(step, step)
-    chain = pending.catch(() => undefined)
-    if (!signal) return pending
-    return new Promise<T>((resolve, reject) => {
-      const onAbort = () => reject(abortError())
-      signal.addEventListener('abort', onAbort, { once: true })
-      pending.then(
-        (value) => {
-          signal.removeEventListener('abort', onAbort)
-          resolve(value)
-        },
-        (err) => {
-          signal.removeEventListener('abort', onAbort)
-          reject(err)
-        }
-      )
-    })
-  }
-  return {
-    run,
-    get chain() {
-      return chain
-    }
-  }
-}
-
-const SHORT_ID_RE = /^[NTSI]\d+$/
-
-export function collectShortIdRefs(ops: readonly DrawOp[]): string[] {
-  const newNodeIds = new Set<string>()
-  for (const op of ops) {
-    if (op && typeof op === 'object' && (op.op === 'add_node' || op.op === 'add_image' || op.op === 'add_math')) {
-      const key = String(op.id ?? '').trim()
-      if (key) newNodeIds.add(key)
-    }
-  }
-  const refs = new Set<string>()
-  const addIfShort = (raw: unknown) => {
-    if (typeof raw !== 'string') return
-    const trimmed = raw.trim()
-    if (SHORT_ID_RE.test(trimmed) && !newNodeIds.has(trimmed)) refs.add(trimmed)
-  }
-  for (const op of ops) {
-    if (!op || typeof op !== 'object') continue
-    switch (op.op) {
-      case 'add_edge':
-      case 'update_edge':
-      case 'delete_edge':
-        addIfShort(op.from)
-        addIfShort(op.to)
-        break
-      case 'add_text':
-      case 'add_image':
-      case 'add_math':
-        addIfShort(op.near)
-        break
-      case 'move':
-        addIfShort(op.id)
-        addIfShort(op.near)
-        break
-      case 'update_node':
-      case 'delete_node':
-      case 'update_text':
-      case 'delete_text':
-      case 'delete_strokes':
-        addIfShort(op.id)
-        break
-      case 'set_style':
-        addIfShort(op.id)
-        addIfShort(op.from)
-        addIfShort(op.to)
-        break
-      case 'trace_image':
-        addIfShort(op.image)
-        break
-    }
-  }
-  return [...refs]
-}
-
-export function unrecordedShortIdConflictMessage(
-  ops: readonly DrawOp[],
-  base: number,
-  ver: number,
-  hasRecord: boolean
-): string | null {
-  if (base === ver || hasRecord || !ops.length) return null
-  if (!collectShortIdRefs(ops).length) return null
-  return Number.isFinite(base)
-    ? `The canvas has no record of version ${base} (the app may have restarted, or that read is too old), so node ids like N1 cannot be trusted.`
-    : 'These ops refer to or modify elements already on the canvas, so base_version is required.'
-}
-
-export type SceneDescribeInput = string | { elements?: unknown[]; files?: Record<string, unknown> | null }
-
-export function describeSceneData(
-  sceneInput: SceneDescribeInput,
-  ver: number,
-  opts: { format: string; image: 'auto' | 'always' | 'never' },
-  png: string | null,
-  boardId: string,
-  viewer: string | null = null,
-  precomputedGraph?: SemanticGraph
-) {
-  const scene = (typeof sceneInput === 'string' ? JSON.parse(sceneInput) : sceneInput) as {
-    elements?: FingerprintElement[]
-    files?: Record<string, SceneFile> | null
-  }
-  const elements = (scene.elements ?? []) as FingerprintElement[]
-  const graph = precomputedGraph ?? buildGraph(elements as SceneElement[], scene.files ?? null)
-  let summary = summarize(graph, { board: boardId, version: ver, viewer })
-  const wantImage = opts.image === 'always' || (opts.image === 'auto' && graph.needsImage)
-  const attached = wantImage && Boolean(png)
-  if (graph.needsImage) {
-    summary += attached
-      ? '\n提示：有文字描述不了的内容（手写、涂鸦、图片或线条），已附画布截图。'
-      : '\n提示：有文字描述不了的内容（手写、涂鸦、图片或线条），需要的话用 image: "always" 再读一次拿截图。'
-  }
-  return {
-    elements,
-    graph,
-    result: {
-      board: boardId,
-      version: ver,
-      summary,
-      graph: opts.format === 'graph' ? graph : undefined,
-      needs_image: graph.needsImage,
-      image_png_base64: attached ? png : null
-    }
-  }
 }

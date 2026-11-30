@@ -49,12 +49,14 @@
     "package:desktop": "node scripts/package-desktop.mjs",
     "package:canvas": "node scripts/package-desktop.mjs --without-fuxi",
     "start": "electron-vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.bridge.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.bridge.json && tsc --noEmit -p tsconfig.test.json",
     "test": "node --test \"test/*.test.ts\"",
     "test:fast": "node scripts/test-fast.mjs",
     "e2e": "node scripts/e2e.mjs",
     "e2e:draw": "node scripts/e2e-draw.mjs",
     "e2e:agent": "node scripts/e2e-agent.mjs",
+    "e2e:acp": "node scripts/e2e-acp.mjs",
+    "e2e:suite": "node scripts/e2e-suite.mjs",
     "inspect": "node scripts/inspect.mjs"
   },
   "dependencies": {

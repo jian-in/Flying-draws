@@ -1,7 +1,7 @@
 import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { getExcalidrawStub, resetExcalidrawStub } from './helpers/excalidrawStub.ts'
-import type { DrawPlan } from '../src/main/ops.ts'
+import type { DrawPlan } from '../src/shared/canvasPlan.ts'
 import type { Api, AuthorFilter, HiddenMap, SceneEl } from '../src/renderer/src/canvas/types.ts'
 
 const { applyChanges, resnapArrowsToElements, applyPlan } = await import('../src/renderer/src/canvas/applyPlan.ts')

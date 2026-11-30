@@ -3,7 +3,7 @@
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import katexCssRaw from 'katex/dist/katex.min.css?raw'
-import type { MathRenderRequest, MathRenderResult } from '../../../main/imageOps'
+import type { MathRenderRequest, MathRenderResult } from '../../../shared/canvasPlan'
 
 // 只在用到时才加载对应的字体文件
 const FONT_FILES: Record<string, () => Promise<{ default: string }>> = {

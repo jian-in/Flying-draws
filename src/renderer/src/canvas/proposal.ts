@@ -1,6 +1,6 @@
 // 提议层：用户批准或拒绝 agent 的改动。
 import { CaptureUpdateAction, newElementWith } from '@excalidraw/excalidraw'
-import type { PendingChanges, PlannedMove } from '../../../main/ops'
+import type { PendingChanges, PlannedMove } from '../../../shared/canvasPlan'
 import { type Api, type HiddenMap, type SceneEl, type Loose, patch } from './types'
 import { unmaskElements } from './scene'
 import { applyChanges, resnapArrowsToElements } from './applyPlan'

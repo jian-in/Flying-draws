@@ -20,10 +20,10 @@ flowchart LR
     DM["Local HTTP Daemon (src/main/daemon.ts)"]
     CORE["BoardSession (src/main/boardState.ts) + 写队列 serialized() (src/main/draw.ts)"]
     SEM["空间语义与像素逆映射 (semantic.ts / imageSize.ts)"]
-    OPS["排版、Rebase 与提议转换 (ops.ts / diff.ts / lineage.ts)"]
+    OPS["排版、Rebase 与提议转换 (ops.ts / opsRebase.ts / opsProposal.ts / diff.ts / shared/lineage.ts)"]
     DOCK["Win32 物理像素吸附 (dock.ts / koffi)"]
-    AG["AgentService (src/main/agent.ts)"]
-    UI["Excalidraw 渲染与交互层 (App.tsx / AgentPanel.tsx)"]
+    AG["AgentService (agent.ts / agentStorage.ts / agentPrompt.ts / agent*Events.ts)"]
+    UI["Excalidraw 渲染与交互层 (App.tsx / AgentPanel.tsx / components/*)"]
 
     DM <-->|"serialized()"| CORE
     CORE --> SEM
@@ -50,23 +50,23 @@ flowchart LR
 | 模块路径 | 工程职责 | 依赖特征 |
 |---|---|---|
 | `src/bridge/index.ts` | 10 个 MCP 画布工具注册、席位心跳上报、`setup`/`doctor`/`call` CLI、多路径桌面端自动拉起 | Node.js 标准库 + MCP SDK |
-| `src/main/ops.ts` | 指令校验、Dagre 自动排版、梁-巴斯基（Liang–Barsky）连线避障、`trace_image` 比例映射、`rebaseOps` 重编号、`elementFingerprints` 指纹、`toProposalPlan` 预览框转换 | 纯函数（仅依赖 `@dagrejs/dagre`） |
+| `src/main/ops.ts`、`opsRebase.ts`、`opsProposal.ts` | 指令校验、Dagre 自动排版、梁-巴斯基（Liang–Barsky）连线避障、`trace_image` 比例映射、`rebaseOps` 重编号、`elementFingerprints` 指纹、`toProposalPlan` 预览框转换 | 纯函数（仅依赖 `@dagrejs/dagre` 与 `src/shared/`） |
+| `src/shared/geometry.ts`、`canvasPlan.ts`、`lineage.ts` | 主进程与渲染进程共享的轮廓几何运算、绘图计划/提议/公式渲染协议类型、`shouldAutoPlaceResultImage` 防递归过滤与 `planImageLineage` 多轮 `v1 → v2 → v3` 演进墙排版 | 纯函数，零 Node/Electron 依赖 |
 | `src/main/semantic.ts` | 阅读序短编号生成、两阶段并查集手绘聚类与标注圈预判、旁注吸附、裁剪/翻转原图像素逆映射（`canvasRectToImagePixels`） | 纯函数，零外部依赖 |
 | `src/main/imageSize.ts` | PNG / GIF / WebP（VP8/VP8L/VP8X）/ JPEG / SVG 二进制头部零依赖像素尺寸解析 | 纯函数，零外部依赖 |
 | `src/main/imageOps.ts` | `add_image` 的 SVG / base64 按文件头识别格式并解析尺寸，`add_math` 交给页面排版后换成带 LaTeX 原文的图片指令 | 纯函数 + 注入的 `renderMath` |
 | `src/renderer/src/canvas/mathImage.ts` | KaTeX 排版 LaTeX，连同用到的字体（data URL 内嵌）放进 SVG `foreignObject`，按 3 倍栅格化成 PNG | 渲染进程（KaTeX） |
 | `src/main/diff.ts` | `captureBaseline` 提议底稿快照、`diffProposal` 几何去噪与中文自然语言差异合成 | 纯函数，零外部依赖 |
-| `src/main/lineage.ts` | `shouldAutoPlaceResultImage` 画布自拍防递归过滤、`planImageLineage` 多轮 `v1 → v2 → v3` 演进墙横向落位与绑定连线规划 | 纯函数，零外部依赖 |
 | `src/main/dock.ts` & `dockGeometry.ts` | `koffi` Win32/DWM FFI、`SetWinEventHook` 跨进程窗口跟随、`DWMWA_EXTENDED_FRAME_BOUNDS` 跨 DPI 隐形边框二次校准 | 主进程（Windows 原生 API） |
 | `src/main/daemon.ts` & `atomicWrite.ts` | `127.0.0.1` 防重绑定 HTTP 服务、常量时间 Token 鉴权、单文件路径串行队列原子写 | Node.js 标准库 |
-| `src/main/agentClient.ts` & `agent.ts` | 内置 Fuxi 子进程 NDJSON 协议栈、双阶段请求结算、执行与审批通道分离、会话/血缘持久化、Fuxi / ACP 双引擎调度 | Node.js 标准库 |
+| `src/main/agentClient.ts`、`agent.ts` 及辅助模块（`agentAcpHelpers.ts` / `agentAcpEvents.ts` / `agentFuxiEvents.ts` / `agentPrompt.ts` / `agentStorage.ts`） | 内置 Fuxi 子进程 NDJSON 协议栈、双阶段请求结算、执行与审批通道分离、会话/血缘持久化与历史裁剪、画布上下文提示词拼装、Fuxi / ACP 双引擎调度与事件分发 | Node.js 标准库 |
 | `src/main/acpClient.ts` | 标准 ACP stdio JSON-RPC 客户端、预设 CLI 探测与 `resolveAcpCommand` 命令解析、Windows `.cmd/.bat` 逐字转义启动、会话恢复能力协商 | Node.js 标准库 |
 
 ---
 
 ## 一、双向提议对齐协议（Proposal-Diff Protocol）
 
-**涉及源码**：`src/main/ops.ts`、`src/renderer/src/canvas/proposal.ts`、`src/renderer/src/App.tsx`、`src/main/diff.ts`、`src/main/pending.ts`
+**涉及源码**：`src/main/ops.ts`、`src/main/opsProposal.ts`、`src/shared/canvasPlan.ts`、`src/renderer/src/canvas/proposal.ts`、`src/renderer/src/App.tsx`、`src/main/diff.ts`、`src/main/pending.ts`
 
 ### 1. 设计动机
 普通画图 MCP 工具只有单向输出（Agent 直接覆写画布），一旦理解偏差就会破坏用户手绘草图；而退回聊天框用文字逐条请示又割裂了空间直觉。Flying draws 设计了类 Git PR Review 的**画布原位提议与手改回流协议**：Agent 把新增与改删意图以「半透明可交互草稿」投射到画布，用户可以直接在提议上拖拽、改字、局部剔除单条修改，画布在确认瞬间自动把人类手改行为编译回自然语言 Diff。
@@ -116,7 +116,7 @@ sequenceDiagram
 
 ## 二、基于语义指纹的乐观并发控制（Semantic Rebase & Fingerprinting）
 
-**涉及源码**：`src/main/boardState.ts`（`VersionRecord`）、`src/main/draw.ts`（`remember`、`drawOps`）、`src/main/ops.ts`（`rebaseOps`、`elementFingerprints`）
+**涉及源码**：`src/main/boardState.ts`（`VersionRecord`）、`src/main/draw.ts`（`remember`、`drawOps`）、`src/main/opsRebase.ts`（`rebaseOps`、`elementFingerprints`）
 
 ### 1. 工程痛点：短编号漂移与 Excalidraw 派生版本膨胀
 直接让大模型读写 Excalidraw 的 21 位随机 ID 极易产生拼写幻觉，因此语义层按阅读顺序（`readingOrder`：行高容差 `40px` 分行后从左到右）实时编号为 `N1, N2 / T1 / S1 / I1`。这带来两个棘手的并发挑战：
@@ -146,8 +146,8 @@ flowchart TD
 - **内存版本窗口（`VersionRecord`）**：每次主进程通过 `describe()` 生成画板描述时，`remember()` 在当前 `BoardSession.history`（LRU 滑动窗口 `HISTORY_LIMIT = 60`）存入 `{ nodes, fingerprints }`。其中手绘笔画组 `strokeGroups` 绑定首笔 `g.refs[0]`，只要首笔仍在，即便组内序号重排也能精确追踪。
 - **自动重编号（`rebaseOps`）**：当 `base_version !== ver` 时，`rebaseOps()` 将指令中的旧短编号（含 `N* / T* / S* / I*`）经历史表反映射回底层稳定 `ref`，再投射到当前最新 `SemanticGraph` 的新短编号；通过稳定元素 ID 直接引用的图片（如内置面板发起的 `trace_image`）走 `stableRefs` 通道，天然免疫版本漂移。
 - **读写分离锁粒度**：`DrawPlan` 严格区分 `existingRefs`（只读锚点，如向已有节点连一条新边 `add_edge`、挂一段 `add_text`、或 `trace_image` 对照原图）与 `modifiedRefs`（写目标：`update_* / delete_* / set_style`）。只读锚点只要元素未删即无锁放行；仅 `modifiedRefs` 进入指纹比对。
-- **绑定箭头语义指纹（`elementFingerprints`）**：
-  - 对节点、独立文字、手绘与未绑定箭头，指纹取 `${el.version ?? 0}:${boundText?.version ?? ''}`；
+- **语义指纹（`elementFingerprints`）**：
+  - 对节点、独立文字、手绘、图片与未绑定箭头，不直接依赖易被提议挂接反向绑定抬升的 `el.version`，而是按几何、样式、图层、图片裁剪与绑定文字内容构造结构化 JSON 指纹；
   - 对存在 `startBinding` 或 `endBinding` 的绑定箭头，抛弃易受端点牵连的 `el.version`，改用**拓扑与样式不变量**构造指纹：
     `bound-arrow | startElementId | endElementId | startArrowhead | endArrowhead | points.length | freeStart | freeEnd | strokeColor | strokeStyle | strokeWidth | opacity | layer | labelText+color+fontSize`
   - 由此，用户拖拽节点引发的箭头随动拉伸不会误判连线冲突，而真正修改连线标签、增删折点、改色或重绑端点则 100% 精准拦截。
@@ -156,7 +156,7 @@ flowchart TD
 
 ## 三、混合空间语义层与像素逆映射（Spatial Semantic & Pixel Back-Projection）
 
-**涉及源码**：`src/main/semantic.ts`、`src/main/imageSize.ts`、`src/main/ops.ts`、`src/main/lineage.ts`
+**涉及源码**：`src/main/semantic.ts`、`src/main/imageSize.ts`、`src/main/ops.ts`、`src/shared/lineage.ts`
 
 ### 1. 两阶段手绘聚类与「标注圈预判」防吞并
 用户在画布上手写批注并用红圈圈起来时，朴素的距离或包围盒聚类会把外围红圈和内部手写字合并成同一个「涂鸦团」，丢失「圈选」这一核心交互语义。`semantic.ts` 采用两阶段几何分析解决该问题：
@@ -174,7 +174,7 @@ flowchart TD
 - **正向比例还原（`trace_image`）**：反向同理，Agent 只需在原图像素坐标系 `space: { w, h }` 下描述看到的 `box / text / line`，`planTrace()` 自动按 `sx = box.w / space.w, sy = box.h / space.h` 缩放坐标与字号，默认通过 `placeBlock` 摆在原图右侧空位并保留原图十六进制配色。
 - **公式与图片上画布（`add_math` / `add_image`）**：桥接把 `add_image.path` 读成 base64 再发给画布服务，服务本身不按 agent 给的路径读文件。`drawOps()` 在规划前调用 `resolveImageOps()`：图片按文件头认格式、量尺寸；公式经 `rpc('renderMath')` 交给页面用 KaTeX 排版成 PNG。`planOps()` 只负责摆位置（`x/y`、`near + side`，下方默认左对齐，或跟在新内容后面）。公式图片在 `customData.flyingdraws.math` 里留着 LaTeX 原文，读画布时照原样给出，全是公式时不要求附图。Excalidraw 缩小图片时默认用低质量插值，会丢掉 1～2 像素的细横线；`smoothImages.ts` 在页面启动时把新建 2D 上下文的 `imageSmoothingQuality` 默认设为 `high`。
 
-### 3. 多轮视觉演进墙与防递归上墙（`src/main/lineage.ts`）
+### 3. 多轮视觉演进墙与防递归上墙（`src/shared/lineage.ts`）
 - **防画中画死循环（`shouldAutoPlaceResultImage`）**：内置 Agent 既会调用 `render_page` / `browser_page` 产出网页渲染截图，也会调用 `canvas_read` 获取画布自身截图。`shouldAutoPlaceResultImage()` 根据工具名与 `toolLabels` 映射严格剔除 `canvas_read` / `canvas_list` 等画布自省工具，确保只有外部页面/产物截图才会触发自动上墙。
 - **演进树自动排版（`planImageLineage`）**：
   - **幂等防重**：检查画布存活元素中是否已有 `customData.flyingdraws.result === image.id`，确保自动上墙与手动点击「`放到画布 ↗`」零重复插入；
@@ -208,9 +208,9 @@ flowchart TD
    - 本地服务硬编码绑定 `server.listen(0, '127.0.0.1')`，绝不暴露局域网网卡。
    - 请求入口实施四重校验：
      1. **禁绝浏览器跨域探测**：凡携带 `Origin` 请求头一律返回 `HTTP 403`；
-     2. **阻断 DNS 重绑定攻击**：强校验 `req.headers.host?.startsWith('127.0.0.1:')`，即使攻击者页面将恶意域名解析至 `127.0.0.1` 也会因 `Host` 头不匹配被当场拒绝；
+     2. **阻断 DNS 重绑定攻击**：强校验 `req.headers.host === expectedHost`（精确匹配 `127.0.0.1:<当前端口>`），即使攻击者页面将恶意域名解析至 `127.0.0.1` 或跨端口试探也会被当场拒绝；
      3. **常量时间凭据比对**：启动时生成 24 字节密码学随机 hex Token，通过 `crypto.timingSafeEqual` 校验 `x-flyingdraws-token` 请求头（`daemon.json` 以 `0o600` 权限写临时文件后原子 `rename` 落盘，退出时核对 `pid === process.pid` 清理）；
-     4. **负载熔断**：除 `/health` 探针外仅接受 `POST` JSON，请求体超过 `MAX_BODY = 1 MiB` 立即返回 `HTTP 413` 并销毁底层连接。
+     4. **负载熔断**：除 `/health` 探针外仅接受 `POST` JSON，请求体超过 `MAX_BODY = 8 MiB`（为 `add_image` 最多 3 MB 图片的 base64 编码留出余量）立即返回 `HTTP 413`，并在响应刷出后关闭/销毁底层连接。
    - **桥接侧代理绕行与帧隔离（`src/bridge/index.ts`）**：显式使用 `node:http` 而非全局 `fetch`（规避终端环境变量 `HTTP_PROXY` 将回环流量误导向外部代理），且对 `/health` GET 探针严禁附加 `Content-Length`，防止 HTTP Keep-Alive 连接复用时产生请求体帧错位。
 
 2. **单文件路径串行原子写（`atomicWrite.ts`）**

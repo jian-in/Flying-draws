@@ -72,7 +72,7 @@ test('ProposalDecisionCache.renameBoard: 重命名画板时迁移同画板缓存
   assert.deepEqual(renamed.snap, snapA)
   // 模拟 decide() 中的重试命中与反转决定拦截
   assert.equal(renamed.board === 'board-2', true)
-  assert.equal(renamed.accept !== false, true)
+  assert.notEqual(renamed.accept, false)
 
   const untouched = cache.get('req-other')
   assert.ok(untouched)

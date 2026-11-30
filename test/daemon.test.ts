@@ -118,10 +118,11 @@ test('startDaemon：调用方在回复前断开连接时，路由拿到的 signa
     const pending = post('/hang', abort.signal).catch((err: Error) => err.name)
     for (let i = 0; i < 50 && !hangingSignal; i++) await new Promise((r) => setTimeout(r, 10))
     assert.ok(hangingSignal, '路由没有被调用')
+    const capturedSignal = hangingSignal as AbortSignal
     abort.abort()
     assert.equal(await pending, 'AbortError')
-    for (let i = 0; i < 50 && !hangingSignal!.aborted; i++) await new Promise((r) => setTimeout(r, 10))
-    assert.equal(hangingSignal!.aborted, true)
+    for (let i = 0; i < 50 && !capturedSignal.aborted; i++) await new Promise((r) => setTimeout(r, 10))
+    assert.equal(capturedSignal.aborted, true)
   } finally {
     await close()
     rmSync(dir, { recursive: true, force: true })
@@ -346,7 +347,7 @@ test('startDaemon：多块流式超过 MAX_BODY 的请求（fetch ReadableStream
         }
       })
       const chunks: Buffer[] = []
-      sock.on('data', (d) => chunks.push(d))
+      sock.on('data', (d) => chunks.push(typeof d === 'string' ? Buffer.from(d) : d))
       sock.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
       sock.on('error', (err) => {
         const partial = Buffer.concat(chunks).toString('utf8')

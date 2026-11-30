@@ -6,7 +6,7 @@ import {
   type AgentTool,
   type ImageRegionAnnotation,
   type ImageSourceMeta
-} from '../shared/agent.ts'
+} from './agent.ts'
 
 export { shouldAutoPlaceResultImage }
 

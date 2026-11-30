@@ -25,6 +25,7 @@ test('后台提醒：只对新出现的审批提醒一次，托盘提示随状�
   const approval = (requestId: string, answered = false) => ({ requestId, name: 'mcp_flying_draws_1', description: '', answered })
   const state = (approvals: ReturnType<typeof approval>[], busy = true) => ({
     connection: 'ready' as const, error: null, busy, setupNeeded: false, vision: true, provider: 'p', model: 'm', choices: [],
+    approvalMode: 'auto-safe' as const,
     toolLabels: { mcp_flying_draws_1: 'flying_draws/canvas_draw' }, workspace: '', activeItemId: 'w',
     items: [{ id: 'w', board: 'default', cwd: '.', sessionId: 's', title: '', runs: [{ id: 'r', mode: 'direct' as const, status: 'running' as const, goal: '', startedAt: '', reply: '', draft: '', tools: [], approvals }] }]
   })

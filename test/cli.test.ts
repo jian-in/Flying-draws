@@ -358,7 +358,7 @@ test('package-desktop.mjs 递归扫描脚本、静态 import/export 与 require 
 
     const found = await collectScriptFiles([join(tempDir, 'main'), dirB])
     assert.deepEqual(
-      found.map((p) => p.slice(tempDir.length + 1).replace(/\\/g, '/')),
+      found.map((p: string) => p.slice(tempDir.length + 1).replace(/\\/g, '/')),
       ['bridge/helper.cjs', 'main/chunks/worker.mjs', 'main/index.js']
     )
 

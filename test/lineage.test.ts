@@ -13,7 +13,7 @@ import {
   planImageLineage,
   shouldAutoPlaceResultImage,
   type LineageCanvasElement
-} from '../src/main/lineage.ts'
+} from '../src/shared/lineage.ts'
 import type { AgentResultImage, AgentTool } from '../src/shared/agent.ts'
 
 function makeResultImage(id: string, overrides: Partial<AgentResultImage['meta']> = {}, tool = 'render_page'): AgentResultImage {
