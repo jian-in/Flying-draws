@@ -13,6 +13,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
+import { expandDerivations, MAX_DERIVATION_STEPS, MAX_WHY_LENGTH } from './derivation.js'
 
 // FLYINGDRAWS_HOME 和桌面应用用的是同一个变量；桥接拉起应用时环境变量会传下去
 const OVERRIDE_HOME = process.env.FLYINGDRAWS_HOME ? resolve(process.env.FLYINGDRAWS_HOME) : null
@@ -773,15 +774,23 @@ server.registerTool(
     description:
       'Read what is currently drawn on the Flying draws canvas. Returns a description of nodes (boxes with their text, id like N1), ' +
       'arrows between them, free text notes (id like T1) and where they sit, and hand-drawn strokes/groups (id like S1). ' +
-      'The first line shows the canvas version (e.g. v12). Element ids (N1, T1, S1) are valid only for that version. Use this right away when the user says they drew something, sent you the canvas, or refers to "the canvas" / "my sketch": ' +
+      'The first line shows the canvas version (e.g. v12). Element ids (N1, T1, S1, I1, F1) are valid only for that version and stay the same across filters. ' +
+      'Large formula boards are folded by default. Read a problem frame by id or title, a rectangle with region, or the entire board with detail="full". ' +
+      'Use this right away when the user says they drew something, sent you the canvas, or refers to "the canvas" / "my sketch": ' +
       'the canvas cannot notify you by itself, so a drawing the user sent just waits until you read it.',
-    inputSchema: { board: boardSchema, format: formatSchema, image: imageSchema, as: asSchema },
+    inputSchema: {
+      board: boardSchema, format: formatSchema, image: imageSchema, as: asSchema,
+      frame: z.string().trim().min(1).optional().describe('Read the contents of this problem frame (e.g. "F2" or its exact title).'),
+      region: z.object({ x: z.number().finite(), y: z.number().finite(), w: z.number().finite().positive(), h: z.number().finite().positive() })
+        .optional().describe('Read elements intersecting this rectangle in canvas coordinates. Can be combined with frame.'),
+      detail: z.enum(['auto', 'full']).optional().describe('Default auto folds older LaTeX on large boards. Full includes complete LaTeX. A frame or region read always expands the selected formulas.')
+    },
     // Reading only hands over what the user already sent; it never edits a board.
     // Lets an agent's read-only planning look at the canvas.
     annotations: { readOnlyHint: true }
   },
-  ({ board, format, image, as }, extra) => guarded(async () => {
-    const res = await daemon('/read', { board, format: format ?? 'summary', image: image ?? 'auto', as: rememberSeat(as) }, 20_000, extra.signal)
+  ({ board, format, image, as, frame, region, detail }, extra) => guarded(async () => {
+    const res = await daemon('/read', { board, format: format ?? 'summary', image: image ?? 'auto', as: rememberSeat(as), frame, region, detail }, 20_000, extra.signal)
     // 用户之前主动点过"发给 agent"的，以及别的席位递过来的画笔，这次读取一并交给 agent
     const sent = (Array.isArray(res.sent) ? res.sent : []) as { note: string }[]
     const handoffs = (Array.isArray(res.handoffs) ? res.handoffs : []) as { from: string; note: string }[]
@@ -906,6 +915,12 @@ server.registerTool(
 const existingNode = 'An existing node id like "N1" from your latest canvas_read.'
 const existingText = 'An existing free text id like "T1" from your latest canvas_read.'
 const existingStrokes = 'An existing hand-drawn stroke or stroke group id like "S1" from your latest canvas_read.'
+const existingFrame = 'An existing problem frame id like "F1" or its exact title.'
+const framePlacement = z.string().trim().min(1).optional().describe(
+  existingFrame + ' You can also use the id of an add_frame in this batch. Without coordinates or near, stack inside its top-left padding.'
+)
+const problemCardGuidance =
+  'When teaching problems, use add_frame for each problem and set frame on its contents. Record progress in the title (e.g. "Example 12 ✓") using update_frame. '
 const moveCoord = z.number().min(-1_000_000).max(1_000_000)
 const modifyOps = [
   z
@@ -916,7 +931,7 @@ const modifyOps = [
         .trim()
         .min(1)
         .describe(
-          'Target element to move: node ("N1"), free text ("T1"), stroke/stroke-group ("S1"), image ("I1"), or stable element id. Connected arrows follow automatically (image annotations are separate elements and stay unless moved explicitly).'
+          'Target element to move: node ("N1"), free text ("T1"), stroke/stroke-group ("S1"), image ("I1"), problem frame ("F1" or title), or stable element id. Connected arrows and frame contents follow automatically.'
         ),
       x: moveCoord.optional().describe('Mode 1 (exact top-left canvas position, pair with y): new left coordinate of the element bounding box.'),
       y: moveCoord.optional().describe('Mode 1 (pair with x): new top coordinate of the element bounding box.'),
@@ -933,9 +948,10 @@ const modifyOps = [
     })
     .strict(),
   z.object({ op: z.literal('update_node'), id: z.string().min(1).describe(existingNode), label: z.string().describe('The new text inside the node. Long text automatically widens/grows the node from its center unless explicit width/height is set via set_style.') }),
+  z.object({ op: z.literal('update_frame'), frame: z.string().trim().min(1).describe(existingFrame), title: z.string().trim().min(1).describe('The new problem frame title, optionally including progress.') }),
   z.object({
     op: z.literal('delete_node'),
-    id: z.string().min(1).describe(existingNode + ' Arrows drawn by agents that touch it are deleted with it.')
+    id: z.string().min(1).describe(existingNode + ' Also supports a problem frame id or title, deleting the frame and its contents. Arrows drawn by agents that touch deleted nodes are deleted too.')
   }),
   z.object({
     op: z.literal('update_edge'),
@@ -962,12 +978,24 @@ const modifyOps = [
 
 const addOps = [
   z.object({
+    op: z.literal('add_frame'),
+    id: z.string().trim().min(1).optional().describe('Optional name for this frame within the batch (e.g. "problem12").'),
+    title: z.string().trim().min(1).describe('Problem title shown on the canvas and in the canvas_read directory.'),
+    after: z.string().trim().min(1).optional().describe(existingFrame + ' An earlier add_frame id in this batch also works. Defaults to the last frame; without any frame, place below the current content.'),
+    side: z.enum(['right', 'below']).optional().describe('Right (default): align top edges. Below: align left edges, below the entire anchor row. Both use an 80 px gap.'),
+    x: moveCoord.optional().describe('Explicit top-left x coordinate, paired with y. Omit after and side when using coordinates.'),
+    y: moveCoord.optional(),
+    width: z.number().min(1).max(8000).optional().describe('Initial width in px (default 640). Frames grow with their contents.'),
+    height: z.number().min(1).max(8000).optional().describe('Initial height in px (default 320).')
+  }),
+  z.object({
     op: z.literal('add_node'),
     id: z.string().min(1).describe('A name you choose for this new node (e.g. "login"), used by add_edge / add_text in the same call. Must not look like an existing node id.'),
     label: z.string().optional().describe('Text inside the node.'),
     shape: z.enum(['rectangle', 'ellipse', 'diamond']).optional().describe('Default rectangle. Use diamond for decisions.'),
     x: z.number().optional().describe('Usually omit x and y: the canvas places new nodes in free space.'),
-    y: z.number().optional()
+    y: z.number().optional(),
+    frame: framePlacement
   }),
   z.object({
     op: z.literal('add_edge'),
@@ -980,12 +1008,14 @@ const addOps = [
     text: z.string().trim().min(1),
     near: z.string().optional().describe('Put the text just below this node (new id or existing id like "N1").'),
     x: z.number().optional(),
-    y: z.number().optional()
+    y: z.number().optional(),
+    frame: framePlacement
   })
 ] as const
 
 // 图片和公式共用的落点参数
 const imagePlaceFields = {
+  frame: framePlacement,
   id: z
     .string()
     .trim()
@@ -1035,6 +1065,44 @@ const addImageOps = [
   })
 ] as const
 
+// 推导链：桥接在发给画布前展开成一串 add_math（见 ./derivation.ts）
+const derivationOp = z.object({
+  op: z.literal('add_derivation'),
+  steps: z
+    .array(
+      z.object({
+        latex: z
+          .string()
+          .trim()
+          .min(1)
+          .max(4000)
+          .describe('This step in LaTeX (KaTeX syntax, no $ delimiters). Later steps usually start with "=" (or \\le, \\Rightarrow …); they are lined up under the first step\'s "=".'),
+        why: z
+          .string()
+          .trim()
+          .min(1)
+          .max(MAX_WHY_LENGTH)
+          .optional()
+          .describe('Required for every step after the first: a few words on how this line follows from the previous one, e.g. "代入 $x=0$", "约分", "洛必达法则". Shown in small gray text after the step. $…$ inside is math.'),
+        id: z.string().trim().min(1).optional().describe('Name for this step\'s image (default "<id>_<n>", e.g. "d1_3").')
+      })
+    )
+    .min(1)
+    .max(MAX_DERIVATION_STEPS)
+    .describe('The derivation, one transformation per step: substituting, cancelling and simplifying are separate steps. Never jump to the result.'),
+  align: z.boolean().optional().describe('Line up later steps that start with "=" (or another relation) under the first step\'s "=" (default true).'),
+  step_gap: z.number().min(0).max(200).optional().describe('Vertical spacing between steps in px (default 10).'),
+  font_size: z.number().min(8).max(120).optional().describe('Height of normal letters in px (default 20).'),
+  color: z.string().optional().describe('Formula color as hex (default "#1e1e1e"). The "why" notes stay gray.'),
+  ...imagePlaceFields,
+  id: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe('Name for this derivation; its steps become "<id>_1", "<id>_2", … so later ops can use them as "near" (e.g. near "<id>_<last>" to continue below).')
+})
+
 // 照图还原：坐标都在 space 坐标系里（通常就是原图像素），画布负责换算，不用算画布坐标
 const tracePoint = z.array(z.number()).length(2)
 const traceElement = z.discriminatedUnion('kind', [
@@ -1079,7 +1147,7 @@ const traceOp = z.object({
   elements: z.array(traceElement).min(1).max(500).describe('Every box, text and line you see in the image, with positions, colors and text as in the image.')
 })
 
-const drawOpSchema = z.discriminatedUnion('op', [...addOps, ...addImageOps, ...modifyOps, traceOp])
+const drawOpSchema = z.discriminatedUnion('op', [...addOps, ...addImageOps, derivationOp, ...modifyOps, traceOp])
 type DrawOpInput = z.infer<typeof drawOpSchema>
 
 const MAX_IMAGE_FILE_BYTES = 3 * 1024 * 1024
@@ -1123,7 +1191,7 @@ const baseVersionSchema = z
   .number()
   .int()
   .optional()
-  .describe('The canvas version shown by the read (or draw result) where you saw the element ids (N1, T1, S1) you are using. Required when ops refer to existing elements; otherwise optional.')
+  .describe('The canvas version shown by the read (or draw result) where you saw the element ids (N1, T1, S1, I1, F1) you are using. Required when ops refer to existing elements; otherwise optional.')
 
 // 画图没成功时（版本冲突、指令有问题）给 agent 的说明，canvas_draw 和 canvas_propose 共用
 function drawFailure(res: Record<string, unknown>, baseVersion: number | undefined): { content: Content[]; isError: true } | null {
@@ -1144,8 +1212,8 @@ function drawFailure(res: Record<string, unknown>, baseVersion: number | undefin
   return null
 }
 
-const newNodeIds = (res: Record<string, unknown>): string =>
-  Object.entries((res.node_ids ?? {}) as Record<string, string>)
+const namedIds = (value: unknown): string =>
+  Object.entries((value ?? {}) as Record<string, string>)
     .map(([key, id]) => `${key} = ${id}`)
     .join(', ')
 
@@ -1189,6 +1257,11 @@ const formatProposedMoves = (res: Record<string, unknown>): string =>
 function validateDrawOps(ops: readonly z.infer<typeof drawOpSchema>[]): string | null {
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i]
+    if (op.op === 'add_frame') {
+      if ((op.x === undefined) !== (op.y === undefined)) return `ops[${i}]: add_frame requires both "x" and "y" when specifying coordinates.`
+      if (op.x !== undefined && (op.after !== undefined || op.side !== undefined)) return `ops[${i}]: add_frame takes either x and y or after/side.`
+      continue
+    }
     if (op.op === 'add_image' || op.op === 'add_math') {
       if (op.op === 'add_image' && [op.path, op.svg, op.data].filter((v) => v !== undefined).length !== 1) {
         return `ops[${i}]: add_image needs exactly one of "path", "svg" or "data".`
@@ -1232,9 +1305,10 @@ server.registerTool(
     description:
       'Draw your understanding, plan, or suggested edits on the canvas as a proposal and ask the user to confirm it. ' +
       'Use this instead of canvas_draw when you are not sure you understood the user, or want confirmation before changing/moving/deleting their elements: ' +
-      'new elements appear in dashed seat color, proposed edits/deletions/restyles are shown as dashed preview markers, and proposed moves also show a draggable dashed landing frame ' +
+      'new elements appear translucent, with dashed outlines for shapes. Proposed edits/deletions/restyles are shown as dashed preview markers, and proposed moves also show a draggable dashed landing frame ' +
       '(the user can drag the landing frame to fine-tune the destination, or delete either the origin marker or landing frame to decline that single move). ' +
       'Takes the same ops as canvas_draw (including move and modifications to user or other-agent elements). Returns a request_id immediately; then call canvas_wait with that request_id to get the answer. ' +
+      problemCardGuidance +
       'If accepted, additions and approved changes become part of the canvas and you are told what the user changed, adjusted, or declined. If rejected, the proposal is removed. ' +
       'The request survives a restart of the canvas app, so keep using the same request_id.',
     inputSchema: {
@@ -1247,15 +1321,18 @@ server.registerTool(
     }
   },
   ({ board, as, ops, question, direction, base_version }, extra) => guarded(async () => {
-    const invalidOp = validateDrawOps(ops)
+    const expanded = expandDerivations(ops)
+    if ('error' in expanded) return { content: text(`Nothing was drawn: ${expanded.error}`).content, isError: true }
+    const invalidOp = validateDrawOps(expanded.ops)
     if (invalidOp) return { content: text(`Nothing was drawn: ${invalidOp}`).content, isError: true }
-    const loaded = loadImagePaths(ops)
+    const loaded = loadImagePaths(expanded.ops)
     if ('error' in loaded) return { content: text(`Nothing was drawn: ${loaded.error}`).content, isError: true }
     const res = await daemon('/propose', { board, as: rememberSeat(as), ops: loaded.ops, question, direction, base_version }, 60_000, extra.signal)
     const failure = drawFailure(res, base_version)
     if (failure) return failure
     if (res.status !== 'proposed') return text(JSON.stringify(res))
-    const ids = newNodeIds(res)
+    const ids = namedIds(res.node_ids)
+    const frames = namedIds(res.frame_ids)
     const images = newImageIds(res)
     const proposedMoves = formatProposedMoves(res)
     const changed = (res.changed ?? {}) as { proposed?: number }
@@ -1266,6 +1343,7 @@ server.registerTool(
         `Proposal ${res.request_id} is shown on the canvas${markerNote} and the user is being asked: "${question}". ` +
           `Now call canvas_wait with request_id "${res.request_id}" to get their answer.` +
           (ids ? ` Your proposed nodes: ${ids}.` : '') +
+          (frames ? ` Your proposed frames: ${frames}.` : '') +
           (images ? ` Your proposed images: ${images}.` : '') +
           (proposedMoves ? ` Planned moves: ${proposedMoves}.` : '')
       )
@@ -1280,15 +1358,17 @@ server.registerTool(
     description:
       'Draw, move, edit, restyle, or delete elements on the Flying draws canvas immediately. ' +
       'New nodes are laid out automatically below existing content unless x/y are given. ' +
+      problemCardGuidance +
       'You can move, modify, restyle (color, fill, shape, width, height), or delete any settled element on the canvas ' +
       '(including those drawn by the user or other agents, except unanswered proposals): ' +
       'move (by near+side, dx/dy, or top-left x+y; connected arrows follow), update_node (auto-widens from center for long text), delete_node, update_edge, delete_edge, update_text (T1), delete_text (T1), delete_strokes (S1), set_style. ' +
-      'To refer to elements already on the canvas (N1, T1, S1, I1), pass the version from the read where you saw them as base_version; ' +
+      'To refer to elements already on the canvas (N1, T1, S1, I1, F1), pass the version from the read where you saw them as base_version; ' +
       'it still works if unrelated parts of the canvas changed since, unless an element you modify/move was changed by someone else. ' +
       'Note that element short ids (like N1, N2) follow reading order and may renumber after moving — check the returned moved mapping and updated summary. ' +
       'To turn a diagram image on the canvas (I1) into editable shapes, use trace_image: describe its boxes, texts and lines in the image\'s own pixel coordinates; the canvas scales them and keeps their colors. ' +
       'For math, use add_math with LaTeX: the canvas typesets it with KaTeX (real fractions, integrals, matrices) and later reads show the LaTeX. ' +
-      'Put one equation or one derivation step per add_math, give each an id, and stack the steps with near + side "below"; never write fractions as a/b in plain text. ' +
+      'For a derivation or calculation with several steps, use add_derivation: one transformation per step (substituting, cancelling, simplifying are separate steps), ' +
+      'each step after the first with a short "why"; it stacks the steps and lines up the "=" signs. Use add_math for a single standalone formula. Never skip steps, and never write fractions as a/b in plain text. ' +
       'To place a picture or chart you made yourself, use add_image with a file path, SVG markup or base64 data. ' +
       'Only these tools change the canvas: do not edit board files or paste into the app window. ' +
       'Returns the updated canvas description. Things you drew are tagged with your agent name in later reads.',
@@ -1301,35 +1381,42 @@ server.registerTool(
     }
   },
   ({ board, as, ops, base_version, direction }, extra) => guarded(async () => {
-    const invalidOp = validateDrawOps(ops)
+    const expanded = expandDerivations(ops)
+    if ('error' in expanded) return { content: text(`Nothing was drawn: ${expanded.error}`).content, isError: true }
+    const invalidOp = validateDrawOps(expanded.ops)
     if (invalidOp) return { content: text(`Nothing was drawn: ${invalidOp}`).content, isError: true }
-    const loaded = loadImagePaths(ops)
+    const loaded = loadImagePaths(expanded.ops)
     if ('error' in loaded) return { content: text(`Nothing was drawn: ${loaded.error}`).content, isError: true }
     const res = await daemon('/draw', { board, as: rememberSeat(as), ops: loaded.ops, base_version, direction }, 60_000, extra.signal)
     const failure = drawFailure(res, base_version)
     if (failure) return failure
     if (res.status !== 'drawn') return text(JSON.stringify(res))
-    const added = res.added as { nodes: number; edges: number; texts: number; lines?: number; images?: number }
+    const added = res.added as { nodes: number; edges: number; texts: number; lines?: number; images?: number; frames?: number }
     const changed = (res.changed ?? { updated: 0, styled: 0, moved: 0, deleted: 0 }) as {
       updated: number
+      frames_renamed?: number
       styled?: number
       moved?: number
       deleted: number
+      frame_children_deleted?: number
     }
     const changeParts = [
       changed.updated ? `${changed.updated} text(s) updated` : '',
+      changed.frames_renamed ? `${changed.frames_renamed} frame(s) renamed` : '',
       changed.styled ? `${changed.styled} styled` : '',
       changed.moved ? `${changed.moved} moved` : '',
-      changed.deleted ? `${changed.deleted} deleted` : ''
+      changed.deleted ? `${changed.deleted} deleted${changed.frame_children_deleted ? ` (including ${changed.frame_children_deleted} frame child element(s))` : ''}` : ''
     ].filter(Boolean)
-    const ids = newNodeIds(res)
+    const ids = namedIds(res.node_ids)
+    const frames = namedIds(res.frame_ids)
     const images = newImageIds(res)
     const movedSummary = formatMoved(res)
     const header =
-      `Drawn: ${added.nodes} node(s), ${added.edges} arrow(s), ${added.texts} text(s)${added.lines ? `, ${added.lines} line(s)` : ''}${added.images ? `, ${added.images} image(s)` : ''}.` +
+      `Drawn: ${added.nodes} node(s), ${added.edges} arrow(s), ${added.texts} text(s)${added.lines ? `, ${added.lines} line(s)` : ''}${added.images ? `, ${added.images} image(s)` : ''}${added.frames ? `, ${added.frames} frame(s)` : ''}.` +
       (changeParts.length ? ` Changed: ${changeParts.join(', ')}.` : '') +
       ` The canvas is now at version ${res.version}.` +
       (ids ? ` Your new nodes: ${ids}.` : '') +
+      (frames ? ` Your new frames: ${frames}.` : '') +
       (images ? ` Your new images: ${images}.` : '') +
       (movedSummary ? ` Moved ids: ${movedSummary}.` : '')
     return { content: boardContent(res, header) }

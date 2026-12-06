@@ -3,6 +3,8 @@
 import { parseImageHeaderSize } from './imageSize.ts'
 import type { ImageSourceMeta } from '../shared/agent.ts'
 import type { Bbox } from '../shared/geometry.ts'
+import { isFrameKind } from '../shared/canvasPlan.ts'
+import { readableFormula } from '../shared/formulaText.ts'
 
 export type { Bbox }
 
@@ -30,6 +32,8 @@ export interface SceneElement {
   height: number
   angle?: number
   isDeleted?: boolean
+  version?: number
+  updated?: number
   text?: string
   fileId?: string | null
   scale?: readonly [number, number]
@@ -55,6 +59,7 @@ export interface SceneElement {
       result?: string
       imageMeta?: ImageSourceMeta
       math?: string // add_math 排出来的公式图片：LaTeX 原文
+      pendingFrame?: { id: string; x: number; y: number }
     }
   } | null
 }
@@ -84,11 +89,13 @@ function provenance(el: SceneElement): { author: Author; agent: string | null; p
 }
 
 export interface SemanticNode {
-  id: string // 给 agent 看的短编号：N1、N2……
+  id: string // 给 agent 看的短编号：N1、N2……；框架独立编号 F1、F2……
   ref: string // Excalidraw 元素 id
   kind: string
   label: string | null
   bbox: Bbox
+  frameId?: string // 所属框架的短编号
+  frameUpdated?: number // 框架最近一次子元素更新时间
   author: Author
   agent: string | null // 哪个 agent 画的；用户画的或没记名字时为 null
   proposed: boolean // true 表示这是 agent 的提议，用户还没确认
@@ -96,6 +103,8 @@ export interface SemanticNode {
 
 export interface SemanticEdge {
   ref: string
+  bbox: Bbox
+  frameId?: string
   from: string | null // 节点短编号；没连上任何节点时为 null
   to: string | null
   label: string | null
@@ -113,6 +122,7 @@ export interface SemanticNote {
   attachedTo: { kind: 'node' | 'edge'; id: string } | null
   position: string | null // 相对位置，如"下方"
   bbox: Bbox
+  frameId?: string
   author: Author
   agent: string | null
   proposed: boolean // true 表示这是 agent 的提议，用户还没确认
@@ -123,6 +133,8 @@ export interface SemanticStroke {
   ref: string
   shape: 'loop' | 'straight' | 'curve'
   bbox: Bbox
+  frameId?: string
+  proposed?: boolean
   encloses: string[] // 被圈住的节点、文字、手绘分组或图片短编号
   near: { id: string; position: string } | null
   imageRegion?: { imageId: string; canvasBbox: Bbox; pixelBbox?: Bbox } | null
@@ -134,6 +146,8 @@ export interface SemanticStrokeGroup {
   refs: string[]
   count: number
   bbox: Bbox
+  frameId?: string
+  proposed?: boolean
   near: { id: string; position: string } | null
   region: string | null // 没有节点可参照时，在整张画里的大致方位，如"右上角"
 }
@@ -152,6 +166,8 @@ export interface SemanticImage {
   id: string
   ref: string
   bbox: Bbox
+  frameId?: string
+  updated?: number
   naturalSize?: { w: number; h: number } | null
   meta?: ImageSourceMeta | null
   resultImageId?: string | null
@@ -170,11 +186,16 @@ export interface SemanticGraph {
   strokeGroups: SemanticStrokeGroup[]
   containment: { parent: string; child: string }[]
   images: SemanticImage[]
-  lines: { ref: string; bbox: Bbox }[]
+  lines: { ref: string; bbox: Bbox; frameId?: string }[]
   needsImage: boolean // 有语义层看不懂的内容，建议 agent 看图
 }
 
 const SHAPE_TYPES = new Set(['rectangle', 'ellipse', 'diamond', 'frame', 'magicframe', 'embeddable', 'iframe'])
+
+export function frameMatches<T extends { id: string; label?: string | null }>(frames: readonly T[], key: string): T[] {
+  const byId = frames.find((frame) => frame.id === key)
+  return byId ? [byId] : frames.filter((frame) => frame.label === key)
+}
 const KIND_NAMES: Record<string, string> = {
   rectangle: '矩形',
   ellipse: '椭圆',
@@ -485,21 +506,40 @@ export function buildGraph(
   )
   nodeEls.sort((a, b) => readingOrder(bboxOf(a), bboxOf(b)))
 
-  const nodes: SemanticNode[] = nodeEls.map((el, i) => ({
-    id: `N${i + 1}`,
-    ref: el.id,
-    kind: el.type,
-    label: el.type === 'text' ? (el.text ?? '').trim() : (boundText.get(el.id) ?? el.name ?? null) || null,
-    bbox: bboxOf(el),
-    ...provenance(el)
-  }))
+  let nodeNo = 0
+  const frameIds = new Map(nodeEls.filter((el) => isFrameKind(el.type)).map((el, i) => [el.id, `F${i + 1}`]))
+  const frameOf = (el: SceneElement): string | undefined => frameIds.get(
+    el.frameId ?? el.customData?.flyingdraws?.pendingFrame?.id ?? ''
+  )
+  const frameFields = (el: SceneElement): { frameId?: string } => {
+    const frameId = frameOf(el)
+    return frameId ? { frameId } : {}
+  }
+  const latestChild = new Map<string, number>()
+  for (const el of elements) {
+    const id = frameOf(el)
+    if (id && Number.isFinite(el.updated)) latestChild.set(id, Math.max(latestChild.get(id) ?? 0, el.updated!))
+  }
+  const nodes: SemanticNode[] = nodeEls.map((el) => {
+    const frame = frameIds.get(el.id)
+    return {
+      id: frame ?? `N${++nodeNo}`,
+      ref: el.id,
+      kind: el.type,
+      label: (el.type === 'text' ? el.text?.trim() : frame ? el.name?.trim() : boundText.get(el.id) ?? el.name) || null,
+      bbox: bboxOf(el),
+      ...frameFields(el),
+      ...(frame ? { frameUpdated: latestChild.get(frame) ?? el.updated ?? 0 } : {}),
+      ...provenance(el)
+    }
+  })
   const nodeByRef = new Map(nodes.map((n) => [n.ref, n]))
 
   const nearestNode = (px: number, py: number): SemanticNode | null => {
     let best: SemanticNode | null = null
     let bestD = EDGE_SNAP_DISTANCE
     for (const n of nodes) {
-      if (n.kind === 'frame' || n.kind === 'magicframe') continue
+      if (isFrameKind(n.kind)) continue
       const d = distToBbox(px, py, n.bbox)
       if (d <= bestD) {
         best = n
@@ -536,7 +576,7 @@ export function buildGraph(
     if (start && end) directed = 'both'
     else if (!start && !end) directed = 'none'
     else if (start && !end) [from, to] = [to, from] // 只有起点有箭头，方向反过来
-    edges.push({ ref: el.id, from, to, label: boundText.get(el.id) ?? null, directed, inferred, ...provenance(el) })
+    edges.push({ ref: el.id, bbox: bboxOf(el), ...frameFields(el), from, to, label: boundText.get(el.id) ?? null, directed, inferred, ...provenance(el) })
     edgeSamples.set(el.id, samplePolyline(pts.length ? pts : [first, last]))
   }
 
@@ -549,7 +589,7 @@ export function buildGraph(
     let bestD = NOTE_ATTACH_DISTANCE
     let bestBox: Bbox | null = null
     for (const n of nodes) {
-      if (n.kind === 'frame' || n.kind === 'magicframe') continue
+      if (isFrameKind(n.kind)) continue
       let d = bboxDistance(b, n.bbox)
       if (!projectionsOverlap(b, n.bbox)) d *= DIAGONAL_PENALTY
       if (d < bestD) {
@@ -573,6 +613,7 @@ export function buildGraph(
       attachedTo: best,
       position: bestBox ? relativePosition(b, bestBox) : null,
       bbox: b,
+      ...frameFields(el),
       ...provenance(el)
     })
   }
@@ -586,6 +627,8 @@ export function buildGraph(
         id: `I${i + 1}`,
         ref: el.id,
         bbox,
+        ...frameFields(el),
+        ...(typeof el.updated === 'number' ? { updated: el.updated } : {}),
         naturalSize,
         meta,
         resultImageId: el.customData?.flyingdraws?.result ?? null,
@@ -598,14 +641,14 @@ export function buildGraph(
       return { el, image, src }
     })
   const images = imageInfos.map((x) => x.image)
-  const lines = elements.filter((el) => el.type === 'line').map((el) => ({ ref: el.id, bbox: bboxOf(el) }))
+  const lines = elements.filter((el) => el.type === 'line').map((el) => ({ ref: el.id, bbox: bboxOf(el), ...frameFields(el) }))
 
   // 手绘笔画
   const nearestTo = (b: Bbox, skip: string[] = []): { id: string; position: string } | null => {
     let near: { id: string; position: string } | null = null
     let bestD = Infinity
     for (const n of nodes) {
-      if (skip.includes(n.id) || n.kind === 'frame' || n.kind === 'magicframe') continue
+      if (skip.includes(n.id) || isFrameKind(n.kind)) continue
       const d = bboxDistance(b, n.bbox)
       if (d < bestD) {
         bestD = d
@@ -622,7 +665,7 @@ export function buildGraph(
       const b = bboxOf(el)
       const diag = Math.hypot(b.w, b.h)
       const shape = classifyStroke(el)
-      return { el, b, diag, shape, samples: strokeSamples(el) }
+      return { el, b, diag, shape, samples: strokeSamples(el), frameId: frameOf(el), proposal: el.customData?.flyingdraws?.proposal }
     })
 
   // 预判「标注圈」：圈住了节点、独立文字、整张图片，或圈住了更小的手绘笔画（如圈住一组手写字）。
@@ -653,6 +696,7 @@ export function buildGraph(
     if (isAnnotationLoop[i]) continue
     for (let j = i + 1; j < raw.length; j++) {
       if (isAnnotationLoop[j]) continue
+      if (raw[i].frameId !== raw[j].frameId || raw[i].proposal !== raw[j].proposal) continue
       if (
         (raw[i].shape === 'loop' && raw[i].diag >= 60 && raw[i].diag > raw[j].diag * 2.5) ||
         (raw[j].shape === 'loop' && raw[j].diag >= 60 && raw[j].diag > raw[i].diag * 2.5)
@@ -671,16 +715,18 @@ export function buildGraph(
     clusters.get(root)!.push(s)
   })
 
-  const strokeDrafts: { ref: string; shape: SemanticStroke['shape']; bbox: Bbox }[] = []
-  const groupDrafts: { refs: string[]; bbox: Bbox }[] = []
+  const strokeDrafts: Pick<SemanticStroke, 'ref' | 'shape' | 'bbox' | 'frameId' | 'proposed'>[] = []
+  const groupDrafts: Pick<SemanticStrokeGroup, 'refs' | 'bbox' | 'frameId' | 'proposed'>[] = []
   for (const members of clusters.values()) {
     // 整簇都是误点大小的，忽略
     if (members.every((s) => s.diag < MIN_STROKE_SIZE)) continue
+    const el = members[0].el
+    const fields = { ...frameFields(el), ...(provenance(el).proposed ? { proposed: true } : {}) }
     if (members.length === 1) {
       const s = members[0]
-      strokeDrafts.push({ ref: s.el.id, shape: s.shape, bbox: s.b })
+      strokeDrafts.push({ ref: el.id, shape: s.shape, bbox: s.b, ...fields })
     } else {
-      groupDrafts.push({ refs: members.map((s) => s.el.id), bbox: unionBbox(members.map((s) => s.b)) })
+      groupDrafts.push({ refs: members.map((s) => s.el.id), bbox: unionBbox(members.map((s) => s.b)), ...fields })
     }
   }
   groupDrafts.sort((a, b) => readingOrder(a.bbox, b.bbox))
@@ -690,10 +736,11 @@ export function buildGraph(
   for (const child of nodes) {
     const el = byId.get(child.ref)!
     let parent: SemanticNode | null = null
-    if (el.frameId) parent = nodeByRef.get(el.frameId) ?? null
+    const frameRef = el.frameId ?? el.customData?.flyingdraws?.pendingFrame?.id
+    if (frameRef) parent = nodeByRef.get(frameRef) ?? null
     if (!parent) {
       for (const cand of nodes) {
-        if (cand === child || cand.kind === 'text') continue
+        if (cand === child || cand.kind === 'text' || isFrameKind(cand.kind)) continue
         if (cand.bbox.w * cand.bbox.h <= child.bbox.w * child.bbox.h) continue
         if (!contains(cand.bbox, child.bbox)) continue
         // 取面积最小的外框，作为直接父节点
@@ -716,10 +763,9 @@ export function buildGraph(
   const strokeGroups: SemanticStrokeGroup[] = groupDrafts.map((g, i) => {
     const near = nearestTo(g.bbox)
     return {
+      ...g,
       id: `S${i + 1}`,
-      refs: g.refs,
       count: g.refs.length,
-      bbox: g.bbox,
       near,
       region: !near && overall ? canvasRegion(g.bbox, overall) : null
     }
@@ -727,10 +773,8 @@ export function buildGraph(
 
   // 单笔接着分组往下编号；现在分组和图片都已定好，计算圈住了谁（含节点、文字、手写组、单笔、图片）
   const numbered: SemanticStroke[] = strokeDrafts.map((s, i) => ({
+    ...s,
     id: `S${strokeGroups.length + i + 1}`,
-    ref: s.ref,
-    shape: s.shape,
-    bbox: s.bbox,
     encloses: [],
     near: null
   }))
@@ -868,15 +912,16 @@ export function buildGraph(
     }
   }
 
-  // 公式图片的内容在文字描述里给了 LaTeX 原文，不用为它们附图
-  const needsImage =
-    images.some((img) => !img.math || img.annotations.length > 0) ||
-    lines.length > 0 ||
-    strokeGroups.length > 0 ||
-    numbered.length > MAX_LISTED_STROKES ||
-    numbered.some((s) => s.shape === 'curve')
+  const graph: SemanticGraph = { nodes, edges, notes, strokes: numbered, strokeGroups, containment, images, lines, needsImage: false }
+  graph.needsImage = needsImageFor(graph)
+  return graph
+}
 
-  return { nodes, edges, notes, strokes: numbered, strokeGroups, containment, images, lines, needsImage }
+// 公式原文已经有文字描述，附图由手绘、普通图片或标注等视觉内容触发。
+function needsImageFor(graph: SemanticGraph, folded?: ReadonlySet<string>): boolean {
+  return graph.images.some((img) => (!img.math && !folded?.has(img.id)) || img.annotations.length > 0) ||
+    graph.lines.length > 0 || graph.strokeGroups.length > 0 ||
+    graph.strokes.length > MAX_LISTED_STROKES || graph.strokes.some((s) => s.shape === 'curve')
 }
 
 function nodeName(nodes: Map<string, SemanticNode>, id: string | null): string {
@@ -886,18 +931,97 @@ function nodeName(nodes: Map<string, SemanticNode>, id: string | null): string {
   return n.label ? `${n.id}「${n.label}」` : `${n.id}（无文字${KIND_NAMES[n.kind] ?? n.kind}）`
 }
 
-// viewer：正在读这份描述的 agent 的名字。别的 agent 画的东西会单独标出来。
-export function summarize(graph: SemanticGraph, meta: { board: string; version: number; viewer?: string | null }): string {
+export const FOLD_FORMULA_THRESHOLD = 12
+const LOOSE_FORMULAS_TO_SHOW = 3
+
+export interface CanvasReadOptions {
+  frame?: string
+  region?: Bbox
+  detail?: 'auto' | 'full'
+  fold?: boolean
+}
+
+function readView(source: SemanticGraph, opts: CanvasReadOptions) {
+  let selectedFrame: SemanticNode | undefined
+  const frames = source.nodes.filter((n) => isFrameKind(n.kind))
+  if (opts.frame !== undefined) {
+    const matches = frameMatches(frames, opts.frame.trim())
+    if (matches.length !== 1) {
+      throw new Error(matches.length ? `有多张题目卡片标题为「${opts.frame}」，请用 F 编号。` : `找不到题目卡片「${opts.frame}」。`)
+    }
+    selectedFrame = matches[0]
+  }
+  const { region } = opts
+  const includes = (item: { id?: string; frameId?: string; bbox: Bbox }) => (
+    (!selectedFrame || item.id === selectedFrame.id || item.frameId === selectedFrame.id) &&
+    (!region || (item.bbox.x <= region.x + region.w && item.bbox.x + item.bbox.w >= region.x &&
+      item.bbox.y <= region.y + region.h && item.bbox.y + item.bbox.h >= region.y))
+  )
+  const scoped = Boolean(selectedFrame || region)
+  const expanded = scoped || opts.detail === 'full' || opts.fold === false
+  const folded = new Set<string>()
+  const foldedFrames = new Set<string>()
+  const looseClusters = new Map<string, Bbox[]>()
+  const formulas = source.images.filter((img) => img.math)
+  if (!expanded && formulas.length > FOLD_FORMULA_THRESHOLD) {
+    const settled = formulas.filter((img) => !img.proposed)
+    const frameIds = new Set(settled.map((img) => img.frameId))
+    // 保留最近改过的一张有公式的卡片。时间相同则沿用阅读序。
+    const recent = frames.filter((f) => frameIds.has(f.id)).sort((a, b) => (b.frameUpdated ?? 0) - (a.frameUpdated ?? 0))[0]
+    const loose = settled.filter((img) => !img.frameId)
+    const showLoose = new Set(loose.slice().reverse().sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, LOOSE_FORMULAS_TO_SHOW))
+    const overall = loose.length ? unionBbox(loose.map((img) => img.bbox)) : null
+    for (const img of settled) {
+      if (img.frameId ? img.frameId === recent?.id : showLoose.has(img)) continue
+      folded.add(img.id)
+      if (img.frameId) foldedFrames.add(img.frameId)
+      else {
+        const regionName = canvasRegion(img.bbox, overall!) ?? '中间'
+        const cluster = looseClusters.get(regionName) ?? []
+        cluster.push(img.bbox)
+        looseClusters.set(regionName, cluster)
+      }
+    }
+  }
+  if (!scoped && !folded.size) return { graph: source, folded, foldedFrames, looseClusters, scoped, expanded }
+  const nodes = source.nodes.filter(includes)
+  const nodeIds = new Set(nodes.map((n) => n.id))
+  const graph: SemanticGraph = {
+    nodes,
+    edges: source.edges.filter(includes),
+    notes: source.notes.filter(includes),
+    strokes: source.strokes.filter(includes),
+    strokeGroups: source.strokeGroups.filter(includes),
+    containment: source.containment.filter(({ parent, child }) => nodeIds.has(parent) && nodeIds.has(child)),
+    images: source.images.filter((img) => includes(img) && (!folded.has(img.id) || img.annotations.length)).map((img) => {
+      if (!folded.has(img.id)) return img
+      const { math: _math, ...rest } = img
+      return rest
+    }),
+    lines: source.lines.filter(includes),
+    needsImage: false
+  }
+  graph.needsImage = needsImageFor(graph, folded)
+  return { graph, folded, foldedFrames, looseClusters, scoped, expanded }
+}
+
+// viewer：正在读这份描述的 agent。编号始终来自整板，筛选和折叠只决定展示哪些行。
+export function describeGraph(source: SemanticGraph, meta: { board: string; version: number; viewer?: string | null }, opts: CanvasReadOptions = {}) {
+  const { graph, folded, foldedFrames, looseClusters, scoped, expanded } = readView(source, opts)
   const nodes = new Map(graph.nodes.map((n) => [n.id, n]))
   const edgeByRef = new Map(graph.edges.map((e) => [e.ref, e]))
   const strokeTotal = graph.strokes.length + graph.strokeGroups.reduce((sum, g) => sum + g.count, 0)
+  const allStrokes = source.strokes.length + source.strokeGroups.reduce((sum, g) => sum + g.count, 0)
+  // 题目卡片（frame）在图里也算节点，但单独列在目录里：计数时分开说，免得「N 个节点」下面却列不出节点
+  const cardCount = source.nodes.filter((n) => isFrameKind(n.kind)).length
   const counts = [
-    `${graph.nodes.length} 个节点`,
-    `${graph.edges.length} 条连线`,
-    graph.notes.length ? `${graph.notes.length} 段文字` : '',
-    strokeTotal ? `${strokeTotal} 笔手绘` : '',
-    graph.images.length ? `${graph.images.length} 张图片` : '',
-    graph.lines.length ? `${graph.lines.length} 条线条` : ''
+    `${source.nodes.length - cardCount} 个节点`,
+    cardCount ? `${cardCount} 张题目卡片` : '',
+    `${source.edges.length} 条连线`,
+    source.notes.length ? `${source.notes.length} 段文字` : '',
+    allStrokes ? `${allStrokes} 笔手绘` : '',
+    source.images.length ? `${source.images.length} 张图片` : '',
+    source.lines.length ? `${source.lines.length} 条线条` : ''
   ].filter(Boolean)
   const out: string[] = [`画板「${meta.board}」v${meta.version}：${counts.join('，')}`]
   // 没标的都是用户画的；agent 自己画的单独标出来，方便它分清哪些是用户的原意
@@ -907,18 +1031,43 @@ export function summarize(graph: SemanticGraph, meta: { board: string; version: 
     return x.agent && meta.viewer && x.agent !== meta.viewer ? `【其他 agent（${x.agent}）画的】` : '【agent 画的】'
   }
 
-  if (graph.nodes.length === 0 && graph.notes.length === 0 && strokeTotal === 0 && graph.images.length === 0) {
-    out.push('（画板是空的）')
-    return out.join('\n')
+  const inFrame = (x: { frameId?: string }) => x.frameId ? `，在 ${x.frameId} 里` : ''
+  const frames = graph.nodes.filter((n) => isFrameKind(n.kind))
+  if (frames.length) {
+    out.push('题目卡片（框架）：')
+    for (const frame of frames) {
+      const { x, y, w, h } = frame.bbox
+      const pictures = source.images.filter((img) => img.frameId === frame.id)
+      const formulas = pictures.filter((img) => img.math).length
+      const hint = foldedFrames.has(frame.id) ? `；部分公式已折叠，用 canvas_read frame="${frame.id}" 展开` : ''
+      out.push(`  ${frame.id}「${frame.label ?? '未命名'}」左上 (${Math.round(x)}, ${Math.round(y)})，${Math.round(w)}×${Math.round(h)}：${formulas} 条公式，${pictures.length - formulas} 张图片${byAgent(frame)}${hint}`)
+    }
+  }
+  if (folded.size) out.push(`已折叠 ${folded.size} 条公式。用 canvas_read detail="full" 展开整板。`)
+  for (const boxes of looseClusters.values()) {
+    const box = unionBbox(boxes)
+    const x = Math.floor(box.x)
+    const y = Math.floor(box.y)
+    const w = Math.max(1, Math.ceil(box.x + box.w) - x)
+    const h = Math.max(1, Math.ceil(box.y + box.h) - y)
+    out.push(`  卡片外 ${boxes.length} 条公式在 (${x}, ${y})，${w}×${h}。用 canvas_read region={"x":${x},"y":${y},"w":${w},"h":${h}} 展开。`)
   }
 
-  if (graph.nodes.length) {
+  if (graph.nodes.length === 0 && graph.notes.length === 0 && strokeTotal === 0 && graph.images.length === 0 && !folded.size &&
+      (!scoped || (graph.lines.length === 0 && graph.edges.length === 0))) {
+    out.push(scoped ? '（所读范围没有内容）' : '（画板是空的）')
+    return { summary: out.join('\n'), graph }
+  }
+
+  const ordinaryNodes = graph.nodes.filter((n) => !isFrameKind(n.kind))
+  if (ordinaryNodes.length) {
     out.push('节点：')
     const parentOf = new Map(graph.containment.map((c) => [c.child, c.parent]))
-    for (const n of graph.nodes) {
+    for (const n of ordinaryNodes) {
       const kind = KIND_NAMES[n.kind] ?? n.kind
       const parent = parentOf.get(n.id)
-      out.push(`  ${n.id} ${n.label ? `「${n.label}」` : '（无文字）'}${kind}${parent ? `，在 ${nodeName(nodes, parent)} 里面` : ''}${byAgent(n)}`)
+      const where = parent && parent !== n.frameId ? `，在 ${nodeName(nodes, parent)} 里面` : inFrame(n)
+      out.push(`  ${n.id} ${n.label ? `「${n.label}」` : '（无文字）'}${kind}${where}${byAgent(n)}`)
     }
   }
 
@@ -928,7 +1077,7 @@ export function summarize(graph: SemanticGraph, meta: { board: string; version: 
       const arrow = e.directed === 'both' ? '↔' : e.directed === 'none' ? '—' : '→'
       const label = e.label ? `，标着「${e.label}」` : ''
       const guess = e.inferred ? '（端点没有吸附，按距离推测）' : ''
-      out.push(`  ${nodeName(nodes, e.from)} ${arrow} ${nodeName(nodes, e.to)}${label}${guess}${byAgent(e)}`)
+      out.push(`  ${nodeName(nodes, e.from)} ${arrow} ${nodeName(nodes, e.to)}${label}${guess}${inFrame(e)}${byAgent(e)}`)
     }
   }
 
@@ -941,7 +1090,7 @@ export function summarize(graph: SemanticGraph, meta: { board: string; version: 
         const e = edgeByRef.get(note.attachedTo.id)
         if (e) where = `（在连线 ${e.from ?? '?'}→${e.to ?? '?'} 的${note.position}）`
       }
-      out.push(`  ${note.id} 「${note.text}」${where}${byAgent(note)}`)
+      out.push(`  ${note.id} 「${note.text}」${where}${inFrame(note)}${byAgent(note)}`)
     }
   }
 
@@ -966,7 +1115,7 @@ export function summarize(graph: SemanticGraph, meta: { board: string; version: 
     out.push('手绘：')
     for (const g of graph.strokeGroups) {
       const where = g.near ? `，在 ${nodeName(nodes, g.near.id)} ${g.near.position}` : g.region ? `，在画面${g.region}` : ''
-      out.push(`  ${g.id} 一组手写或涂鸦（${g.count} 笔）${where}，内容请看附图`)
+      out.push(`  ${g.id} 一组手写或涂鸦（${g.count} 笔）${where}${inFrame(g)}，内容请看附图`)
     }
     const shapeName = { loop: '一个圈', straight: '一条直线', curve: '一条曲线或涂鸦' }
     for (const s of graph.strokes.slice(0, MAX_LISTED_STROKES)) {
@@ -981,7 +1130,7 @@ export function summarize(graph: SemanticGraph, meta: { board: string; version: 
         }
       }
       if (s.near) parts.push(`在 ${nodeName(nodes, s.near.id)} ${s.near.position}`)
-      out.push(`  ${parts.join('，')}`)
+      out.push(`  ${parts.join('，')}${inFrame(s)}`)
     }
     const rest = graph.strokes.length - MAX_LISTED_STROKES
     if (rest > 0) out.push(`  ……另有 ${rest} 笔，请看附图`)
@@ -990,13 +1139,18 @@ export function summarize(graph: SemanticGraph, meta: { board: string; version: 
   if (graph.images.length) {
     const formulas = graph.images.filter((img) => img.math).length
     out.push(
-      formulas === graph.images.length
+      folded.size ? '图片与公式（已折叠的公式仅列标注）：' : formulas === graph.images.length
         ? `图片：${graph.images.length} 张，都是公式（后面给了 LaTeX 原文）`
         : `图片：${graph.images.length} 张（内容请看附图；可用 trace_image 把图里的内容转成可编辑元素${formulas ? `；其中 ${formulas} 张是公式，后面给了 LaTeX 原文` : ''}）`
     )
     for (const img of graph.images) {
       const metaBits: string[] = []
-      if (img.math) metaBits.push(`公式 $${img.math.length > 300 ? `${img.math.slice(0, 300)}…` : img.math}$`)
+      if (img.math) {
+        // 推导链的步骤去掉对齐用的 phantom 和依据外壳，依据单独写出来
+        const formula = readableFormula(img.math)
+        metaBits.push(`公式 $${!expanded && !folded.size && formula.latex.length > 300 ? `${formula.latex.slice(0, 300)}…` : formula.latex}$`)
+        if (formula.why) metaBits.push(`依据「${formula.why}」`)
+      } else if (folded.has(img.id)) metaBits.push('公式原文已折叠')
       else if (img.naturalSize) metaBits.push(`原图 ${img.naturalSize.w}×${img.naturalSize.h} px`)
       if (img.meta?.url) metaBits.push(`来源 ${img.meta.url}`)
       else if (img.meta?.sourcePath) metaBits.push(`来源 ${img.meta.sourcePath}`)
@@ -1004,7 +1158,7 @@ export function summarize(graph: SemanticGraph, meta: { board: string; version: 
       if (img.meta?.round) metaBits.push(`第 ${img.meta.round} 轮结果`)
       const extra = metaBits.length ? `，${metaBits.join('，')}` : ''
       out.push(
-        `  ${img.id} 左上角 (${Math.round(img.bbox.x)}, ${Math.round(img.bbox.y)})，画布上 ${Math.round(img.bbox.w)}×${Math.round(img.bbox.h)}${extra}${byAgent(img)}`
+        `  ${img.id} 左上角 (${Math.round(img.bbox.x)}, ${Math.round(img.bbox.y)})，画布上 ${Math.round(img.bbox.w)}×${Math.round(img.bbox.h)}${extra}${inFrame(img)}${byAgent(img)}`
       )
       for (const ann of img.annotations) {
         const notePart = ann.note ? `，批注「${ann.note}」` : ''
@@ -1030,6 +1184,13 @@ export function summarize(graph: SemanticGraph, meta: { board: string; version: 
       }
     }
   }
-  if (graph.lines.length) out.push(`线条：${graph.lines.length} 条没有箭头的折线（形状请看附图）`)
-  return out.join('\n')
+  if (graph.lines.length) {
+    out.push(`线条：${graph.lines.length} 条没有箭头的折线（形状请看附图）`)
+    for (const line of graph.lines) if (line.frameId) out.push(`  折线${inFrame(line)}`)
+  }
+  return { summary: out.join('\n'), graph }
+}
+
+export function summarize(graph: SemanticGraph, meta: { board: string; version: number; viewer?: string | null }, opts?: CanvasReadOptions): string {
+  return describeGraph(graph, meta, opts).summary
 }

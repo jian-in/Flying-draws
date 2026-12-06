@@ -4,6 +4,22 @@ import type { Bbox } from './geometry.ts'
 export type NodeShape = 'rectangle' | 'ellipse' | 'diamond'
 export type Direction = 'right' | 'down'
 export type MoveSide = 'right' | 'left' | 'below' | 'above'
+export const FRAME_GAP = 80
+export const FRAME_PAD = 24
+
+export const isFrameKind = (kind: string): boolean => kind === 'frame' || kind === 'magicframe'
+
+export interface AddFrameOp {
+  op: 'add_frame'
+  id?: string
+  title: string
+  after?: string
+  side?: 'right' | 'below'
+  x?: number
+  y?: number
+  width?: number
+  height?: number
+}
 
 export interface StyleProps {
   color?: string // 线条和文字的颜色
@@ -16,6 +32,7 @@ export interface StyleProps {
 // 图片和公式放哪：x + y 给左上角；或者 near 贴着一个元素放（side 默认 below，gap 默认 24，
 // 放在下面时和它左对齐、放在旁边时和它顶对齐）；都不给就跟在这批新文字后面往下排。
 export interface ImagePlacement {
+  frame?: string
   x?: number
   y?: number
   near?: string
@@ -70,12 +87,14 @@ export type TraceElement =
   | { kind: 'line'; points: [number, number][]; arrow?: 'none' | 'end' | 'start' | 'both'; color?: string; dashed?: boolean; from?: string; to?: string }
 
 export type DrawOp =
-  | { op: 'add_node'; id: string; label?: string; shape?: NodeShape; x?: number; y?: number }
+  | { op: 'add_node'; id: string; label?: string; shape?: NodeShape; x?: number; y?: number; frame?: string }
   | { op: 'add_edge'; from: string; to: string; label?: string }
-  | { op: 'add_text'; text: string; near?: string; x?: number; y?: number }
+  | { op: 'add_text'; text: string; near?: string; x?: number; y?: number; frame?: string }
+  | AddFrameOp
   // 下面这些会改动已有元素
   | { op: 'move'; id: string; x?: number; y?: number; dx?: number; dy?: number; near?: string; side?: MoveSide; gap?: number }
   | { op: 'update_node'; id: string; label: string }
+  | { op: 'update_frame'; frame: string; title: string }
   | { op: 'delete_node'; id: string }
   | { op: 'update_edge'; from: string; to: string; label: string }
   | { op: 'delete_edge'; from: string; to: string }
@@ -90,6 +109,7 @@ export type DrawOp =
 export interface PlannedNode {
   key: string // agent 在 ops 里起的名字
   elementId: string
+  frameId?: string
   shape: NodeShape
   label: string | null
   x: number
@@ -105,6 +125,7 @@ export interface PlannedNode {
 
 export interface PlannedEdge {
   elementId: string
+  frameId?: string
   fromElementId: string
   toElementId: string
   label: string | null
@@ -115,6 +136,7 @@ export interface PlannedEdge {
 
 export interface PlannedText {
   elementId: string
+  frameId?: string
   text: string
   x: number
   y: number
@@ -140,6 +162,7 @@ export interface PlannedLine {
 export interface PlannedImage {
   key: string | null // agent 在 ops 里给这张图起的名字
   elementId: string
+  frameId?: string
   fileId: string
   dataURL: string
   mimeType: string
@@ -150,9 +173,22 @@ export interface PlannedImage {
   math?: string
 }
 
+export interface PlannedFrame extends Bbox {
+  key: string | null
+  elementId: string
+  title: string
+}
+
+export interface PlannedFrameLayout {
+  roots: string[] // 内容变动、需要按实际子元素大小扩框的卡片
+  origins: Record<string, { x: number; y: number }> // 提议中的子元素以卡片计划落点为参照
+  affectedRefs: string[] // 规划时预计被扩框或随布局平移的已有元素
+  protectedRefs?: string[] // 相较 base_version 已变动，或另有待决提议的元素
+}
+
 export interface PlannedMove {
   id: string // 指令里的目标编号（rebase 后，如 N1 / T1 / S1 / I1 或稳定 id）
-  kind: 'node' | 'text' | 'strokes' | 'image'
+  kind: 'node' | 'text' | 'strokes' | 'image' | 'frame'
   targetKey: string // 主元素 Excalidraw id（节点/文字/图片为自身 id，手绘组为首笔 id）
   elementIds: string[] // 要平移的全部底层元素 id（手绘组含组内全部笔画；节点内绑定文字由渲染端随容器平移）
   dx: number
@@ -218,6 +254,10 @@ export interface DrawPlan {
   texts: PlannedText[]
   lines?: PlannedLine[] // 只有 trace_image 会产生
   images?: PlannedImage[] // 只有 add_image（含排好的 add_math）会产生
+  frames?: PlannedFrame[]
+  frameEdits?: { elementId: string; title: string }[]
+  frameLayout?: PlannedFrameLayout
+  frameChecks?: Record<string, string> // 排版期间卡片的位置或成员有变化时，要求重新规划
   // 换掉节点里或连线上的文字；textId 是新文字元素的 id。relayout 为 true 表示文字没变，只是节点改了形状或大小，要重新摆一下
   updates: { elementId: string; textId: string; label: string | null; relayout?: boolean }[]
   textEdits: { elementId: string; text: string }[] // 改独立文字的内容
@@ -240,6 +280,8 @@ export interface PendingChanges {
   textEdits: DrawPlan['textEdits']
   styles: PlannedStyle[]
   deletes: string[]
+  frameEdits?: DrawPlan['frameEdits']
+  frameLayout?: PlannedFrameLayout
   moves?: PlannedMove[]
   reroutes?: PlannedReroute[]
   moveGhosts?: {
@@ -266,3 +308,89 @@ export interface MathRenderRequest {
 // width / height 是画布上的显示尺寸；dataURL 是按更高倍率栅格化的 PNG
 export type MathRenderResult = { ok: true; dataURL: string; width: number; height: number } | { ok: false; error: string }
 export type MathRenderer = (items: MathRenderRequest[]) => Promise<MathRenderResult[]>
+
+// 节点的绑定文字即使在旧场景里缺少 frameId，也要和它的容器一起走。
+interface FrameMember {
+  id: string
+  frameId?: string | null
+  containerId?: string | null
+  isDeleted?: boolean
+}
+
+export function frameMemberIds(elements: Iterable<FrameMember>, frameId: string): string[] {
+  const live = [...elements].filter((el) => !el.isDeleted)
+  const ids = new Set(live.filter((el) => el.frameId === frameId).map((el) => el.id))
+  for (const el of live) if (el.containerId && ids.has(el.containerId)) ids.add(el.id)
+  return [...ids]
+}
+
+export function frameLayoutStamp(
+  elements: ReadonlyMap<string, FrameMember & { x: number; y: number; width: number; height: number; version?: number }>,
+  frameId: string
+): string {
+  const frame = elements.get(frameId)
+  if (!frame || frame.isDeleted) return ''
+  return JSON.stringify([frameId, ...frameMemberIds(elements.values(), frameId).sort()].map((id) => {
+    const { x, y, width, height, version } = elements.get(id)!
+    return [id, x, y, width, height, version]
+  }))
+}
+
+// 规划用估算尺寸检查冲突，页面用相同规则按实际元素包围盒扩框和平移。
+export function layoutFrameBoxes(input: readonly { id: string; box: Bbox; children?: Bbox[]; reflow?: boolean }[]) {
+  const cards = input.map(({ id, box: before, children, reflow }) => {
+    const box = { ...before }
+    for (const child of children ?? []) {
+      const right = Math.max(box.x + box.w, child.x + child.w + FRAME_PAD)
+      const bottom = Math.max(box.y + box.h, child.y + child.h + FRAME_PAD)
+      box.x = Math.min(box.x, child.x - FRAME_PAD)
+      box.y = Math.min(box.y, child.y - FRAME_PAD)
+      box.w = right - box.x
+      box.h = bottom - box.y
+    }
+    const grew = box.w !== before.w || box.h !== before.h
+    return { id, before, box, grew, reflow: reflow || grew, dx: 0, dy: 0 }
+  })
+  const ordered = cards.sort((a, b) => a.before.y - b.before.y || a.before.x - b.before.x)
+  const rows: (typeof cards)[] = []
+  for (const card of ordered) {
+    const row = rows.at(-1)
+    if (row && card.before.y - row[0].before.y <= 40) row.push(card)
+    else rows.push([card])
+  }
+  const earlier: typeof cards = []
+  for (const row of rows) {
+    row.sort((a, b) => a.before.x - b.before.x)
+    const left: typeof cards = []
+    for (const card of row) {
+      const { box } = card
+      for (const other of left) {
+        const prev = other.box
+        if (!(card.reflow || card.dx || other.reflow || other.dx)) continue
+        if (box.y < prev.y + prev.h && box.y + box.h > prev.y && box.x < prev.x + prev.w && box.x + box.w > other.before.x) {
+          const shift = prev.x + prev.w + FRAME_GAP - box.x
+          box.x += shift
+          card.dx += shift
+        }
+      }
+      left.push(card)
+    }
+    let dy = 0
+    for (const other of earlier) {
+      const prev = other.box
+      for (const { box, reflow, dx } of row) {
+        if (!(reflow || dx || dy || other.reflow || other.dx || other.dy)) continue
+        if (box.x < prev.x + prev.w && box.x + box.w > prev.x &&
+            box.y + dy < prev.y + prev.h && box.y + box.h + dy > other.before.y) {
+          dy = Math.max(dy, prev.y + prev.h + FRAME_GAP - box.y)
+        }
+      }
+    }
+    for (const card of row) {
+      card.dy = dy
+      card.box.y += dy
+    }
+    earlier.push(...row)
+  }
+  return cards.filter(({ grew, dx, dy }) => grew || dx || dy)
+}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { CaptureUpdateAction, convertToExcalidrawElements, Excalidraw, loadFromBlob, MainMenu, newElementWith, serializeAsJSON, useHandleLibrary } from '@excalidraw/excalidraw'
 import { displaySizeForImage, planImageLineage, type LineageCanvasElement } from '../../shared/lineage'
@@ -8,6 +8,7 @@ import { AgentPanel } from './AgentPanel'
 import { CanvasMinimap, type CanvasMinimapHandle } from './CanvasMinimap'
 import { Banner, BoardNameModal, ConfirmModal, MoreMenu, StatusText, type MenuItem, type SaveStatus as Status } from './components/CanvasChrome'
 import { AGENT_SEAT } from '../../shared/agent'
+import { isFormulaElement } from '../../shared/mathFollowUp'
 import { LIBRARY_CALLBACK_URL } from '../../shared/library'
 import { hasUnsafeCustomData, sanitizeElement, sanitizeScene } from '../../shared/sanitizeScene'
 import { scenePrefsKey } from '../../shared/scenePrefs'
@@ -18,7 +19,10 @@ import { applyPlan } from './canvas/applyPlan'
 import { renderMathImages } from './canvas/mathImage'
 import { resolveProposal } from './canvas/proposal'
 import { ProposalDecisionCache, shouldBlockOpenShortcut } from './canvas/appHelpers'
+import { isPdfFile, type PdfCroppedImage } from './canvas/pdfImportCore'
 import '@excalidraw/excalidraw/index.css'
+
+const PdfImportDialog = lazy(() => import('./components/PdfImportDialog').then((m) => ({ default: m.PdfImportDialog })))
 
 // 打开文件由 importSceneFile 接管（CVE-2026-97224）；重置画布由 clearCanvas 接管（背景回到纸色，而不是 Excalidraw 默认的纯白）
 const EXCALIDRAW_UI_OPTIONS = { canvasActions: { loadScene: false, clearCanvas: false } }
@@ -48,6 +52,8 @@ export default function App() {
   const selectedImageRef = useRef<string | null>(null)
   const [selectedCount, setSelectedCount] = useState(0)
   const selectedCountRef = useRef(0)
+  const [selectedFormulas, setSelectedFormulas] = useState(0)
+  const selectedFormulasRef = useRef(0)
   const [deferredDraw, setDeferredDraw] = useState<{ agent: string | null; editingText: boolean } | null>(null)
   const prevElementsRef = useRef<unknown>(null)
   const prevSelectedIdsRef = useRef<unknown>(null)
@@ -58,9 +64,11 @@ export default function App() {
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [pdfFile, setPdfFile] = useState<File | null>(null)
+  const pdfInputRef = useRef<HTMLInputElement | null>(null)
   const [switchingBoard, setSwitchingBoard] = useState(false)
   const modalOpenRef = useRef(false)
-  modalOpenRef.current = creating || renaming || confirmDelete
+  modalOpenRef.current = creating || renaming || confirmDelete || Boolean(pdfFile)
   const boardOpLockRef = useRef(false)
   // Excalidraw 的查看模式（右键菜单可开关）：自己的「重置画布」菜单项和自带的一样，查看模式下不显示
   const [viewMode, setViewMode] = useState(false)
@@ -450,10 +458,45 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [openSceneFile])
+  const openPdfFile = useCallback(() => {
+    if (viewModeRef.current) {
+      setToast('查看模式下无法导入 PDF')
+      return
+    }
+    pdfInputRef.current?.click()
+  }, [])
+  const handleImportPdf = useCallback((images: PdfCroppedImage[]) => {
+    const current = apiRef.current
+    if (!current || !images.length) return
+    void import('./canvas/pdfImport')
+      .then(({ insertPdfImagesToCanvas }) => {
+        const added = insertPdfImagesToCanvas(current, images, {
+          hiddenState: hiddenStateRef.current,
+          filter: filterRef.current,
+          primaryAgent: primaryAgentRef.current
+        })
+        setPdfFile(null)
+        if (added.length) setToast(`已导入 ${added.length} 张 PDF 题图`)
+      })
+      .catch((err) => {
+        setToast(`导入 PDF 失败：${err instanceof Error ? err.message : String(err)}`)
+      })
+  }, [])
   const onCanvasDropCapture = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
       const file = e.dataTransfer?.files?.[0]
-      if (!file || !isSceneFile(file)) return // 图片、素材库等交回 Excalidraw
+      if (!file) return
+      if (isPdfFile(file)) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (viewModeRef.current) {
+          setToast('查看模式下无法导入 PDF')
+          return
+        }
+        setPdfFile(file)
+        return
+      }
+      if (!isSceneFile(file)) return // 图片、素材库等交回 Excalidraw
       e.preventDefault()
       e.stopPropagation()
       void importSceneFile(file)
@@ -519,6 +562,13 @@ export default function App() {
         if (pickedImage !== selectedImageRef.current) {
           selectedImageRef.current = pickedImage
           setSelectedImage(pickedImage)
+        }
+        // 选中了几张公式图片：面板据此显示「追问这一步」
+        const pickedSet = new Set(picked)
+        const formulas = picked.length ? elements.filter((el) => pickedSet.has(el.id) && isFormulaElement(el)).length : 0
+        if (formulas !== selectedFormulasRef.current) {
+          selectedFormulasRef.current = formulas
+          setSelectedFormulas(formulas)
         }
       }
       if (suppressAutoSaveRef.current) return
@@ -1006,6 +1056,7 @@ export default function App() {
             items={[
               { label: '重命名', title: '重命名当前画板', disabled: switchingBoard, onSelect: () => setRenaming(true) },
               { label: '立即保存', title: '立即把当前画布写入文件', onSelect: () => void save(true) },
+              { label: '导入 PDF…', title: '从 PDF 框选题目并去白底放到画布', disabled: switchingBoard || viewMode, onSelect: openPdfFile },
               {
                 label: '打开文件位置',
                 title: '在资源管理器中显示画板文件',
@@ -1259,6 +1310,7 @@ export default function App() {
         board={boardInfo.board}
         onClose={() => setAgentOpen(false)}
         selectedCount={selectedCount}
+        selectedFormulas={selectedFormulas}
         placedImageIds={placedResultIds}
         onClearSelection={() => {
           const current = apiRef.current
@@ -1543,6 +1595,22 @@ export default function App() {
           onConfirm={handleDeleteBoard}
           onClose={() => setConfirmDelete(false)}
         />
+      ) : null}
+      <input
+        ref={pdfInputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (file) setPdfFile(file)
+        }}
+      />
+      {pdfFile ? (
+        <Suspense fallback={<div className="fd-modal-backdrop"><div className="fd-modal">正在载入 PDF 工具…</div></div>}>
+          <PdfImportDialog file={pdfFile} onImport={handleImportPdf} onClose={() => setPdfFile(null)} />
+        </Suspense>
       ) : null}
     </>
   )

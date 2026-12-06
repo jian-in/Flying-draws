@@ -306,4 +306,66 @@ test('MCP bridge exposes all 10 tools with Codex/OpenAI-compatible inputSchemas 
   assert.equal(sentOps[0].path, undefined, 'the path itself is not sent to the canvas')
   assert.equal(sentOps[0].data, pngBytes.toString('base64'))
   assert.deepEqual(sentOps[1], { op: 'add_math', latex: '\\frac{1}{2}', near: 'pic' })
+
+  // add_derivation：桥接展开成一串 add_math 再发给画布；第二步起缺依据的整批挡住
+  const hitsBeforeDerivation = drawOrProposeHits().length
+  const noWhy = await client.callTool({
+    name: 'canvas_draw',
+    arguments: { ops: [{ op: 'add_derivation', steps: [{ latex: 'a=b' }, { latex: '=c' }] }] }
+  })
+  assert.equal(noWhy.isError, true, 'a later step without "why" is rejected')
+  assert.equal(drawOrProposeHits().length, hitsBeforeDerivation, 'a rejected derivation never reaches the daemon')
+  for (const tool of ['canvas_draw', 'canvas_propose'] as const) {
+    const derived = await client.callTool({
+      name: tool,
+      arguments: {
+        ...(tool === 'canvas_propose' ? { question: '这样推对吗？' } : {}),
+        ops: [{ op: 'add_derivation', id: 'd', near: 'N1', side: 'right', steps: [{ latex: 'a=b+b' }, { latex: '=2b', why: '合并同类项' }] }]
+      }
+    })
+    assert.notEqual(derived.isError, true, `${tool} accepts add_derivation`)
+    const derivedOps = drawOrProposeHits().at(-1)?.body.ops as Record<string, unknown>[]
+    assert.deepEqual(derivedOps.map((op) => [op.op, op.id, op.near, op.side]), [
+      ['add_math', 'd_1', 'N1', 'right'],
+      ['add_math', 'd_2', 'd_1', 'below']
+    ])
+    assert.match(String(derivedOps[1].latex), /^\\phantom\{a\}=2b\\qquad\\textcolor\{#868e96\}\{\\small\\text\{（合并同类项）\}\}$/)
+  }
+
+  const readScope = { frame: 'F1', region: { x: -12, y: 25, w: 200, h: 60 }, detail: 'full' }
+  const scopedRead = await client.callTool({ name: 'canvas_read', arguments: readScope })
+  assert.notEqual(scopedRead.isError, true)
+  const readBody = daemonHits.filter(({ url }) => url === '/read').at(-1)?.body
+  assert.deepEqual({ frame: readBody?.frame, region: readBody?.region, detail: readBody?.detail }, readScope)
+  const readCount = daemonHits.filter(({ url }) => url === '/read').length
+  const invalidScope = await client.callTool({ name: 'canvas_read', arguments: { region: { x: 0, y: 0, w: 0, h: 60 } } })
+  assert.equal(invalidScope.isError, true)
+  assert.equal(daemonHits.filter(({ url }) => url === '/read').length, readCount)
+
+  for (const tool of ['canvas_draw', 'canvas_propose'] as const) {
+    const ops = [
+      { op: 'add_frame', id: 'problem12', title: '例 12', after: 'F1', side: 'below' },
+      { op: 'add_math', frame: 'problem12', latex: 'x^2' },
+      { op: 'add_image', frame: 'problem12', svg: '<svg width="1" height="1"/>' },
+      { op: 'add_node', id: 'condition', frame: 'problem12' },
+      { op: 'add_text', frame: 'problem12', text: '目标' },
+      { op: 'update_frame', frame: 'F1', title: '例 11 ✓' }
+    ]
+    const question = tool === 'canvas_propose' ? { question: '这样分题可以吗？' } : {}
+    const response = await client.callTool({ name: tool, arguments: { ...question, base_version: 1, ops } })
+    assert.notEqual(response.isError, true)
+    assert.deepEqual(drawOrProposeHits().at(-1)?.body.ops, ops)
+    const framedDerivation = await client.callTool({
+      name: tool, arguments: {
+        ...question,
+        ops: [
+          { op: 'add_frame', id: 'card', title: '推导' },
+          { op: 'add_derivation', frame: 'card', steps: [{ latex: 'a=b' }, { latex: '=c', why: '代入' }] }
+        ]
+      }
+    })
+    assert.notEqual(framedDerivation.isError, true)
+    const transmitted = drawOrProposeHits().at(-1)?.body.ops as Record<string, unknown>[]
+    assert.deepEqual(transmitted.slice(1).map(({ op, frame }) => [op, frame]), [['add_math', 'card'], ['add_math', 'card']])
+  }
 })

@@ -1,9 +1,9 @@
 // 提议层：用户批准或拒绝 agent 的改动。
 import { CaptureUpdateAction, newElementWith } from '@excalidraw/excalidraw'
-import type { PendingChanges, PlannedMove } from '../../../shared/canvasPlan'
+import { isFrameKind, type PendingChanges, type PlannedMove } from '../../../shared/canvasPlan'
 import { type Api, type HiddenMap, type SceneEl, type Loose, patch } from './types'
 import { unmaskElements } from './scene'
-import { applyChanges, resnapArrowsToElements } from './applyPlan'
+import { applyChanges, fitFrameLayout, resnapArrowsToElements } from './applyPlan'
 
 export const GHOST_NUDGE_THRESHOLD = 24 // 落点框被拖动超过这么远，才告诉 agent"用户又调了落点"
 
@@ -22,6 +22,7 @@ export function resolveProposal(api: Api, proposalId: string, accept: boolean, p
   const all = unmaskElements(api.getSceneElementsIncludingDeleted(), hidden)
   const liveIds = new Set(all.filter((el) => !el.isDeleted).map((el) => el.id))
   const skipped: string[] = []
+  const changedFrames = new Set<string>()
   let working = all
   if (accept && pending) {
     const liveById = new Map(all.filter((el) => !el.isDeleted).map((el) => [el.id, el]))
@@ -43,13 +44,13 @@ export function resolveProposal(api: Api, proposalId: string, accept: boolean, p
       for (const g of ghosts) {
         if (!liveById.has(g.frameId)) {
           // 原位框被删：上面已经记了"不同意…"，这里不重复说
-          skippedMoveTargets.add(g.targetKey)
+          for (const id of g.elementIds) skippedMoveTargets.add(id)
           continue
         }
         const ghostNow = liveById.get(g.ghostId)
         if (!ghostNow) {
           skipped.push(`不同意${g.summary}`)
-          skippedMoveTargets.add(g.targetKey)
+          for (const id of g.elementIds) skippedMoveTargets.add(id)
           continue
         }
         const userDx = ghostNow.x - g.x
@@ -66,7 +67,7 @@ export function resolveProposal(api: Api, proposalId: string, accept: boolean, p
           toTopLeft: { x: ghostNow.x, y: ghostNow.y }
         })
         const nudge = Math.hypot(userDx, userDy)
-        if (nudge >= 1) userAdjustedTargets.add(g.targetKey)
+        if (nudge >= 1) for (const id of g.elementIds) userAdjustedTargets.add(id)
         if (nudge >= GHOST_NUDGE_THRESHOLD) {
           skipped.push(`接受${g.summary}，但把落点又往${nudgeWords(userDx, userDy)}微调了（${Math.round(userDx)}, ${Math.round(userDy)}）`)
         }
@@ -99,6 +100,7 @@ export function resolveProposal(api: Api, proposalId: string, accept: boolean, p
 
     working = applyChanges(all, {
       updates: (pending.updates ?? []).filter((u) => approvedTargets.has(u.elementId)),
+      frameEdits: pending.frameEdits?.filter((edit) => approvedTargets.has(edit.elementId)),
       textEdits: (pending.textEdits ?? []).filter((t) => approvedTargets.has(t.elementId)),
       styles: (pending.styles ?? []).filter((s) => approvedTargets.has(s.elementId)),
       deletes: (pending.deletes ?? []).filter((id) => approvedTargets.has(id)),
@@ -106,6 +108,9 @@ export function resolveProposal(api: Api, proposalId: string, accept: boolean, p
       reroutes: validReroutes,
       pinnedArrows: proposalArrows
     })
+    for (const el of working) {
+      if (!el.isDeleted && el.frameId && liveById.get(el.id) !== el) changedFrames.add(el.frameId)
+    }
 
     // 端点涉及本提议改动（批准的、否决的、微调过落点的）的提议连线，按最终框体重贴两端；
     // 端点的移动被否决或落点被微调时，原来按计划落点算的绕障拐点已经过期，一并丢掉
@@ -124,31 +129,38 @@ export function resolveProposal(api: Api, proposalId: string, accept: boolean, p
     const role = el.customData?.flyingdraws?.role
     return role === 'marker' || role === 'move-ghost'
   }
+  const liveFrames = new Map(working.filter((el) => !el.isDeleted && isFrameKind(el.type)).map((el) => [el.id, el]))
+  const missingFrames = new Set<string>()
+  const newFrames = new Set<string>()
+  const attachedArrows: string[] = []
   const settled = working.map((el) => {
     if (isProposed(el)) {
       hidden.delete(el.id)
       if (!accept || isHelperEl(el)) return newElementWith(el, { isDeleted: true })
-      const prevMark = el.customData?.flyingdraws
+      const { proposal: _proposal, pendingFrame, ...mark } = el.customData?.flyingdraws ?? {}
+      const target = pendingFrame ? liveFrames.get(pendingFrame.id) : undefined
+      if (pendingFrame && !target) {
+        missingFrames.add(pendingFrame.id)
+        return newElementWith(el, { isDeleted: true })
+      }
+      if (isFrameKind(el.type)) newFrames.add(el.id)
+      const frameId = target?.id ?? el.frameId
+      if (frameId) changedFrames.add(frameId)
+      if (target && el.type === 'arrow') attachedArrows.push(el.id)
       return newElementWith(el, {
+        ...(target ? { frameId: target.id, x: el.x + target.x - pendingFrame.x, y: el.y + target.y - pendingFrame.y } : {}),
         opacity: 100,
         // 照图还原时本来就是虚线的线条，接受后仍是虚线
-        strokeStyle: prevMark?.dashed ? 'dashed' : 'solid',
+        strokeStyle: mark.dashed ? 'dashed' : 'solid',
         customData: {
           ...el.customData,
-          flyingdraws: {
-            author: 'agent',
-            ...(typeof prevMark?.agent === 'string' && prevMark.agent ? { agent: prevMark.agent } : {}),
-            ...(prevMark?.seat ? { seat: true } : {}),
-            ...(typeof prevMark?.color === 'string' && prevMark.color ? { color: prevMark.color } : {}),
-            ...(prevMark?.traced ? { traced: true } : {}),
-            ...(prevMark?.dashed ? { dashed: true } : {}),
-            layer: 'final'
-          }
+          flyingdraws: { ...mark, author: 'agent', layer: 'final' }
         }
       })
     }
     return el
   })
+  if (missingFrames.size) skipped.push(`${missingFrames.size} 张目标卡片已删除，跳过了要放入的内容`)
   // 结算后再统一清一遍悬空绑定：指向任何已删元素（本次结算删掉的提议/预览元素，
   // 以及用户在提议挂起期间自己删掉的提议元素）的反向记录和箭头端点都要去掉。
   // 转正的提议元素也要过这一遍，例如用户只删了提议里的新节点、保留了连向它的提议连线。
@@ -157,6 +169,7 @@ export function resolveProposal(api: Api, proposalId: string, accept: boolean, p
   const elements = settled.map((el) => {
     if (el.isDeleted || !dead.size) return el
     const changes: Record<string, unknown> = {}
+    if (el.frameId && dead.has(el.frameId)) changes.frameId = null
     if (el.boundElements?.some((b) => dead.has(b.id))) changes.boundElements = el.boundElements.filter((b) => !dead.has(b.id))
     if (el.type === 'arrow') {
       const arrow = el as Loose
@@ -165,6 +178,12 @@ export function resolveProposal(api: Api, proposalId: string, accept: boolean, p
     }
     return Object.keys(changes).length ? patch(el, changes) : el
   })
-  api.updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY })
+  const layout = pending?.frameLayout
+  const placed = accept && layout
+    ? fitFrameLayout(resnapArrowsToElements(elements, attachedArrows), {
+        ...layout, protectedRefs: undefined, roots: layout.roots.filter((id) => changedFrames.has(id) || newFrames.has(id))
+      }, { reflow: newFrames })
+    : elements
+  api.updateScene({ elements: placed, captureUpdate: CaptureUpdateAction.IMMEDIATELY })
   return skipped
 }

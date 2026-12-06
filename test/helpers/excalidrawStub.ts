@@ -44,6 +44,10 @@ function defaultConvertToExcalidrawElements(
   const out: Record<string, unknown>[] = []
   let seq = 1
   for (const sk of skeletons) {
+    // 和真实 Excalidraw 一样：frame 骨架必须带 children 数组，否则 convertToExcalidrawElements 遍历时抛错
+    if ((sk.type === 'frame' || sk.type === 'magicframe') && !Array.isArray(sk.children)) {
+      throw new TypeError("Cannot read properties of undefined (reading 'forEach')")
+    }
     const id =
       opts?.regenerateIds === false && typeof sk.id === 'string' && sk.id
         ? sk.id

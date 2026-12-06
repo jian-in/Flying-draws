@@ -1,9 +1,8 @@
 // 乐观并发控制与画布场景辅助：元素指纹、短编号重映射（rebaseOps）、写串行队列与场景描述。
-import type { DrawOp } from '../shared/canvasPlan.ts'
-import { buildGraph, summarize, type SceneElement, type SceneFile, type SemanticGraph } from './semantic.ts'
+import { isFrameKind, type DrawOp } from '../shared/canvasPlan.ts'
+import { buildGraph, describeGraph, frameMatches, type CanvasReadOptions, type SceneElement, type SceneFile, type SemanticGraph } from './semantic.ts'
 
 export interface FingerprintElement extends SceneElement {
-  version?: number
   boundElements?: readonly { id: string; type: string }[] | null
   strokeColor?: string
   backgroundColor?: string
@@ -39,9 +38,15 @@ const textFingerprint = (text: FingerprintElement | undefined) => text ? [
  */
 export function elementFingerprints(elements: readonly FingerprintElement[]): Map<string, string> {
   const boundTextByContainer = new Map<string, FingerprintElement>()
+  const childrenByFrame = new Map<string, string[]>()
   for (const el of elements) {
     if (!el.isDeleted && el.type === 'text' && el.containerId) {
       boundTextByContainer.set(el.containerId, el)
+    }
+    if (!el.isDeleted && el.frameId) {
+      const children = childrenByFrame.get(el.frameId) ?? []
+      children.push(el.id)
+      childrenByFrame.set(el.frameId, children)
     }
   }
   const out = new Map<string, string>()
@@ -70,6 +75,7 @@ export function elementFingerprints(elements: readonly FingerprintElement[]): Ma
           el.strokeStyle ?? '',
           el.strokeWidth ?? '',
           el.opacity ?? '',
+          el.frameId ?? '',
           el.customData?.flyingdraws?.layer ?? '',
           labelSig
         ].join('|')
@@ -83,7 +89,8 @@ export function elementFingerprints(elements: readonly FingerprintElement[]): Ma
         el.name, el.groupIds, el.frameId, el.containerId, el.fileId, el.scale,
         crop && [crop.x, crop.y, crop.width, crop.height, crop.naturalWidth, crop.naturalHeight],
         el.startArrowhead, el.endArrowhead, el.points, el.pressures, el.simulatePressure,
-        el.customData?.flyingdraws?.layer, textFingerprint(el.type === 'text' ? el : undefined), textFingerprint(bt)
+        el.customData?.flyingdraws?.layer, textFingerprint(el.type === 'text' ? el : undefined), textFingerprint(bt),
+        isFrameKind(el.type) ? childrenByFrame.get(el.id)?.sort() : undefined
       ]))
     }
   }
@@ -95,13 +102,16 @@ export function elementFingerprints(elements: readonly FingerprintElement[]): Ma
 // 把指令里的旧编号换成同一个元素现在的编号。元素已经不在了的，记进 gone。
 export function rebaseOps(
   ops: readonly DrawOp[],
-  base: readonly { id: string; ref: string; refs?: readonly string[] }[],
+  base: readonly { id: string; ref: string; label?: string | null; refs?: readonly string[] }[],
   graph: SemanticGraph
 ): { ops: DrawOp[]; gone: string[] } {
   const fresh = new Set(ops.flatMap((op) => (
     op.op === 'add_node' || ((op.op === 'add_image' || op.op === 'add_math') && typeof op.id === 'string') ? [String(op.id).trim()] : []
   )))
   const priorById = new Map(base.map((item) => [item.id, item]))
+  const priorFrames = base.filter((item) => /^F\d+$/.test(item.id))
+  const frameKeys = new Set(ops.flatMap((op) => op?.op === 'add_frame' && typeof op.id === 'string' ? [op.id.trim()] : []))
+  const newFrameKeys = new Set<string>()
   const strokeGroups = new Map(graph.strokeGroups.map((group) => [group.id, group.refs]))
   // 元素 → 现在的编号。手绘分组只有在全部成员仍组成同一组时才重映射。
   const nowOf = new Map<string, string>()
@@ -111,6 +121,23 @@ export function rebaseOps(
   for (const g of graph.strokeGroups) for (const ref of g.refs) nowOf.set(ref, g.id)
   for (const img of graph.images) nowOf.set(img.ref, img.id)
   const gone = new Set<string>()
+  const fixFrame = (id: string | undefined, aliases?: ReadonlySet<string>): string | undefined => {
+    if (typeof id !== 'string') return id
+    const key = id.trim()
+    if (aliases?.has(key)) return key
+    const matches = frameMatches(priorFrames, key)
+    const now = matches.length === 1 ? nowOf.get(matches[0].ref) : undefined
+    if (now && /^F\d+$/.test(now)) return now
+    // 标题也按 base_version 解析，避免改名后误命中新建的同名卡片。
+    gone.add(key)
+    return key
+  }
+  const fixTarget = (id: string | undefined): string | undefined => {
+    const key = typeof id === 'string' ? id.trim() : ''
+    if (/^F\d+$/.test(key)) return fixFrame(id)
+    const title = !fresh.has(key) && !priorById.has(key) && !nowOf.has(key) && frameMatches(priorFrames, key).length
+    return title ? fixFrame(id) : fix(id)
+  }
   const fix = <T>(id: T): T => {
     if (typeof id !== 'string') return id
     const key = id.trim()
@@ -127,20 +154,33 @@ export function rebaseOps(
     return now as T
   }
   const out = ops.map((op): DrawOp => {
+    if (!op || typeof op !== 'object') return op
     switch (op.op) {
+      case 'add_frame': {
+        const after = fixFrame(op.after, newFrameKeys)
+        if (typeof op.id === 'string' && op.id.trim()) newFrameKeys.add(op.id.trim())
+        return after === undefined ? op : { ...op, after }
+      }
+      case 'add_node':
+        return op.frame === undefined ? op : { ...op, frame: fixFrame(op.frame, frameKeys) }
       case 'add_edge':
       case 'update_edge':
       case 'delete_edge':
         return { ...op, from: fix(op.from), to: fix(op.to) }
       case 'add_text':
-        return { ...op, near: fix(op.near) }
       case 'add_image':
       case 'add_math':
-        return op.near !== undefined ? { ...op, near: fix(op.near) } : op
+        return {
+          ...op, ...(op.near !== undefined ? { near: fixTarget(op.near) } : {}),
+          ...(op.frame !== undefined ? { frame: fixFrame(op.frame, frameKeys) } : {})
+        }
       case 'move':
-        return { ...op, id: fix(op.id), ...(op.near !== undefined ? { near: fix(op.near) } : {}) }
-      case 'update_node':
+        return { ...op, id: fixTarget(op.id)!, ...(op.near !== undefined ? { near: fixTarget(op.near) } : {}) }
       case 'delete_node':
+        return { ...op, id: fixTarget(op.id)! }
+      case 'update_frame':
+        return { ...op, frame: fixFrame(op.frame)! }
+      case 'update_node':
       case 'update_text':
       case 'delete_text':
       case 'delete_strokes':
@@ -198,7 +238,7 @@ export function createWriteSerializer() {
   }
 }
 
-export const SHORT_ID_RE = /^[NTSI]\d+$/
+export const SHORT_ID_RE = /^[NTSIF]\d+$/
 
 export function collectShortIdRefs(ops: readonly DrawOp[]): string[] {
   const newNodeIds = new Set<string>()
@@ -217,6 +257,13 @@ export function collectShortIdRefs(ops: readonly DrawOp[]): string[] {
   for (const op of ops) {
     if (!op || typeof op !== 'object') continue
     switch (op.op) {
+      case 'add_frame':
+        addIfShort(op.after)
+        break
+      case 'add_node':
+      case 'update_frame':
+        addIfShort(op.frame)
+        break
       case 'add_edge':
       case 'update_edge':
       case 'delete_edge':
@@ -227,6 +274,7 @@ export function collectShortIdRefs(ops: readonly DrawOp[]): string[] {
       case 'add_image':
       case 'add_math':
         addIfShort(op.near)
+        addIfShort(op.frame)
         break
       case 'move':
         addIfShort(op.id)
@@ -270,7 +318,7 @@ export type SceneDescribeInput = string | { elements?: unknown[]; files?: Record
 export function describeSceneData(
   sceneInput: SceneDescribeInput,
   ver: number,
-  opts: { format: string; image: 'auto' | 'always' | 'never' },
+  opts: { format: string; image: 'auto' | 'always' | 'never' } & CanvasReadOptions,
   png: string | null,
   boardId: string,
   viewer: string | null = null,
@@ -282,10 +330,11 @@ export function describeSceneData(
   }
   const elements = (scene.elements ?? []) as FingerprintElement[]
   const graph = precomputedGraph ?? buildGraph(elements as SceneElement[], scene.files ?? null)
-  let summary = summarize(graph, { board: boardId, version: ver, viewer })
-  const wantImage = opts.image === 'always' || (opts.image === 'auto' && graph.needsImage)
+  const { summary: text, graph: view } = describeGraph(graph, { board: boardId, version: ver, viewer }, opts)
+  let summary = text
+  const wantImage = opts.image === 'always' || (opts.image === 'auto' && view.needsImage)
   const attached = wantImage && Boolean(png)
-  if (graph.needsImage) {
+  if (view.needsImage) {
     summary += attached
       ? '\n提示：有文字描述不了的内容（手写、涂鸦、图片或线条），已附画布截图。'
       : '\n提示：有文字描述不了的内容（手写、涂鸦、图片或线条），需要的话用 image: "always" 再读一次拿截图。'
@@ -297,8 +346,8 @@ export function describeSceneData(
       board: boardId,
       version: ver,
       summary,
-      graph: opts.format === 'graph' ? graph : undefined,
-      needs_image: graph.needsImage,
+      graph: opts.format === 'graph' ? view : undefined,
+      needs_image: view.needsImage,
       image_png_base64: attached ? png : null
     }
   }

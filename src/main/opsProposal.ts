@@ -11,7 +11,7 @@ const clip = (s: string, max = 30): string => (s.length > max ? `${s.slice(0, ma
 // info.box 给出元素现在的位置，info.name 给出给 agent 看的叫法（如"节点「登录」"）。
 export function toProposalPlan(
   plan: DrawPlan,
-  info: { box: (ref: string) => Bbox | null; name: (refs: string[]) => string },
+  info: { box: (ref: string) => Bbox | null; name: (refs: string[]) => string; isFrame?: (ref: string) => boolean },
   newId: () => string
 ): { plan: DrawPlan; pending: PendingChanges | null } {
   const groups = new Map<string, Set<string>>()
@@ -39,8 +39,10 @@ export function toProposalPlan(
     const parts: string[] = []
     const removed = refs.every((ref) => plan.deletes.includes(ref))
     if (removed) {
-      parts.push('删除')
+      parts.push(refs.length > 1 && info.isFrame?.(key) ? `删除卡片及其 ${refs.length - 1} 个子元素` : '删除')
     } else {
+      const frameEdit = plan.frameEdits?.find((edit) => edit.elementId === key)
+      if (frameEdit) parts.push(`标题改成「${clip(frameEdit.title)}」`)
       const update = plan.updates.find((u) => u.elementId === key && !u.relayout)
       if (update) parts.push(update.label ? `改成「${clip(update.label)}」` : '去掉文字')
       const edit = plan.textEdits.find((t) => t.elementId === key)
@@ -88,11 +90,13 @@ export function toProposalPlan(
       })
     }
   }
-  if (!markers.length) return { plan, pending: null }
+  if (!markers.length && !plan.frameLayout) return { plan, pending: null }
   return {
-    plan: { ...plan, updates: [], textEdits: [], styles: [], deletes: [], moves: [], reroutes: undefined, markers, ...(moveGhosts.length ? { moveGhosts } : {}) },
+    plan: { ...plan, updates: [], frameEdits: undefined, textEdits: [], styles: [], deletes: [], moves: [], reroutes: undefined, markers, ...(moveGhosts.length ? { moveGhosts } : {}) },
     pending: {
       updates: plan.updates,
+      ...(plan.frameEdits?.length ? { frameEdits: plan.frameEdits } : {}),
+      ...(plan.frameLayout ? { frameLayout: plan.frameLayout } : {}),
       textEdits: plan.textEdits,
       styles: plan.styles,
       deletes: plan.deletes,

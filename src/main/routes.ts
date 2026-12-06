@@ -1,6 +1,6 @@
 // 本地 HTTP 守护进程的路由，给 MCP 桥和外部 agent 调用。
 import { randomBytes } from 'node:crypto'
-import type { SceneElement } from './semantic'
+import type { CanvasReadOptions, SceneElement } from './semantic'
 import type { WaitResult } from './requests'
 import { captureBaseline, type DiffElement } from './diff'
 import { resolveRouteRenameTitle, validateBoardId } from './boards'
@@ -92,6 +92,24 @@ export const routes = {
     return serialized(async () => {
       throwIfAborted(ctx?.signal)
       const image = imageMode(body.image)
+      const read: CanvasReadOptions = {}
+      if (body.detail !== undefined) {
+        if (body.detail !== 'auto' && body.detail !== 'full') throw new Error('detail 必须是 auto 或 full。')
+        read.detail = body.detail
+      }
+      if (body.frame !== undefined) {
+        if (typeof body.frame !== 'string' || !body.frame.trim()) throw new Error('frame 必须是题目卡片的 F 编号或标题。')
+        read.frame = body.frame
+      }
+      if (body.region !== undefined) {
+        const { x, y, w, h } = (body.region ?? {}) as Record<string, unknown>
+        const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+        if (!finite(x) || !finite(y) || !finite(w) || !finite(h) || w <= 0 || h <= 0) {
+          throw new Error('region 需要有限数值 x、y、w、h，且 w、h 必须大于 0。')
+        }
+        read.region = { x, y, w, h }
+      }
+      const opts = { ...read, format: String(body.format ?? 'summary'), image }
       const viewer = actorOf(body)
       if (!win || win.isDestroyed()) {
         bringToFront()
@@ -105,12 +123,12 @@ export const routes = {
       let snap = await takeSnapshot(image === 'always')
       throwIfAborted(ctx?.signal)
       let accepted = await acceptSceneResult(snap.sceneJson, boardId)
-      let res = describe(accepted.scene, accepted.version, { format: String(body.format ?? 'summary'), image }, snap.pngBase64, boardId, viewer)
+      let res = describe(accepted.scene, accepted.version, opts, snap.pngBase64, boardId, viewer)
       if (image === 'auto' && res.needs_image && !snap.pngBase64) {
         snap = await takeSnapshot(true)
         throwIfAborted(ctx?.signal)
         accepted = await acceptSceneResult(snap.sceneJson, boardId)
-        res = describe(accepted.scene, accepted.version, { format: String(body.format ?? 'summary'), image }, snap.pngBase64, boardId, viewer)
+        res = describe(accepted.scene, accepted.version, opts, snap.pngBase64, boardId, viewer)
       }
       throwIfAborted(ctx?.signal)
       const hub = getSession(boardId).hub

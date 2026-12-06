@@ -69,8 +69,11 @@ export const ACP_CANVAS_ONLY_RULE =
   '只通过画布 MCP 工具读写画布：不要直接读写画板文件（.excalidraw），不要用剪贴板、模拟按键或窗口操作往应用里粘贴，' +
   '也不要为了绕开工具限制去翻 Flying draws 的源码或安装目录。工具做不到的事，直接告诉用户。'
 export const CANVAS_MATH_RULE =
-  '数学公式用 canvas_draw / canvas_propose 的 add_math 放上画布（写 LaTeX，画布用 KaTeX 排版）：一步推导一条 add_math，' +
-  '用 near 加 side "below" 往下排；不要把分式写成 a/b 这样的纯文字。自己生成的图片用 add_image 放上画布。'
+  '数学公式用 canvas_draw / canvas_propose 放上画布（写 LaTeX，画布用 KaTeX 排版）：多步推导或计算用 add_derivation，' +
+  '一步只做一次变形（代入、约分、化简各占一步），第二步起每步用 why 写一句依据，不要跳步、不要几步并成一行；单独一条公式用 add_math。' +
+  '不要把分式写成 a/b 这样的纯文字。自己生成的图片用 add_image 放上画布。' +
+  '讲多道题时每题先用 add_frame 建一张题目卡片，题图、文字和推导都带上 frame 放进去；讲完用 update_frame 把进度写进标题（如「例 12 ✓」）；' +
+  '回头看旧题时用 canvas_read 的 frame 参数展开那一题。'
 
 export function canvasPrompt(
   goal: string,
@@ -82,7 +85,7 @@ export function canvasPrompt(
   if (!goal.trim() || goal.length > 16_000) throw new Error('请填写目标（最多 16000 字符）')
   const seat = opts?.seat?.trim() || AGENT_SEAT
   const graph = opts?.graph ?? parseCaptureGraph(capture)
-  const summary = summarize(graph, { board, version: 0, viewer: seat })
+  const summary = summarize(graph, { board, version: 0, viewer: seat }, { fold: capture.selectedIds.length === 0 })
   const directStableTrace = goal.includes('trace_image') && capture.selectedIds.length === 1
   const followUp = opts?.followUp === true && !directStableTrace
   const annotated = graph.images.filter(img => img.annotations.length)
@@ -97,7 +100,7 @@ export function canvasPrompt(
   const toolRules = opts?.engine === 'acp'
     ? (followUp
         ? [
-            '沿用本会话已约定的画布协作规范（引用已有元素前先用 canvas_read 取当前 base_version，需要用户确认的修改用 canvas_propose，只通过画布 MCP 工具改画布，公式用 add_math）。',
+            '沿用本会话已约定的画布协作规范（引用已有元素前先用 canvas_read 取当前 base_version，需要用户确认的修改用 canvas_propose，只通过画布 MCP 工具改画布，公式用 add_math，多步推导用 add_derivation 且每步写依据、不跳步）。',
             `调用画布 MCP 工具（canvas_read / canvas_draw / canvas_propose 等）时均显式传 board=${JSON.stringify(board)}、as=${JSON.stringify(seat)}。`
           ]
         : [

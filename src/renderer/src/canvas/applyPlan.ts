@@ -2,7 +2,7 @@
 import { flushSync } from 'react-dom'
 import { CaptureUpdateAction, convertToExcalidrawElements, newElementWith } from '@excalidraw/excalidraw'
 import { AUTO_TEXT_MAX_W, containerWidthFor, exitPoint, polylineMidpoint, type ShapeBox } from '../../../shared/geometry'
-import type { DrawPlan, PlannedMove, PlannedReroute } from '../../../shared/canvasPlan'
+import { frameLayoutStamp, frameMemberIds, isFrameKind, layoutFrameBoxes, type DrawPlan, type PlannedFrameLayout, type PlannedMove, type PlannedReroute } from '../../../shared/canvasPlan'
 import { type Api, type HiddenMap, type AuthorFilter, type SkeletonList, type SceneEl, type Loose, patch } from './types'
 import { unmaskElements, elementBox, snapshot, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, userIsBusy, showElements, AGENT_COLOR, PROPOSAL_OPACITY } from './scene'
 import { extractSeats, isDynamicSeats, applyAuthorFilter } from './filters'
@@ -27,7 +27,7 @@ export const SAME_DELTA_EPS = 0.5
 // pinnedArrows：已经按最终位置画好、第 5 步不要再动的箭头（提议里按计划落点新画的连线）。
 export function applyChanges(
   elements: SceneEl[],
-  plan: Pick<DrawPlan, 'updates' | 'textEdits' | 'styles' | 'deletes'> & {
+  plan: Pick<DrawPlan, 'updates' | 'textEdits' | 'styles' | 'deletes' | 'frameEdits'> & {
     moves?: PlannedMove[]
     reroutes?: PlannedReroute[]
     forceResnap?: string[]
@@ -36,12 +36,15 @@ export function applyChanges(
 ): SceneEl[] {
   const moves = plan.moves ?? []
   const forced = new Set(plan.forceResnap ?? [])
-  if (!plan.updates.length && !plan.textEdits.length && !plan.styles.length && !plan.deletes.length && !moves.length && !forced.size) {
+  if (!plan.updates.length && !plan.textEdits.length && !plan.styles.length && !plan.deletes.length && !plan.frameEdits?.length && !moves.length && !forced.size) {
     return elements
   }
   const byId = new Map(elements.map((el) => [el.id, el]))
   const gone = new Set(plan.deletes)
-  const goneNodes = new Set(plan.deletes.filter((id) => byId.get(id)?.type !== 'arrow'))
+  for (const id of plan.deletes) {
+    if (isFrameKind(byId.get(id)?.type ?? '')) for (const member of frameMemberIds(elements as Loose[], id)) gone.add(member)
+  }
+  const goneNodes = new Set([...gone].filter((id) => byId.get(id)?.type !== 'arrow'))
   for (const el of elements as Loose[]) {
     if (el.isDeleted || el.type !== 'arrow' || el.customData?.flyingdraws?.author !== 'agent') continue
     if ((el.startBinding && goneNodes.has(el.startBinding.elementId)) || (el.endBinding && goneNodes.has(el.endBinding.elementId))) gone.add(el.id)
@@ -67,6 +70,11 @@ export function applyChanges(
   const noteGeom = (id: string, after: ShapeBox): void => {
     const prev = geom.get(id)
     geom.set(id, { after, pureTranslate: false, dx: prev?.dx ?? 0, dy: prev?.dy ?? 0 })
+  }
+
+  for (const edit of plan.frameEdits ?? []) {
+    const target = current(edit.elementId)
+    if (target && !target.isDeleted && !gone.has(target.id) && isFrameKind(target.type)) replaced.set(target.id, patch(target, { name: edit.title }))
   }
 
   // 1. 先改样式（颜色、填充、形状、宽高），后面的文字重排要用到新形状和尺寸
@@ -171,6 +179,7 @@ export function applyChanges(
           ...text,
           id: u.textId,
           containerId: target.id,
+          frameId: target.frameId,
           strokeColor: target.strokeColor,
           opacity: target.opacity,
           customData: target.customData
@@ -213,26 +222,29 @@ export function applyChanges(
   // 4. 平移。节点里的文字跟着节点走（updateScene 不会替我们同步绑定文字的绝对坐标）
   const translated = new Set<string>()
   for (const m of moves) {
+    const ids = m.kind === 'frame'
+      ? [m.targetKey, ...frameMemberIds(elements as Loose[], m.targetKey).filter((id) => !gone.has(id))]
+      : m.elementIds
     // 手绘组有成员已经不在了：整条移动跳过，不做半截
-    const members = m.elementIds.map((id) => current(id))
-    if (members.some((cur, i) => !cur || cur.isDeleted || gone.has(m.elementIds[i]))) continue
+    const members = ids.map((id) => current(id))
+    if (members.some((cur, i) => !cur || cur.isDeleted || gone.has(ids[i]))) continue
     // 给了目标左上角时，按改样式/自动扩宽之后的真实外接框对齐它，消除主进程估算尺寸带来的偏差
     let mdx = m.dx
     let mdy = m.dy
     if (m.toTopLeft) {
-      const boxes = members.map((cur) => elementBox(cur!))
+      const boxes = (m.kind === 'frame' ? members.slice(0, 1) : members).map((cur) => elementBox(cur!))
       mdx = m.toTopLeft.x - Math.min(...boxes.map((b) => b.x))
       mdy = m.toTopLeft.y - Math.min(...boxes.map((b) => b.y))
     }
     if (!mdx && !mdy) continue
-    for (const id of m.elementIds) {
+    for (const id of ids) {
       if (translated.has(id)) continue
       const cur = current(id)!
       translated.add(id)
       const nextX = cur.x + mdx
       const nextY = cur.y + mdy
       replaced.set(id, patch(cur, { x: nextX, y: nextY }))
-      if (CONTAINER_TYPES.includes(cur.type)) {
+      if (CONTAINER_TYPES.includes(cur.type) || cur.type === 'arrow') {
         const hit = boundTextOf(id)
         if (hit && !translated.has(hit.el.id)) {
           translated.add(hit.el.id)
@@ -382,6 +394,57 @@ export function applyChanges(
   return [...kept, ...added]
 }
 
+// 由渲染端按实际文字尺寸和元素几何扩框。已有卡片的提议在结算时才改动。
+export function fitFrameLayout(
+  elements: SceneEl[],
+  layout: PlannedFrameLayout | undefined,
+  { preview, reflow }: { preview?: string; reflow?: ReadonlySet<string> } = {}
+): SceneEl[] {
+  if (!layout?.roots.length) return elements
+  const roots = new Set(layout.roots)
+  const protectedRefs = new Set(preview ? [] : layout.protectedRefs)
+  const live = new Map((elements as Loose[]).filter((el) => !el.isDeleted).map((el) => [el.id, el]))
+  const cards = [...live.values()].filter((el) => {
+    if (!isFrameKind(el.type)) return false
+    const mark = el.customData?.flyingdraws
+    return preview ? mark?.proposal === preview : mark?.layer !== 'proposal'
+  })
+  const childBox = (el: Loose) => {
+    const box = elementBox(el)
+    if (!el.angle) return box
+    const cos = Math.abs(Math.cos(el.angle))
+    const sin = Math.abs(Math.sin(el.angle))
+    const w = box.w * cos + box.h * sin
+    const h = box.w * sin + box.h * cos
+    return { x: box.x + (box.w - w) / 2, y: box.y + (box.h - h) / 2, w, h }
+  }
+  const effects = layoutFrameBoxes(cards.map((frame) => ({
+    id: frame.id,
+    box: elementBox(frame),
+    children: roots.has(frame.id) ? frameMemberIds(live.values(), frame.id).map((id) => childBox(live.get(id)!)) : undefined,
+    reflow: reflow?.has(frame.id)
+  })))
+  if (!effects.length) return elements
+  const moves: PlannedMove[] = []
+  for (const { id, before, box, dx, dy } of effects) {
+    const elementIds = [id, ...(dx || dy ? frameMemberIds(live.values(), id) : [])]
+    if (elementIds.some((ref) => protectedRefs.has(ref))) {
+      throw new Error('题目卡片扩框时会移动另一个已变动或待确认的元素。请重新读取画布后再试。')
+    }
+    if (dx || dy) moves.push({ id, kind: 'frame', targetKey: id, elementIds, dx, dy, fromBbox: before, toBbox: box })
+  }
+  const changed = applyChanges(elements, { updates: [], textEdits: [], styles: [], deletes: [], moves })
+  const boxes = new Map(effects.map(({ id, box }) => [id, box]))
+  return changed.map((el) => {
+    const box = boxes.get(el.id)
+    const before = live.get(el.id)
+    if (!before || (el === before && !box)) return el
+    const fitted = box ? patch(el, { x: box.x, y: box.y, width: box.w, height: box.h }) : el
+    // 自动让位不计为最近讲过的内容，元素的版本号仍随几何更新。
+    return { ...fitted, updated: before.updated }
+  })
+}
+
 // 把一批箭头的两端重新贴到端点元素当前（最终）的轮廓上，并把连线上的文字摆回中点。
 // 默认保留中间拐点；dropInteriorFor 里的箭头丢掉中间拐点（端点落点变了，原来的绕障拐点已经过期）。
 export function resnapArrowsToElements(elements: SceneEl[], arrowIds: Iterable<string>, dropInteriorFor: ReadonlySet<string> = new Set()): SceneEl[] {
@@ -498,12 +561,22 @@ export async function applyPlan(
   for (const ref of [...plan.existingRefs, ...(plan.stableRefs ?? [])]) {
     if (!alive.has(ref)) throw new Error('an element these ops refer to was just deleted by the user; call canvas_read and try again')
   }
+  if (plan.frameChecks) {
+    const byId = new Map((current as Loose[]).map((el) => [el.id, el]))
+    for (const [id, stamp] of Object.entries(plan.frameChecks)) {
+      if (frameLayoutStamp(byId, id) !== stamp) throw new Error('题目卡片的位置或成员刚被修改，请重新读取画布后再试。')
+    }
+  }
 
   // 照图还原（trace_image）出来的元素带着原图的颜色、填充、字号，画的时候保留，不换成席位颜色
   const lines = plan.lines ?? []
   const images = plan.images ?? []
   const bound = (l: (typeof lines)[number]) => Boolean(l.fromElementId || l.toElementId)
   const skeletons = [
+    // Excalidraw 转换 frame 骨架时会遍历 children（不给就抛错）；成员的 frameId 在下面自己设，所以这里给空数组
+    ...(plan.frames ?? []).map((frame) => ({
+      type: 'frame' as const, id: frame.elementId, name: frame.title, x: frame.x, y: frame.y, width: frame.w, height: frame.h, children: [] as string[]
+    })),
     ...plan.nodes.map((n) => ({
       type: n.shape,
       id: n.elementId,
@@ -556,11 +629,6 @@ export async function applyPlan(
     })),
     ...images.map((img) => ({ type: 'image' as const, id: img.elementId, fileId: img.fileId, x: img.x, y: img.y, width: img.w, height: img.h }))
   ] as unknown as SkeletonList
-  // 图片元素引用的文件数据要先放进场景；同一张图（同一份内容）的 fileId 相同，重复放也没关系
-  if (images.length) {
-    type FileList = Parameters<Api['addFiles']>[0]
-    api.addFiles(images.map((img) => ({ id: img.fileId, dataURL: img.dataURL, mimeType: img.mimeType, created: Date.now() })) as unknown as FileList)
-  }
   const created = skeletons.length ? convertToExcalidrawElements(skeletons, { regenerateIds: false }) : []
 
   // 标上"agent 画的"和席位信息，并把箭头两端绑到节点上（这样用户拖节点时箭头会跟着走）
@@ -591,14 +659,31 @@ export async function applyPlan(
   ])
   const lineById = new Map(lines.map((l) => [l.elementId, l]))
   const mathById = new Map(images.flatMap((img) => (img.math ? [[img.elementId, img.math] as const] : [])))
+  const newFrames = new Set((plan.frames ?? []).map((frame) => frame.elementId))
+  // Excalidraw 用「x || 子元素外框」定 frame 位置，坐标正好是 0 时会被当成没给；转换后按计划值写回
+  const frameGeometry = new Map((plan.frames ?? []).map((frame) => [frame.elementId, { x: frame.x, y: frame.y, width: frame.w, height: frame.h }] as const))
+  const frameByChild = new Map([...plan.nodes, ...plan.texts, ...plan.edges, ...images].flatMap((el) =>
+    el.frameId ? [[el.elementId, el.frameId] as const] : []
+  ))
   const fresh = created.map((el) => {
     // 照图还原的元素（含方框里的文字）保留自己的颜色；提议时照样是虚线半透明，接受后虚线框线恢复成原样
     const isTraced = traced.has(el.id) || (el.type === 'text' && el.containerId !== null && traced.has(el.containerId ?? ''))
     const line = lineById.get(el.id)
     const math = mathById.get(el.id)
+    const frameId = frameByChild.get(el.id) ?? (el.type === 'text' ? frameByChild.get(el.containerId ?? '') : undefined)
+    const deferredOrigin = proposalId && frameId && !newFrames.has(frameId) ? plan.frameLayout?.origins[frameId] : undefined
     const ownLook = isTraced ? (proposalId ? { opacity: PROPOSAL_OPACITY, strokeStyle: 'dashed' as const } : {}) : look
     const ownMark = isTraced ? { ...mark, traced: true, ...(line?.dashed ? { dashed: true } : {}) } : math ? { ...mark, math } : mark
-    const tagged = { ...el, ...ownLook, customData: { ...el.customData, flyingdraws: ownMark } }
+    const tagged = {
+      ...el, ...(frameGeometry.get(el.id) ?? {}), ...ownLook,
+      // Excalidraw 将子元素与框架透明度相乘，框内提议只需要框架淡一次。
+      ...(proposalId && frameId && newFrames.has(frameId) ? { opacity: 100 } : {}),
+      ...(frameId && !deferredOrigin ? { frameId } : {}),
+      customData: {
+        ...el.customData,
+        flyingdraws: deferredOrigin ? { ...ownMark, pendingFrame: { id: frameId!, ...deferredOrigin } } : ownMark
+      }
+    }
     if (line && el.type === 'arrow' && (line.fromElementId || line.toElementId)) {
       if (line.fromElementId) attach(line.fromElementId, el.id)
       if (line.toElementId) attach(line.toElementId, el.id)
@@ -678,7 +763,13 @@ export async function applyPlan(
   const settledScene = proposalId
     ? [...kept, ...freshWithArrows]
     : resnapArrowsToElements([...kept, ...freshWithArrows], plan.edges.map((e) => e.elementId))
-  const nextAll = [...settledScene, ...markerElements, ...ghostElements]
+  const fitted = fitFrameLayout(settledScene, plan.frameLayout, proposalId ? { preview: proposalId } : {})
+  const nextAll = [...fitted, ...markerElements, ...ghostElements]
+  // 通过布局检查后再上图。相同内容的图片可以共用同一个 fileId。
+  if (images.length) {
+    type FileList = Parameters<Api['addFiles']>[0]
+    api.addFiles(images.map((img) => ({ id: img.fileId, dataURL: img.dataURL, mimeType: img.mimeType, created: Date.now() })) as unknown as FileList)
+  }
   if (hidden.size > 0) {
     hidden.clear()
     flushSync(() => {
@@ -700,6 +791,7 @@ export async function applyPlan(
       captureUpdate: CaptureUpdateAction.IMMEDIATELY // 用户可以用撤销去掉 agent 画的这一批
     })
   }
-  showElements(api, [...fresh, ...markerElements, ...ghostElements], Boolean(proposalId))
+  const shown = new Set([...fresh, ...markerElements, ...ghostElements].map((el) => el.id))
+  showElements(api, nextAll.filter((el) => shown.has(el.id)), Boolean(proposalId))
   return { sceneJson: (await snapshot(api, false, hidden)).sceneJson }
 }

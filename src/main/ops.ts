@@ -5,11 +5,13 @@
 // 改动：move、update_node、delete_node、update_edge、delete_edge、update_text、delete_text、delete_strokes、set_style。
 // 改动可以用在任何人画的东西上（用户的、别的 agent 的都行）；还在等用户确认的提议除外。
 // 排版：这一批里没指定坐标的新节点交给 dagre 排成一块，整块放在已有内容下方；
-// 已有元素只在收到 move 指令时平移。
+// 题目卡片连同成员移动，内容超出卡片时扩框并避开相邻卡片。
 import dagre from '@dagrejs/dagre'
 // 带 .ts 后缀：单元测试是用 node 直接跑这些文件的，node 不会自己补后缀
 import { AUTO_TEXT_MAX_W, containerHeightFor, containerWidthFor, exitPoint, type Bbox, type ShapeBox } from '../shared/geometry.ts'
+import { FRAME_GAP, FRAME_PAD, frameLayoutStamp, frameMemberIds, isFrameKind, layoutFrameBoxes } from '../shared/canvasPlan.ts'
 import type {
+  AddFrameOp,
   AddImageOp,
   AddMathOp,
   Direction,
@@ -21,6 +23,7 @@ import type {
   NodeShape,
   PendingChanges,
   PlannedEdge,
+  PlannedFrame,
   PlannedImage,
   PlannedLine,
   PlannedMarker,
@@ -34,7 +37,7 @@ import type {
   TraceElement,
   TraceImageOp
 } from '../shared/canvasPlan.ts'
-import { bboxOf, type SceneElement, type SemanticGraph } from './semantic.ts'
+import { bboxOf, frameMatches, isMarker, type SceneElement, type SemanticGraph } from './semantic.ts'
 import {
   SHORT_ID_RE,
   abortError,
@@ -90,7 +93,7 @@ export {
   unrecordedShortIdConflictMessage
 }
 
-export const MODIFY_OPS = ['move', 'update_node', 'delete_node', 'update_edge', 'delete_edge', 'update_text', 'delete_text', 'delete_strokes', 'set_style']
+export const MODIFY_OPS = ['move', 'update_node', 'update_frame', 'delete_node', 'update_edge', 'delete_edge', 'update_text', 'delete_text', 'delete_strokes', 'set_style']
 
 export class OpsError extends Error {}
 
@@ -493,6 +496,45 @@ function imageDisplaySize(op: AddImageOp, source: ImageSource, where: string): {
   return { w: round(source.w), h: round(source.h) }
 }
 
+function frameDraft(op: AddFrameOp, elementId: string, where: string): PlannedFrame {
+  const key = cleanLabel(op.id)
+  const title = cleanLabel(op.title)
+  if (!title) throw new OpsError(`${where}: add_frame needs a title`)
+  if (op.id !== undefined && (!key || SHORT_ID_RE.test(key))) throw new OpsError(`${where}: give add_frame a name that is different from a canvas short id`)
+  const coords = optionalCoords(op.x, op.y, where)
+  if (coords && (op.after !== undefined || op.side !== undefined)) throw new OpsError(`${where}: give either x/y or after/side`)
+  if (op.side !== undefined && op.side !== 'right' && op.side !== 'below') throw new OpsError(`${where}: side must be right or below`)
+  const w = op.width ?? 640
+  const h = op.height ?? 320
+  if (!isFiniteNumber(w) || !isFiniteNumber(h) || w < 1 || h < 1 || w > 8000 || h > 8000) {
+    throw new OpsError(`${where}: frame width and height must be between 1 and 8000`)
+  }
+  return { key, elementId, title, x: coords ? moveNumber(coords.x, 'x', where) : 0, y: coords ? moveNumber(coords.y, 'y', where) : 0, w, h }
+}
+
+function placeFrame(frame: PlannedFrame, anchor: Bbox | undefined, side: 'right' | 'below', cards: readonly Bbox[], obstacles: readonly Bbox[]) {
+  if (!anchor) {
+    frame.x = obstacles.length ? Math.min(...obstacles.map((box) => box.x)) : START[0]
+    frame.y = obstacles.length ? Math.max(...obstacles.map((box) => box.y + box.h)) + FRAME_GAP : START[1]
+    return
+  }
+  if (side === 'right') {
+    frame.x = anchor.x + anchor.w + FRAME_GAP
+    frame.y = anchor.y
+  } else {
+    const row = cards.filter((box) => Math.abs(box.y - anchor.y) <= 40)
+    frame.x = anchor.x
+    frame.y = Math.max(anchor.y + anchor.h, ...row.map((box) => box.y + box.h)) + FRAME_GAP
+  }
+  // 保持对齐，沿放置方向越过挡路元素。
+  for (;;) {
+    const hits = obstacles.filter((box) => overlaps(frame, box))
+    if (!hits.length) return
+    if (side === 'right') frame.x = Math.max(...hits.map((box) => box.x + box.w)) + FRAME_GAP
+    else frame.y = Math.max(...hits.map((box) => box.y + box.h)) + FRAME_GAP
+  }
+}
+
 interface MoveTarget {
   id: string
   kind: PlannedMove['kind']
@@ -505,7 +547,7 @@ function moveTargets(graph: SemanticGraph): MoveTarget[] {
   const single = (item: { id: string; ref: string; bbox: Bbox; proposed?: boolean }, kind: PlannedMove['kind']): MoveTarget =>
     ({ id: item.id, kind, elementIds: [item.ref], bbox: item.bbox, proposed: item.proposed ?? false })
   return [
-    ...graph.nodes.filter((node) => node.kind !== 'line').map((node) => single(node, 'node')),
+    ...graph.nodes.filter((node) => node.kind !== 'line').map((node) => single(node, isFrameKind(node.kind) ? 'frame' : 'node')),
     ...graph.notes.map((note) => single(note, 'text')),
     ...graph.strokes.map((stroke) => single(stroke, 'strokes')),
     ...graph.strokeGroups.map((group): MoveTarget => ({ ...group, elementIds: group.refs, kind: 'strokes', proposed: false })),
@@ -557,10 +599,53 @@ export function planOps(
   // 已有节点：agent 用上一次读到的短编号（N1、N2……）引用
   const existing = new Map(graph.nodes.map((n) => [n.id, n]))
   const rawById = new Map(opts.elements?.filter((el) => !el.isDeleted).map((el) => [el.id, el]))
+  const existingFrames = graph.nodes.filter((node) => isFrameKind(node.kind))
+  const frameRefs = new Set(existingFrames.map((frame) => frame.ref))
+  const frameDrafts = new Map<number, PlannedFrame>()
+  const framesByKey = new Map<string, PlannedFrame>()
+  const existingFrame = (key: string, where: string) => {
+    const matches = frameMatches(existingFrames, key)
+    if (matches.length > 1) throw new OpsError(`${where}: more than one frame is titled "${key}"; use its F id`)
+    return matches[0]
+  }
+  const membersByFrame = new Map(existingFrames.map((frame) => [frame.ref, opts.elements
+    ? frameMemberIds(rawById.values(), frame.ref)
+    : [
+        ...graph.nodes, ...graph.edges, ...graph.notes, ...graph.strokes, ...graph.images, ...graph.lines
+      ].filter((el) => el.frameId === frame.id).map((el) => el.ref).concat(
+        graph.strokeGroups.filter((group) => group.frameId === frame.id).flatMap((group) => group.refs)
+      )]))
+  const membership = new Map([...membersByFrame].flatMap(([frame, refs]) => refs.map((ref) => [ref, frame] as const)))
+  const existingRefs = new Set<string>()
+  const resolveFrame = (value: string | undefined, where: string): string | undefined => {
+    if (value === undefined) return undefined
+    const key = cleanLabel(value)
+    if (!key) throw new OpsError(`${where}: frame must be a non-empty id or title`)
+    const fresh = framesByKey.get(key)
+    if (fresh) return fresh.elementId
+    const old = existingFrame(key, where)
+    if (!old) throw new OpsError(`${where}: unknown frame "${key}"`)
+    if (old.proposed) throw new OpsError(`${where}: frame ${old.id} is part of an unanswered proposal`)
+    existingRefs.add(old.ref)
+    return old.ref
+  }
+  ops.forEach((op, i) => {
+    const where = `ops[${i}]`
+    if (!op || typeof op !== 'object') throw new OpsError(`${where}: expected a draw operation`)
+    if (op.op !== 'add_frame') return
+    const draft = frameDraft(op, newId(), where)
+    if (draft.key) {
+      if (framesByKey.has(draft.key)) throw new OpsError(`${where}: duplicate id "${draft.key}"`)
+      framesByKey.set(draft.key, draft)
+    }
+    frameDrafts.set(i, draft)
+  })
 
   // ---------- 第一遍：新节点（先定大小，位置等排版） ----------
   const nodes: PlannedNode[] = []
   const byKey = new Map<string, PlannedNode>()
+  const framedNodes = new Map<number, PlannedNode>()
+  const unplacedFrameNodes = new Set<string>()
   const auto = new Set<string>() // 没指定坐标、要自动排版的节点
   ops.forEach((op, i) => {
     if (op.op !== 'add_node') return
@@ -568,37 +653,46 @@ export function planOps(
     if (!key) throw new OpsError(`ops[${i}]: add_node needs an "id"`)
     if (existing.has(key)) throw new OpsError(`ops[${i}]: id "${key}" is already a node on the canvas; pick another id for the new node`)
     if (byKey.has(key)) throw new OpsError(`ops[${i}]: duplicate node id "${key}"`)
+    if (framesByKey.has(key)) throw new OpsError(`ops[${i}]: duplicate id "${key}"`)
     const shape: NodeShape = op.shape ?? 'rectangle'
     if (!['rectangle', 'ellipse', 'diamond'].includes(shape)) throw new OpsError(`ops[${i}]: unknown shape "${String(op.shape)}"`)
     const label = cleanLabel(op.label)
     const coords = optionalCoords(op.x, op.y, `ops[${i}]`)
     const placed = coords !== null
-    const node: PlannedNode = { key, elementId: newId(), shape, label, x: coords ? coords.x : 0, y: coords ? coords.y : 0, ...nodeSize(shape, label) }
-    if (!placed) auto.add(key)
+    const frameId = resolveFrame(op.frame, `ops[${i}].frame`)
+    const node: PlannedNode = { key, elementId: newId(), shape, label, x: coords ? coords.x : 0, y: coords ? coords.y : 0, ...nodeSize(shape, label), ...(frameId ? { frameId } : {}) }
+    if (frameId) {
+      framedNodes.set(i, node)
+      if (!placed) unplacedFrameNodes.add(key)
+    }
+    else if (!placed) auto.add(key)
     nodes.push(node)
     byKey.set(key, node)
   })
 
   // ---------- 第二遍：连线和文字，这里只校验引用，不算位置 ----------
-  const existingRefs = new Set<string>()
   const stableRefs = new Set<string>()
   const edgeOps: { from: string; to: string; label: string | null }[] = []
   const traceOps: { op: TraceImageOp; where: string }[] = []
-  const textOps: { text: string; near: string | null; x: number | null; y: number | null }[] = []
-  const imagePlans: {
+  type TextPlacement = { text: string; near: string | null; x: number | null; y: number | null; frameId?: string }
+  type ImagePlan = {
     key: string | null
     source: ImageSource
     size: { w: number; h: number }
     position: ImagePosition
     anchor?: MoveTarget
+    frameId?: string
     where: string
-  }[] = []
+  }
+  const textOps = new Map<number, TextPlacement>()
+  const imagePlans = new Map<number, ImagePlan>()
   const imageKeys = new Set<string>()
   const moveOps:{ id: string; target: MoveTarget; anchor?: MoveTarget; position: MovePosition; where: string }[] = []
   const movingRefs = new Set<string>()
 
   // 改动和删除：谁画的都能动（用户的、别的 agent 的），只有还在等用户确认的提议不行
   const updates: DrawPlan['updates'] = []
+  const frameEdits = new Map<string, string>()
   const nodeUpdateIndexes = new Map<string, number>()
   const textEdits: DrawPlan['textEdits'] = []
   const styles = new Map<string, PlannedStyle>()
@@ -637,15 +731,15 @@ export function planOps(
     throw new OpsError(`${where}: unknown node "${key}". Use an id from an add_node in this call, or a node id (like N1) from your latest canvas_read`)
   }
   const moveTarget = (id: string, where: string, anchor = false): MoveTarget => {
-    const target = targetsById.get(id) ?? targetsByRef.get(id)
+    const target = targetsById.get(id) ?? targetsByRef.get(id) ?? targetsById.get(existingFrame(id, where)?.id ?? '')
     requireSettledRef(id, where, target)
     if (!target) {
       if (lineRefs.has(id) || existing.get(id)?.kind === 'line') {
         throw new OpsError(`${where}: move cannot ${anchor ? 'use a line or arrow as an anchor' : 'move a line or arrow'}`)
       }
-      throw new OpsError(`${where}: unknown element "${id}". Use an existing N, T, S, or I id, or its stable element id`)
+      throw new OpsError(`${where}: unknown element "${id}". Use an existing N, T, S, I or F id, or its stable element id`)
     }
-    const refs = targetsById.has(id) ? existingRefs : stableRefs
+    const refs = targetsByRef.get(id) === target && !targetsById.has(id) ? stableRefs : existingRefs
     for (const ref of target.elementIds) refs.add(ref)
     return target
   }
@@ -699,13 +793,30 @@ export function planOps(
   }
 
   ops.forEach((op, i) => {
-    if (op.op === 'update_node' || op.op === 'delete_node') {
-      const node = oldNode(String(op.id ?? '').trim(), `ops[${i}].id`)
-      touch([node.ref])
+    if (op.op === 'update_frame') {
+      const where = `ops[${i}]`
+      const frame = existingFrame(String(op.frame ?? '').trim(), where)
+      const title = cleanLabel(op.title)
+      if (!frame || !title) throw new OpsError(`${where}: update_frame needs an existing frame and a title`)
+      requireSettledRef(frame.id, where)
+      touch([frame.ref])
+      frameEdits.set(frame.ref, title)
+    } else if (op.op === 'update_node' || op.op === 'delete_node') {
+      const where = `ops[${i}].id`
+      const key = String(op.id ?? '').trim()
+      const node = (op.op === 'delete_node' && !existing.has(key) ? existingFrame(key, where) : undefined) ?? oldNode(key, where)
+      requireSettledRef(node.id, where)
       if (op.op === 'delete_node') {
-        deletes.add(node.ref)
+        const refs = [node.ref, ...(membersByFrame.get(node.ref) ?? [])]
+        for (const ref of refs) {
+          requireSettledRef(ref, where)
+          deletes.add(ref)
+        }
+        touch(refs)
         deletedKeys.add(node.id)
       } else {
+        if (isFrameKind(node.kind)) throw new OpsError(`${where}: use update_frame to change a problem frame title`)
+        touch([node.ref])
         const index = nodeUpdateIndexes.get(node.ref) ?? updates.length
         nodeUpdateIndexes.set(node.ref, index)
         updates[index] = { elementId: node.ref, textId: newId(), label: cleanLabel(op.label) }
@@ -767,11 +878,17 @@ export function planOps(
     } else if (op.op === 'move') {
       const where = `ops[${i}]`
       const id = typeof op.id === 'string' ? op.id.trim() : ''
-      const target = moveTarget(id, `${where}.id`)
+      const found = moveTarget(id, `${where}.id`)
+      const members = membersByFrame.get(found.elementIds[0])
+      const target = members?.length ? { ...found, elementIds: [...found.elementIds, ...members] } : found
       const position = movePosition(op, where)
+      if (position.mode === 'near' && unplacedFrameNodes.has(position.near)) {
+        throw new OpsError(`${where}: a new node inside a frame needs explicit coordinates to anchor move`)
+      }
       const anchor = position.mode === 'near' && !byKey.has(position.near) ? moveTarget(position.near, `${where}.near`, true) : undefined
       if (anchor?.elementIds.some((ref) => target.elementIds.includes(ref))) throw new OpsError(`${where}: move cannot use its own target as near`)
       for (const ref of target.elementIds) {
+        requireSettledRef(ref, where)
         if (movingRefs.has(ref)) throw new OpsError(`${where}: element "${id}" is already moved in this call`)
         movingRefs.add(ref)
         modifiedRefs.add(ref)
@@ -790,11 +907,12 @@ export function planOps(
       const placed = coords !== null
       const near = String(op.near ?? '').trim()
       if (placed && near && !byKey.has(near)) requireSettledRef(near, `ops[${i}].near`)
-      textOps.push({
+      textOps.set(i, {
         text,
         near: !placed && near ? check(near, `ops[${i}].near`) : null,
         x: coords ? coords.x : null,
-        y: coords ? coords.y : null
+        y: coords ? coords.y : null,
+        frameId: resolveFrame(op.frame, `ops[${i}].frame`)
       })
     } else if (op.op === 'trace_image') {
       requireSettledRef(String(op.image ?? '').trim(), `ops[${i}].image`)
@@ -805,7 +923,7 @@ export function planOps(
       if (!source) throw new OpsError(`${where}: add_image needs "svg", "data" or "path"`)
       const key = typeof op.id === 'string' && op.id.trim() ? op.id.trim() : null
       if (key && SHORT_ID_RE.test(key)) throw new OpsError(`${where}: id "${key}" looks like a canvas id; pick a name like "step1"`)
-      if (key && (byKey.has(key) || imageKeys.has(key))) throw new OpsError(`${where}: duplicate id "${key}"`)
+      if (key && (byKey.has(key) || imageKeys.has(key) || framesByKey.has(key))) throw new OpsError(`${where}: duplicate id "${key}"`)
       const position = imagePosition(op, where)
       let anchor: MoveTarget | undefined
       if (position.mode === 'near') {
@@ -814,13 +932,13 @@ export function planOps(
         if (!byKey.has(position.near) && !imageKeys.has(position.near)) anchor = moveTarget(position.near, `${where}.near`, true)
       }
       if (key) imageKeys.add(key)
-      imagePlans.push({ key, source, size: imageDisplaySize(op, source, where), position, anchor, where })
+      imagePlans.set(i, { key, source, size: imageDisplaySize(op, source, where), position, anchor, where, frameId: resolveFrame(op.frame, `${where}.frame`) })
     } else if (op.op === 'add_math') {
       throw new OpsError(`ops[${i}]: add_math has to be typeset before planning`)
-    } else if (op.op !== 'add_node') {
+    } else if (op.op !== 'add_node' && op.op !== 'add_frame') {
       throw new OpsError(
-        `ops[${i}]: unknown op "${String((op as { op?: unknown }).op)}". Supported: add_node, add_edge, add_text, add_image, add_math, trace_image, ` +
-          'move, update_node, delete_node, update_edge, delete_edge, update_text, delete_text, delete_strokes, set_style'
+        `ops[${i}]: unknown op "${String((op as { op?: unknown }).op)}". Supported: add_frame, add_node, add_edge, add_text, add_image, add_math, trace_image, ` +
+          'move, update_frame, update_node, delete_node, update_edge, delete_edge, update_text, delete_text, delete_strokes, set_style'
       )
     }
   })
@@ -830,11 +948,15 @@ export function planOps(
     updates.push({ elementId: ref, textId: newId(), label, relayout: true })
   }
   // 同一批里又删又用同一个节点，说明指令自相矛盾
+  for (const node of graph.nodes) if (deletes.has(node.ref)) deletedKeys.add(node.id)
+  for (const { frameId } of [...nodes, ...textOps.values(), ...imagePlans.values()]) {
+    if (frameId && deletes.has(frameId)) throw new OpsError('this call deletes a frame and also adds content to it')
+  }
   for (const e of edgeOps) {
     for (const key of [e.from, e.to]) if (deletedKeys.has(key)) throw new OpsError(`this call deletes node ${key} and also adds an arrow to it`)
   }
-  for (const t of textOps) if (t.near && deletedKeys.has(t.near)) throw new OpsError(`this call deletes node ${t.near} and also puts text next to it`)
-  for (const p of imagePlans) {
+  for (const t of textOps.values()) if (t.near && deletedKeys.has(t.near)) throw new OpsError(`this call deletes node ${t.near} and also puts text next to it`)
+  for (const p of imagePlans.values()) {
     if (p.anchor?.elementIds.some((ref) => deletes.has(ref))) throw new OpsError(`${p.where}: the near anchor "${p.anchor.id}" is deleted in this call`)
   }
   for (const { id, target, anchor, where } of moveOps) {
@@ -862,7 +984,7 @@ export function planOps(
   const groupBoxes = new Map<string, Bbox>()
   const splitStrokeGroups = new Set<string>()
   const currentBox = (target: MoveTarget): Bbox => {
-    if (target.elementIds.length === 1) return virtualBoxes.get(target.elementIds[0]) ?? target.bbox
+    if (target.kind === 'frame' || target.elementIds.length === 1) return virtualBoxes.get(target.elementIds[0]) ?? target.bbox
     if (!splitStrokeGroups.has(target.id)) return groupBoxes.get(target.id) ?? target.bbox
     const members = target.elementIds.map((ref) => {
       const member = targetsByRef.get(ref)
@@ -889,8 +1011,8 @@ export function planOps(
 
   // 挂在新节点旁边的文字：排版时给它留出位置（横排时在节点下方，竖排时在节点右侧）
   const reserved = new Map<string, { w: number; h: number }>()
-  for (const t of textOps) {
-    if (!t.near || !auto.has(t.near)) continue
+  for (const t of textOps.values()) {
+    if (t.frameId || !t.near || !auto.has(t.near)) continue
     const size = textSize(t.text)
     const r = reserved.get(t.near) ?? { w: 0, h: 0 }
     if (direction === 'right') reserved.set(t.near, { w: Math.max(r.w, size.w), h: r.h + size.h + TEXT_GAP })
@@ -950,7 +1072,7 @@ export function planOps(
     ].map((node) => virtualBoxes.get(node.ref) ?? node.bbox)
     const bottomOfAll = layoutBoxes.length ? Math.max(...layoutBoxes.map((b) => b.y + b.h)) + BLOCK_GAP : START[1]
     // 给手工指定了坐标的新节点也留出位置
-    const pinned = nodes.filter((n) => !auto.has(n.key)).map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h }))
+    const pinned = nodes.filter((n) => !auto.has(n.key) && !n.frameId)
     const obstacles = [...layoutBoxes, ...pinned]
     const root = edgeOps.length ? existing.get(edgeOps[0].from) : undefined
     let fanOrigin: [number, number] | null = null
@@ -1034,7 +1156,9 @@ export function planOps(
     if (position.mode === 'near') {
       const anchorBox = anchor ? currentBox(anchor) : byKey.get(position.near)!
       const omitted = new Set([...deletes, ...target.elementIds])
-      const obstacles = [...sceneBoxes(omitted).map(({ box }) => box), ...lineBoxes, ...nodes]
+      const parent = membership.get(target.elementIds[0])
+      if (parent && anchor?.elementIds.some((ref) => membership.get(ref) === parent)) omitted.add(parent)
+      const obstacles = [...sceneBoxes(omitted).map(({ box }) => box), ...lineBoxes, ...nodes.filter((node) => !node.frameId)]
       const placed = placeBeside({ w: fromBbox.w, h: fromBbox.h }, anchorBox, position.side, position.gap, obstacles)
       x = placed.x
       y = placed.y
@@ -1061,6 +1185,15 @@ export function planOps(
     if (elementIds.length === 1) {
       virtualBoxes.set(targetKey, toBbox)
       if (groupedMemberRefs.has(targetKey)) splitStrokeGroups.add(target.id)
+    } else if (kind === 'frame') {
+      virtualBoxes.set(targetKey, toBbox)
+      for (const ref of elementIds.slice(1)) {
+        const member = targetsByRef.get(ref)
+        const raw = rawById.get(ref)
+        const box = member ? currentBox(member) : raw && bboxOf(raw)
+        if (box) virtualBoxes.set(ref, { ...box, x: box.x + dx, y: box.y + dy })
+        if (member && groupedMemberRefs.has(ref)) splitStrokeGroups.add(member.id)
+      }
     } else {
       groupBoxes.set(target.id, toBbox)
       for (const ref of elementIds) {
@@ -1084,8 +1217,82 @@ export function planOps(
     const collisions = [...new Set(others.filter(({ id, box }) => !containers.has(id) && overlaps(move.toBbox, box)).map(({ id }) => id))]
     if (collisions.length) move.overlaps = collisions
   }
-  const allBoxes = [...sceneBoxes(deletes).map(({ box }) => box), ...lineBoxes]
+  const allBoxes = [
+    ...sceneBoxes(deletes).map(({ box }) => box),
+    ...graph.lines.filter((line) => !deletes.has(line.ref)).map((line) => virtualBoxes.get(line.ref) ?? line.bbox)
+  ]
   if (!auto.size && allBoxes.length) blockLeft = Math.min(...allBoxes.map((box) => box.x))
+
+  // 新卡片跟在已移动的画布内容之后。after 只允许引用前面已定位的新卡片。
+  const frames = [...frameDrafts.values()]
+  const frameBoxes = new Map(existingFrames.filter((f) => !deletes.has(f.ref)).map((f) => [f.ref, virtualBoxes.get(f.ref) ?? f.bbox]))
+  const frameObstacles = frames.length ? [
+    ...allBoxes, ...nodes.filter((n) => !n.frameId),
+    ...[...rawById.values()].filter((el) => !deletes.has(el.id) && !isMarker(el)).map((el) => virtualBoxes.get(el.id) ?? bboxOf(el)),
+    ...[...textOps.values()].flatMap(({ frameId, x, y, text }) => !frameId && x !== null && y !== null ? [{ x, y, ...textSize(text) }] : []),
+    ...[...imagePlans.values()].flatMap(({ frameId, position, size }) => !frameId && position.mode === 'absolute' ? [{ x: position.x, y: position.y, ...size }] : [])
+  ] : []
+  const earlierFrames = new Map<string, PlannedFrame>()
+  const layoutAnchors = new Set<string>()
+  let lastFrame = existingFrames.filter((f) => !f.proposed && !deletes.has(f.ref)).at(-1)?.ref
+  for (const [i, frame] of frameDrafts) {
+    const op = ops[i] as AddFrameOp
+    if (op.x === undefined || op.x === null) {
+      let anchor = lastFrame ? frameBoxes.get(lastFrame) : undefined
+      if (op.after !== undefined) {
+        const where = `ops[${i}].after`
+        const key = cleanLabel(op.after)
+        if (!key) throw new OpsError(`${where}: after must be a non-empty frame id or title`)
+        const local = earlierFrames.get(key)
+        if (local) anchor = local
+        else {
+          const old = existingFrame(key, where)
+          if (!old || deletes.has(old.ref)) throw new OpsError(`${where}: unknown frame "${key}"; refer to an existing frame or earlier add_frame`)
+          requireSettledRef(old.id, where)
+          existingRefs.add(old.ref)
+          anchor = frameBoxes.get(old.ref)
+        }
+      }
+      if (lastFrame && op.after === undefined && frameRefs.has(lastFrame)) layoutAnchors.add(lastFrame)
+      placeFrame(frame, anchor, op.side ?? 'right', [...frameBoxes.values()], frameObstacles)
+    }
+    if (frame.key) earlierFrames.set(frame.key, frame)
+    lastFrame = frame.elementId
+    frameBoxes.set(frame.elementId, frame)
+    frameObstacles.push(frame)
+    allBoxes.push(frame)
+  }
+
+  const semanticBoxes = new Map([
+    ...graph.nodes, ...graph.edges, ...graph.notes, ...graph.strokes, ...graph.images, ...graph.lines
+  ].map((el) => [el.ref, el.bbox]))
+  const frameChildren = new Map<string, Bbox[]>()
+  for (const [frame, refs] of membersByFrame) {
+    frameChildren.set(frame, refs.flatMap((ref) => {
+      if (deletes.has(ref)) return []
+      const raw = rawById.get(ref)
+      const box = virtualBoxes.get(ref) ?? (raw ? bboxOf(raw) : semanticBoxes.get(ref))
+      const edit = textEdits.find((text) => text.elementId === ref)
+      return box ? [edit ? { ...box, ...textSize(edit.text) } : box] : []
+    }))
+  }
+  const editedTextRefs = new Set(textEdits.map(({ elementId }) => elementId))
+  const layoutRoots = new Set([...modifiedRefs].flatMap((ref) => {
+    const parent = membership.get(ref)
+    const onlyMovedWithFrame = moveByRef.get(ref)?.kind === 'frame' && !nodeUpdates.has(ref) && !styles.has(ref) && !editedTextRefs.has(ref)
+    return parent && !deletes.has(parent) && !deletes.has(ref) && !onlyMovedWithFrame ? [parent] : []
+  }))
+  const rememberChild = (frameId: string, box: Bbox) => {
+    const list = frameChildren.get(frameId) ?? []
+    list.push(box)
+    frameChildren.set(frameId, list)
+    layoutRoots.add(frameId)
+  }
+  const stackInFrame = (frameId: string): { x: number; y: number } => {
+    const frame = frameBoxes.get(frameId)!
+    const children = frameChildren.get(frameId) ?? []
+    return { x: frame.x + FRAME_PAD, y: Math.max(frame.y + FRAME_PAD, ...children.map((box) => box.y + box.h + TEXT_GAP)) }
+  }
 
   // ---------- 连线的起止点 ----------
   const nodeBox = (node: SemanticGraph['nodes'][number]): Box => ({
@@ -1100,14 +1307,22 @@ export function planOps(
   }
   // ---------- 文字 ----------
   const stacked = new Map<string, number>() // 同一个节点旁边已经放了多高（或多宽）的文字
-  let looseY = (blockBottom ?? (allBoxes.length ? Math.max(...allBoxes.map((b) => b.y + b.h)) : START[1] - TEXT_GAP * 2)) + TEXT_GAP * 2
-  const texts: PlannedText[] = textOps.map((t) => {
+  const looseBottom = blockBottom ?? (allBoxes.length ? Math.max(...allBoxes.map((b) => b.y + b.h)) : START[1] - TEXT_GAP * 2)
+  let looseY = Math.max(looseBottom, ...frames.map((frame) => frame.y + frame.h)) + TEXT_GAP * 2
+  const placeText = (t: TextPlacement): PlannedText => {
     const size = textSize(t.text)
     let x: number
     let y: number
     if (t.x !== null && t.y !== null) {
       x = t.x
       y = t.y
+    } else if (t.frameId && t.near) {
+      const { box } = boxOf(t.near)
+      const placed = placeBeside(size, box, 'below', TEXT_GAP, frameChildren.get(t.frameId) ?? [], 'start')
+      x = placed.x
+      y = placed.y
+    } else if (t.frameId) {
+      ({ x, y } = stackInFrame(t.frameId))
     } else if (t.near) {
       const { box } = boxOf(t.near)
       const used = stacked.get(t.near) ?? 0
@@ -1124,27 +1339,23 @@ export function planOps(
       y = looseY
       looseY += size.h + TEXT_GAP
     }
-    return { elementId: newId(), text: t.text, x, y }
-  })
-
-  // 连线要绕开的东西：画布上已有的，加上这一批新画的节点
-  const edgeObstacles: Bbox[] = [...allBoxes, ...nodes, ...texts.map(t => ({ x: t.x, y: t.y, ...textSize(t.text) }))]
-  const edges: PlannedEdge[] = edgeOps.map((e, i) => {
-    const from = boxOf(e.from)
-    const to = boxOf(e.to)
-    return {
-      elementId: newId(),
-      fromElementId: from.elementId,
-      toElementId: to.elementId,
-      label: e.label,
-      ...routeBetween(from.box, to.box, edgeObstacles, bends.get(i))
-    }
-  })
+    if (t.frameId) rememberChild(t.frameId, { x, y, ...size })
+    return { elementId: newId(), text: t.text, x, y, ...(t.frameId ? { frameId: t.frameId } : {}) }
+  }
+  const deferredTexts: TextPlacement[] = []
+  const texts: PlannedText[] = []
+  const placedNodeIds = new Set(nodes.filter((n) => !unplacedFrameNodes.has(n.key)).map((n) => n.elementId))
+  for (const t of textOps.values()) {
+    if (t.frameId) continue
+    const anchor = t.near ? byKey.get(t.near) : undefined
+    if (anchor && !placedNodeIds.has(anchor.elementId)) deferredTexts.push(t)
+    else texts.push(placeText(t))
+  }
 
   // ---------- 照图还原：每张图画成一块，放在原图旁边的空位（或叠在原图上） ----------
   const lines: PlannedLine[] = []
   const placedSoFar: Bbox[] = [
-    ...nodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h })),
+    ...nodes.filter((n) => !n.frameId),
     ...texts.map((t) => ({ x: t.x, y: t.y, ...textSize(t.text) }))
   ]
   const traceGraph = traceOps.length && moves.length
@@ -1160,10 +1371,27 @@ export function planOps(
     placedSoFar.push(traced.block)
   }
 
-  // ---------- 图片和公式：按指令顺序摆，后面的可以贴着前面的放 ----------
+  // ---------- 卡片内的节点、文字、图片和公式按同一批指令顺序排 ----------
   const images: PlannedImage[] = []
   const imageBoxes = new Map<string, Bbox>()
-  for (const p of imagePlans) {
+  for (let i = 0; i < ops.length; i++) {
+    const node = framedNodes.get(i)
+    if (node?.frameId) {
+      if (!placedNodeIds.has(node.elementId)) Object.assign(node, stackInFrame(node.frameId))
+      placedNodeIds.add(node.elementId)
+      rememberChild(node.frameId, node)
+      placedSoFar.push(node)
+    }
+    const text = textOps.get(i)
+    if (text?.frameId) {
+      const near = text.near ? byKey.get(text.near) : undefined
+      if (near && !placedNodeIds.has(near.elementId)) throw new OpsError(`ops[${i}]: place the near node inside the frame before adding text near it`)
+      const placed = placeText(text)
+      texts.push(placed)
+      placedSoFar.push({ ...placed, ...textSize(placed.text) })
+    }
+    const p = imagePlans.get(i)
+    if (!p) continue
     const { w, h } = p.size
     let x: number
     let y: number
@@ -1172,17 +1400,22 @@ export function planOps(
       y = p.position.y
     } else if (p.position.mode === 'near') {
       const fresh = byKey.get(p.position.near)
+      if (fresh && !placedNodeIds.has(fresh.elementId)) throw new OpsError(`${p.where}: place the near node inside the frame before adding an image near it`)
       const anchorBox = imageBoxes.get(p.position.near)
         ?? (fresh ? { x: fresh.x, y: fresh.y, w: fresh.w, h: fresh.h } : currentBox(p.anchor!))
-      const placed = placeBeside({ w, h }, anchorBox, p.position.side, p.position.gap, [...allBoxes, ...placedSoFar], 'start')
+      const obstacles = p.frameId ? frameChildren.get(p.frameId) ?? [] : [...allBoxes, ...placedSoFar]
+      const placed = placeBeside({ w, h }, anchorBox, p.position.side, p.position.gap, obstacles, 'start')
       x = placed.x
       y = placed.y
+    } else if (p.frameId) {
+      ({ x, y } = stackInFrame(p.frameId))
     } else {
       x = blockLeft
       y = looseY
       looseY += h + TEXT_GAP
     }
     const box = { x, y, w, h }
+    if (p.frameId) rememberChild(p.frameId, box)
     if (p.key) imageBoxes.set(p.key, box)
     placedSoFar.push(box)
     images.push({
@@ -1192,9 +1425,47 @@ export function planOps(
       dataURL: p.source.dataURL,
       mimeType: p.source.mimeType,
       ...box,
+      ...(p.frameId ? { frameId: p.frameId } : {}),
       ...(p.source.math ? { math: p.source.math } : {})
     })
   }
+  for (const text of deferredTexts) texts.push(placeText(text))
+
+  // 同一张卡片里的两个节点连线时，连线和标签也归这张卡片。
+  const edgeObstacles: Bbox[] = [...allBoxes, ...nodes.filter((n) => !n.traced), ...texts.filter((t) => !t.traced).map((t) => ({ x: t.x, y: t.y, ...textSize(t.text) }))]
+  const edges: PlannedEdge[] = edgeOps.map((e, i) => {
+    const from = boxOf(e.from)
+    const to = boxOf(e.to)
+    const parentOf = (key: string, ref: string) => byKey.get(key)?.frameId ?? membership.get(ref)
+    const parent = parentOf(e.from, from.elementId)
+    const frameId = parent && parent === parentOf(e.to, to.elementId) ? parent : undefined
+    const route = routeBetween(from.box, to.box, edgeObstacles, bends.get(i))
+    const elementId = newId()
+    if (frameId) {
+      rememberChild(frameId, bboxOf({ id: elementId, type: 'arrow', ...route, width: 0, height: 0 }))
+    }
+    return { elementId, fromElementId: from.elementId, toElementId: to.elementId, label: e.label, ...route, ...(frameId ? { frameId } : {}) }
+  })
+
+  const affectedRefs = new Set<string>()
+  if (layoutRoots.size) {
+    for (const effect of layoutFrameBoxes([...frameBoxes].map(([id, box]) => ({
+      id, box, children: layoutRoots.has(id) ? frameChildren.get(id) : undefined
+    })))) {
+      if (!frameRefs.has(effect.id)) continue
+      const refs = [effect.id, ...(effect.dx || effect.dy ? membersByFrame.get(effect.id) ?? [] : [])]
+      for (const ref of refs) {
+        requireSettledRef(ref, 'frame layout')
+        affectedRefs.add(ref)
+        existingRefs.add(ref)
+        modifiedRefs.add(ref)
+      }
+    }
+  }
+  const frameChecks = Object.fromEntries(existingFrames.flatMap(({ ref }) => (
+    rawById.has(ref) && (existingRefs.has(ref) || modifiedRefs.has(ref) || layoutAnchors.has(ref))
+      ? [[ref, frameLayoutStamp(rawById, ref)]] : []
+  )))
 
   const reroutes: PlannedReroute[] = []
   if (moveByRef.size) {
@@ -1222,6 +1493,15 @@ export function planOps(
     texts,
     ...(lines.length ? { lines } : {}),
     ...(images.length ? { images } : {}),
+    ...(frames.length ? { frames } : {}),
+    ...(frameEdits.size ? { frameEdits: [...frameEdits].map(([elementId, title]) => ({ elementId, title })) } : {}),
+    ...(Object.keys(frameChecks).length ? { frameChecks } : {}),
+    ...(layoutRoots.size ? {
+      frameLayout: {
+        roots: [...layoutRoots], affectedRefs: [...affectedRefs],
+        origins: Object.fromEntries([...layoutRoots].map((id) => [id, { x: frameBoxes.get(id)!.x, y: frameBoxes.get(id)!.y }]))
+      }
+    } : {}),
     ...(stableRefs.size ? { stableRefs: [...stableRefs] } : {}),
     updates,
     textEdits,

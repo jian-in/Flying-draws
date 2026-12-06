@@ -1,6 +1,7 @@
 // /draw 和 /propose 的执行管线：版本对照表、画板描述、写入队列、指令落到画布。
 import { randomBytes } from 'node:crypto'
-import { bboxOf, buildGraph, summarize, type SceneElement, type SceneFile } from './semantic'
+import { frameMemberIds, isFrameKind } from '../shared/canvasPlan'
+import { bboxOf, buildGraph, type CanvasReadOptions, type SceneElement, type SceneFile } from './semantic'
 import { OpsError, createWriteSerializer, describeSceneData, elementFingerprints, planOps, rebaseOps, throwIfAborted, toProposalPlan, unrecordedShortIdConflictMessage, type DrawOp, type DrawPlan, type FingerprintElement, type PendingChanges, type SceneDescribeInput } from './ops'
 import { resolveImageOps, type MathRenderRequest, type MathRenderResult } from './imageOps'
 import type { DiffElement } from './diff'
@@ -41,7 +42,7 @@ export type { SceneDescribeInput }
 export function describe(
   sceneInput: SceneDescribeInput,
   ver: number,
-  opts: { format: string; image: ImageMode },
+  opts: { format: string; image: ImageMode } & CanvasReadOptions,
   png: string | null,
   boardId = currentBoardId,
   viewer: string | null = null,
@@ -171,7 +172,12 @@ export async function drawOps(
 
   // add_image 的数据先解析成带尺寸的图片；add_math 交给页面用 KaTeX 排版成 PNG
   try {
-    ops = await resolveImageOps(ops, (items: MathRenderRequest[]) => rpc<MathRenderResult[]>('renderMath', { items }, 20_000))
+    const resolved = await resolveImageOps(ops, (items: MathRenderRequest[]) => rpc<MathRenderResult[]>('renderMath', { items }, 20_000))
+    ops = resolved.map((op, i) => {
+      const input = ops[i]
+      // 排版按原指令顺序把 add_math 转为图片，此处保留原来的题目卡片落点。
+      return op?.op === 'add_image' && input?.op === 'add_math' && input.frame !== undefined ? { ...op, frame: input.frame } : op
+    })
   } catch (err) {
     if (err instanceof OpsError) return fail('invalid', err.message)
     throw err
@@ -223,20 +229,34 @@ export async function drawOps(
   }
 
   // 防止同一已有元素同时挂在另一个尚未表态的提议改动列表里（或被直接 draw 绕过待决提议）
-  if (plan.modifiedRefs.length) {
-    const lockedByPending = new Set<string>()
-    for (const p of session.hub.state().pending) {
-      const pc = p.pending as PendingChanges | null | undefined
-      for (const m of pc?.markers ?? []) for (const t of m.targets) lockedByPending.add(t)
-    }
-    const overlapping = plan.modifiedRefs.filter((ref) => lockedByPending.has(ref))
+  const lockedByPending = new Set<string>()
+  for (const p of session.hub.state().pending) {
+    const pc = p.pending as PendingChanges | null | undefined
+    for (const m of pc?.markers ?? []) for (const t of m.targets) lockedByPending.add(t)
+    for (const ref of [...(pc?.frameLayout?.roots ?? []), ...(pc?.frameLayout?.affectedRefs ?? [])]) lockedByPending.add(ref)
+  }
+  if (lockedByPending.size) {
+    const overlapping = [...new Set([...plan.modifiedRefs, ...(plan.frameLayout?.roots ?? [])])].filter((ref) => lockedByPending.has(ref))
     if (overlapping.length) {
       const names = [...new Set(overlapping.map(refNameEn))]
       return fail('conflict', `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} already part of an unanswered proposal on this board.`)
     }
   }
+  if (plan.frameLayout && !proposalId) {
+    // 用实测宽高扩框时可能多推一张卡片，页面也需要检查这些额外写入的权限与版本。
+    const protectedRefs = new Set(lockedByPending)
+    if (base !== ver) {
+      const now = elementFingerprints(elements)
+      for (const [ref, fingerprint] of now) if (record?.fingerprints.get(ref) !== fingerprint) protectedRefs.add(ref)
+    }
+    plan.frameLayout.protectedRefs = [...protectedRefs]
+  }
 
   const plannedMoves = plan.moves
+  const deleted = new Set(plan.deletes)
+  const frameChildrenDeleted = new Set(elements.flatMap((el) => (
+    !el.isDeleted && isFrameKind(el.type) && deleted.has(el.id) ? frameMemberIds(elements, el.id) : []
+  ))).size
   let pending: PendingChanges | null = null
   if (proposalId) {
     const elById = new Map(elements.filter((el) => !el.isDeleted).map((el) => [el.id, el]))
@@ -247,7 +267,10 @@ export async function drawOps(
     const name = (refs: string[]) => {
       const first = refs[0]
       const node = graph.nodes.find((n) => n.ref === first)
-      if (node) return node.label ? `节点「${node.label}」` : `节点 ${node.id}`
+      if (node) {
+        const kind = isFrameKind(node.kind) ? '卡片' : '节点'
+        return node.label ? `${kind}「${node.label}」` : `${kind} ${node.id}`
+      }
       const edge = graph.edges.find((e) => e.ref === first)
       if (edge) return `连线 ${edge.from ?? '?'}→${edge.to ?? '?'}`
       const note = graph.notes.find((n) => n.ref === first)
@@ -260,7 +283,7 @@ export async function drawOps(
       if (img) return `图片 ${img.id}`
       return '元素'
     }
-    const converted = toProposalPlan(plan, { box, name }, newElementId)
+    const converted = toProposalPlan(plan, { box, name, isFrame: (ref) => isFrameKind(elById.get(ref)?.type ?? '') }, newElementId)
     plan = converted.plan
     pending = converted.pending
   }
@@ -281,6 +304,10 @@ export async function drawOps(
     const node = after.nodes.find((x) => x.ref === n.elementId)
     if (node) nodeIds[n.key] = node.id
   }
+  const frameIds = Object.fromEntries((plan.frames ?? []).flatMap((frame) => {
+    const found = after.nodes.find((node) => node.ref === frame.elementId)
+    return frame.key && found ? [[frame.key, found.id]] : []
+  }))
   const moved = plan.moves.map((m) => {
     const node = after.nodes.find((x) => x.ref === m.targetKey)
     const note = !node ? after.notes.find((x) => x.ref === m.targetKey) : undefined
@@ -319,15 +346,19 @@ export async function drawOps(
     elements: afterElements as DiffElement[],
     pending,
     result: {
-      added: { nodes: plan.nodes.length, edges: plan.edges.length, texts: plan.texts.length, lines: plan.lines?.length ?? 0, images: newImages.length },
+      added: { nodes: plan.nodes.length, edges: plan.edges.length, texts: plan.texts.length, lines: plan.lines?.length ?? 0, images: newImages.length,
+        ...(plan.frames?.length ? { frames: plan.frames.length } : {}) },
       changed: {
         updated: plan.updates.filter((u) => !u.relayout).length + plan.textEdits.length,
+        ...(plan.frameEdits?.length ? { frames_renamed: plan.frameEdits.length } : {}),
         styled: plan.styles.length,
         moved: plan.moves.length,
         deleted: plan.deletes.length,
+        ...(!proposalId && frameChildrenDeleted ? { frame_children_deleted: frameChildrenDeleted } : {}),
         proposed: plan.markers.length
       },
       node_ids: nodeIds,
+      ...(Object.keys(frameIds).length ? { frame_ids: frameIds } : {}),
       ...(newImages.length ? { new_images: newImages } : {}),
       ...(moved.length ? { moved } : {}),
       ...(proposedMoves.length ? { proposed_moves: proposedMoves } : {}),

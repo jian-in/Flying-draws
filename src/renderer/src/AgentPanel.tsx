@@ -10,13 +10,16 @@ import {
   formatRunUsage,
   fuxiDraftFromState,
   parseTokenLimits,
+  quietNotice,
   readableIpcError,
   REPLY_FONT_DEFAULT,
   REPLY_FONT_MAX,
   REPLY_FONT_MIN,
+  runActivitySignature,
   shouldAutoConnect,
   urlOrigin
 } from './agentPanelHelpers'
+import { explainStepDisplay, explainStepGoal } from '../../shared/mathFollowUp'
 import { AGENT_WIDTH_DEFAULT, AGENT_WIDTH_MAX, AGENT_WIDTH_MIN, clampAgentWidth } from './canvas/minimapGeometry'
 import { shouldAutoPlaceResultImage } from '../../shared/lineage'
 import {
@@ -111,6 +114,7 @@ export function AgentPanel({
   placedImageIds,
   selectedImage,
   selectedCount = 0,
+  selectedFormulas = 0,
   onClearSelection,
   traceCapture
 }: {
@@ -125,6 +129,8 @@ export function AgentPanel({
   selectedImage: string | null
   /** 当前选中的画布元素数量（用于提示本次发送范围是选区还是整张画板） */
   selectedCount?: number
+  /** 选区里有几张公式图片（add_math / add_derivation 画的），用于「追问这一步」 */
+  selectedFormulas?: number
   onClearSelection?: () => void
   /** 取出选中图片的原图（必要时缩小），连同它的像素尺寸 */
   traceCapture(): Promise<{ imageId: string; width: number; height: number; capture: AgentCapture }>
@@ -246,6 +252,19 @@ export function AgentPanel({
   const disabled = working || state.busy || state.connection !== 'ready'
   const approvals = last?.approvals.filter(a => !a.answered) ?? []
   const currentApproval = approvals[0] ?? null
+  // 代理在跑却很久没有任何输出时提醒一句（Antigravity 遇到 429 会静默重试很久）
+  const activitySig = runActivitySignature(last)
+  const [quietSince, setQuietSince] = useState(() => Date.now())
+  const [clock, setClock] = useState(() => Date.now())
+  useEffect(() => { setQuietSince(Date.now()); setClock(Date.now()) }, [activitySig, state.busy])
+  useEffect(() => {
+    if (!state.busy) return
+    const timer = window.setInterval(() => setClock(Date.now()), 5000)
+    return () => window.clearInterval(timer)
+  }, [state.busy])
+  const quietText = state.busy && last?.status === 'running'
+    ? quietNotice(Math.floor((clock - quietSince) / 1000), { waitingForUser: approvals.length > 0, antigravity: isAcp && acpPreset === 'antigravity', brand: isAcp ? acpBrand : seatName })
+    : null
   const canResume = !isAcp && Boolean(last?.taskId && last.mode !== 'plan' && ['interrupted', 'cancelled', 'failed'].includes(last.status))
   const resumePrevious = canResume && continuation === 'resume'
   const alertError = error || (state.error && state.error !== last?.error ? state.error : null)
@@ -486,6 +505,19 @@ export function AgentPanel({
       })
     })
     if (success) { updateFollow(true); scrollToBottom() }
+  }
+  // 讲题时选中一条或几条公式追问：代理在旁边用提议补出中间过程。输入框里有字就当成追问的问题
+  async function explainSelectedSteps() {
+    if (selectedFormulas < 1 || disabled || taskLocked) return
+    const question = goal
+    const success = await act(async () => {
+      const context = await capture()
+      await api.submit({
+        board, goal: explainStepGoal(question, selectedFormulas), display: explainStepDisplay(question, selectedFormulas),
+        capture: context, mode: 'direct', resume: false
+      })
+    })
+    if (success) { setGoal(''); updateFollow(true); scrollToBottom() }
   }
   async function execute() {
     if (disabled || taskLocked) return
@@ -1214,13 +1246,18 @@ export function AgentPanel({
                 <option value="resume">继续原任务 · 沿用目标与预算</option><option value="new">同会话新目标 · 重新计预算</option>
               </select> : null}
               {!state.vision && !state.setupNeeded ? <div className="fd-agent-small">当前模型未启用图片，本轮只发送画布结构。</div> : null}
+              {quietText ? <p className="fd-agent-alert fd-agent-small" role="status">{quietText}</p> : null}
               {!state.setupNeeded ? <div className="fd-agent-scope">
                 <span>发送范围：{selectedCount > 0 ? `已选 ${selectedCount} 项（自动带上重叠底图）` : '整块画板'}</span>
                 {selectedCount > 0 && onClearSelection ? <button type="button" disabled={state.busy} onClick={onClearSelection}>取消选区</button> : null}
               </div> : null}
-              {selectedImage && !state.setupNeeded ? <div className="fd-agent-trace">
+              {selectedImage && selectedFormulas === 0 && !state.setupNeeded ? <div className="fd-agent-trace">
                 <span>已选中一张图片{state.vision ? '' : '（当前模型不支持看图，无法转换）'}</span>
                 <button disabled={disabled || !state.vision || taskLocked} title={`让 ${seatName} 照着这张图画出可编辑的方框、文字和线条，确认后才落到画布上`} onClick={() => void traceSelected()}>转成可编辑图 ↗</button>
+              </div> : null}
+              {selectedFormulas > 0 && !state.setupNeeded ? <div className="fd-agent-trace">
+                <span>已选中 {selectedFormulas} 步公式{goal.trim() ? '，输入框里的话会作为追问' : ''}</span>
+                <button disabled={disabled || taskLocked} title={`让 ${seatName} 在旁边把中间过程一步步补出来（每步写依据），确认后才落到画布上`} onClick={() => void explainSelectedSteps()}>{selectedFormulas > 1 ? '追问这几步' : '追问这一步'} ↗</button>
               </div> : null}
               <div className="fd-agent-inputbox">
               <textarea ref={composerRef} aria-label="任务目标" placeholder={readOnlyTask ? '原工作目录已不存在，记录只能查看：请先点上方「开始新任务」' : resumeFailure ? (resumeFailure.reason === 'error' ? '原会话未恢复：请先点上方「重试恢复」或「开始新任务」' : '原会话只能查看：请先点上方「开始新任务」') : last?.status === 'planned' ? '可补充调整，Enter 确认执行，Shift+Enter 换行' : isAcp ? `对 ${acpBrand} 说点什么，或圈出画布再发…（Enter 发送，Shift+Enter 换行）` : '想让 Agent 做什么？（Enter 发送，Shift+Enter 换行）'} value={goal} disabled={state.busy || state.setupNeeded || taskLocked} onChange={e => setGoal(e.target.value)} onKeyDown={e => {

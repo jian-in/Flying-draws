@@ -25,6 +25,7 @@ For Electron and Chromium component notices in packaged desktop distributions, s
 | `chevrotain`, `@chevrotain/*` | Apache-2.0 | Copyright (c) SAP SE |
 | `browser-fs-access`, `pwacompat` | Apache-2.0 | Copyright (c) Google LLC |
 | `crc-32` | Apache-2.0 | Copyright (c) SheetJS LLC |
+| `pdfjs-dist` | Apache-2.0 | Copyright (c) Mozilla Foundation and contributors (`https://mozilla.github.io/pdf.js/`) |
 | `d3` & `d3-*`, `delaunator`, `internmap`, `inherits`, `isexe`, `once`, `setprototypeof`, `which`, `wrappy` | ISC / BSD-3-Clause | Copyright (c) Mike Bostock, Mapbox, Isaac Z. Schlueter, and contributors |
 | `fast-uri`, `qs`, `rw`, `source-map-js` | BSD-3-Clause | Respective authors and contributors |
 | `json-schema-typed` | BSD-2-Clause | Copyright (c) Remy Rylan |

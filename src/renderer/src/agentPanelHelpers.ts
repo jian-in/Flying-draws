@@ -1,5 +1,6 @@
 import type {
   AgentDeltaEvent,
+  AgentRun,
   AgentRunUsage,
   AgentState,
   AgentTelemetry,
@@ -289,4 +290,34 @@ export class BoundedImageCache {
     this.entries.clear()
     this.totalBytes = 0
   }
+}
+
+/** 一轮里任何看得见的进展（流式文字、思考、工具、审批、状态）都会改变这个签名 */
+export function runActivitySignature(run: Pick<AgentRun, 'id' | 'status' | 'reply' | 'draft' | 'thinking' | 'thinkingDraft' | 'tools' | 'approvals'> | undefined): string {
+  if (!run) return ''
+  return [
+    run.id,
+    run.status,
+    run.reply.length,
+    run.draft.length,
+    run.thinking?.length ?? 0,
+    run.thinkingDraft?.length ?? 0,
+    run.tools.map((t) => t.status[0]).join(''),
+    run.approvals.map((a) => (a.answered ? 1 : 0)).join('')
+  ].join('|')
+}
+
+export const QUIET_NOTICE_AFTER_SECONDS = 45
+
+/**
+ * 代理正在跑、却很久没有任何输出时给用户的说明；还不到时间、或者正等着用户审批时返回 null。
+ * Antigravity 遇到后端 429 会静默重试两分钟以上，期间面板上什么都不出现。
+ */
+export function quietNotice(seconds: number, opts: { waitingForUser: boolean; antigravity: boolean; brand: string }): string | null {
+  if (opts.waitingForUser || seconds < QUIET_NOTICE_AFTER_SECONDS) return null
+  const span = seconds >= 120 ? `${Math.floor(seconds / 60)} 分钟` : `${seconds} 秒`
+  const base = `${opts.brand} 已经 ${span}没有输出，可能在等模型回复或在后台重试。`
+  return opts.antigravity
+    ? `${base}Antigravity 遇到 429（公式很多的画布上下文常见）会静默重试两分钟以上：可以继续等，或停止后少选几条公式再发，或在模型下拉里换一个模型。`
+    : `${base}可以继续等，或停止后重发。`
 }

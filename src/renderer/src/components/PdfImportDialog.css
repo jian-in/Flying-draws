@@ -1,0 +1,492 @@
+/* PDF 截题导入弹窗：沿用 styles.css 的纸面线稿变量（自动适配深浅色）。 */
+
+.fd-pdf-backdrop {
+  z-index: 40;
+  padding: 20px;
+  box-sizing: border-box;
+}
+
+.fd-modal.fd-pdf-modal {
+  width: min(1180px, calc(100vw - 40px));
+  height: min(820px, calc(100vh - 40px));
+  max-width: 100%;
+  max-height: 100%;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: var(--fd-paper);
+  --fd-pdf-hair: color-mix(in srgb, var(--fd-border) 22%, transparent);
+  --fd-pdf-stage: color-mix(in srgb, var(--fd-ink) 6%, var(--fd-paper));
+  --fd-pdf-check-a: #e8e2cc;
+  --fd-pdf-check-b: #fffef6;
+  --fd-pdf-crop: var(--fd-agent);
+  --fd-pdf-crop-fill: rgba(25, 113, 194, 0.12);
+  --fd-pdf-crop-active-fill: rgba(25, 113, 194, 0.20);
+}
+
+:root[data-fd-theme='dark'] .fd-modal.fd-pdf-modal {
+  --fd-pdf-stage: #121007;
+  --fd-pdf-check-a: #3b372b;
+  --fd-pdf-check-b: #242119;
+  --fd-pdf-crop-fill: rgba(116, 179, 238, 0.16);
+  --fd-pdf-crop-active-fill: rgba(116, 179, 238, 0.26);
+}
+
+.fd-pdf-modal *,
+.fd-pdf-modal *::before,
+.fd-pdf-modal *::after {
+  box-sizing: border-box;
+}
+
+/* ---------- 顶栏 ---------- */
+
+.fd-pdf-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--fd-surface);
+  border-bottom: var(--fd-line) solid var(--fd-border);
+}
+
+.fd-pdf-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fd-pdf-heading .fd-modal-title {
+  flex: none;
+}
+
+.fd-pdf-filename {
+  font-size: 12px;
+  color: var(--fd-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.fd-pdf-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.fd-pdf-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-btn {
+  height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-btn-icon {
+  width: 30px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-page-input {
+  width: 52px;
+  height: 30px;
+  padding: 0 6px;
+  text-align: center;
+  font-size: 12px;
+  border-radius: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-pdf-page-total,
+.fd-pdf-zoom-label {
+  font-size: 12px;
+  color: var(--fd-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fd-pdf-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--fd-pdf-hair);
+}
+
+/* ---------- 主体双栏 ---------- */
+
+.fd-pdf-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+}
+
+.fd-pdf-thumbs {
+  flex: 0 0 154px;
+  width: 154px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--fd-surface);
+  border-right: var(--fd-line) solid var(--fd-border);
+  scrollbar-width: thin;
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-thumb {
+  position: relative;
+  height: auto;
+  width: 100%;
+  padding: 6px;
+  border-radius: 9px;
+  border: 1.5px solid var(--fd-pdf-hair);
+  background: var(--fd-paper);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-thumb:hover:not(:disabled) {
+  border-color: var(--fd-border);
+  background: var(--fd-surface-hover);
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-thumb-active {
+  border-color: var(--fd-border);
+  background: var(--fd-primary);
+  color: var(--fd-on-primary);
+  box-shadow: 2px 2px 0 var(--fd-ink);
+}
+
+.fd-pdf-thumb-box {
+  width: 100%;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  border-radius: 4px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #8c8777;
+  font-size: 11px;
+}
+
+.fd-pdf-thumb-box img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.fd-pdf-thumb-num {
+  font-size: 11px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-pdf-thumb-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1.5px solid var(--fd-border);
+  background: var(--fd-agent);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 右侧大图画布 ---------- */
+
+.fd-pdf-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--fd-pdf-stage);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+  scrollbar-width: thin;
+}
+
+.fd-pdf-hint {
+  flex: none;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--fd-muted);
+  text-align: center;
+  user-select: none;
+}
+
+.fd-pdf-page-wrap {
+  position: relative;
+  flex: none;
+  background: #ffffff;
+  border: 1px solid color-mix(in srgb, var(--fd-border) 45%, transparent);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.16);
+  line-height: 0;
+  user-select: none;
+}
+
+.fd-pdf-page-canvas {
+  display: block;
+}
+
+.fd-pdf-overlay {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.fd-pdf-crop {
+  position: absolute;
+  border: 2px solid var(--fd-pdf-crop);
+  background: var(--fd-pdf-crop-fill);
+  cursor: move;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7) inset;
+}
+
+.fd-pdf-crop-active {
+  background: var(--fd-pdf-crop-active-fill);
+  box-shadow: 0 0 0 2px var(--fd-primary), 0 0 0 1px rgba(255, 255, 255, 0.85) inset;
+  z-index: 2;
+}
+
+.fd-pdf-crop-draft {
+  position: absolute;
+  border: 2px dashed var(--fd-pdf-crop);
+  background: var(--fd-pdf-crop-fill);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.fd-pdf-crop-tag {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--fd-pdf-crop);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-crop-del {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1.5px solid var(--fd-border);
+  background: var(--fd-surface);
+  color: var(--fd-danger);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 4;
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-crop-del:hover:not(:disabled) {
+  background: var(--fd-danger);
+  color: #ffffff;
+}
+
+.fd-pdf-handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: #ffffff;
+  border: 1.5px solid var(--fd-pdf-crop);
+  transform: translate(-50%, -50%);
+  z-index: 3;
+}
+
+.fd-pdf-handle-nw { left: 0%; top: 0%; cursor: nwse-resize; }
+.fd-pdf-handle-n { left: 50%; top: 0%; cursor: ns-resize; }
+.fd-pdf-handle-ne { left: 100%; top: 0%; cursor: nesw-resize; }
+.fd-pdf-handle-e { left: 100%; top: 50%; cursor: ew-resize; }
+.fd-pdf-handle-se { left: 100%; top: 100%; cursor: nwse-resize; }
+.fd-pdf-handle-s { left: 50%; top: 100%; cursor: ns-resize; }
+.fd-pdf-handle-sw { left: 0%; top: 100%; cursor: nesw-resize; }
+.fd-pdf-handle-w { left: 0%; top: 50%; cursor: ew-resize; }
+
+.fd-pdf-center {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--fd-muted);
+  text-align: center;
+}
+
+/* ---------- 底栏（去白底预览 + 操作） ---------- */
+
+.fd-pdf-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--fd-surface);
+  border-top: var(--fd-line) solid var(--fd-border);
+}
+
+.fd-pdf-white-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.fd-pdf-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-toggle input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--fd-agent);
+  cursor: pointer;
+}
+
+.fd-pdf-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fd-muted);
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-slider {
+  width: 108px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--fd-agent);
+  cursor: pointer;
+}
+
+.fd-pdf-slider-val {
+  min-width: 28px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--fd-text);
+}
+
+.fd-pdf-preview-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.fd-pdf-preview-box {
+  width: 124px;
+  height: 46px;
+  border-radius: 6px;
+  border: 1px solid var(--fd-border);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--fd-pdf-check-b);
+  background-image:
+    linear-gradient(45deg, var(--fd-pdf-check-a) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--fd-pdf-check-a) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--fd-pdf-check-a) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--fd-pdf-check-a) 75%);
+  background-size: 10px 10px;
+  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+}
+
+.fd-pdf-preview-box canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.fd-pdf-preview-label {
+  font-size: 11px;
+  color: var(--fd-muted);
+  white-space: nowrap;
+}
+
+.fd-pdf-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.fd-pdf-status {
+  font-size: 12px;
+  color: var(--fd-muted);
+  white-space: nowrap;
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-link-btn {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-color: var(--fd-pdf-hair);
+  color: var(--fd-muted);
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-link-btn:hover:not(:disabled) {
+  color: var(--fd-danger);
+  border-color: var(--fd-danger);
+  background: var(--fd-danger-hover);
+}
