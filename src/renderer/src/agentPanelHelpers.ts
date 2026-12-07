@@ -310,11 +310,12 @@ export function runActivitySignature(run: Pick<AgentRun, 'id' | 'status' | 'repl
 export const QUIET_NOTICE_AFTER_SECONDS = 45
 
 /**
- * 代理正在跑、却很久没有任何输出时给用户的说明；还不到时间、或者正等着用户审批时返回 null。
+ * 代理正在跑、却很久没有任何输出时给用户的说明；还不到时间、正等着用户审批、或者有工具正在执行时返回 null
+ * （前者是在等人，后者跑命令、装依赖之类本来就可能很久）。
  * Antigravity 遇到后端 429 会静默重试两分钟以上，期间面板上什么都不出现。
  */
-export function quietNotice(seconds: number, opts: { waitingForUser: boolean; antigravity: boolean; brand: string }): string | null {
-  if (opts.waitingForUser || seconds < QUIET_NOTICE_AFTER_SECONDS) return null
+export function quietNotice(seconds: number, opts: { waitingForUser: boolean; toolRunning?: boolean; antigravity: boolean; brand: string }): string | null {
+  if (opts.waitingForUser || opts.toolRunning || seconds < QUIET_NOTICE_AFTER_SECONDS) return null
   const span = seconds >= 120 ? `${Math.floor(seconds / 60)} 分钟` : `${seconds} 秒`
   const base = `${opts.brand} 已经 ${span}没有输出，可能在等模型回复或在后台重试。`
   return opts.antigravity

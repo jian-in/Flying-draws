@@ -269,7 +269,12 @@ export function AgentPanel({
     return () => window.clearInterval(timer)
   }, [state.busy])
   const quietText = state.busy && last?.status === 'running'
-    ? quietNotice(Math.floor((clock - quietSince) / 1000), { waitingForUser: approvals.length > 0, antigravity: isAcp && acpPreset === 'antigravity', brand: isAcp ? acpBrand : seatName })
+    ? quietNotice(Math.floor((clock - quietSince) / 1000), {
+        waitingForUser: approvals.length > 0,
+        toolRunning: Boolean(last?.tools.some(tool => tool.status === 'running')),
+        antigravity: isAcp && acpPreset === 'antigravity',
+        brand: isAcp ? acpBrand : seatName
+      })
     : null
   const canResume = !isAcp && Boolean(last?.taskId && last.mode !== 'plan' && ['interrupted', 'cancelled', 'failed'].includes(last.status))
   const resumePrevious = canResume && continuation === 'resume'
@@ -1265,7 +1270,7 @@ export function AgentPanel({
                 <option value="resume">继续原任务 · 沿用目标与预算</option><option value="new">同会话新目标 · 重新计预算</option>
               </select> : null}
               {!state.vision && !state.setupNeeded ? <div className="fd-agent-small">当前模型未启用图片，本轮只发送画布结构。</div> : null}
-              {quietText ? <p className="fd-agent-alert fd-agent-small" role="status">{quietText}</p> : null}
+              {quietText ? <p className="fd-agent-alert fd-agent-small fd-agent-quiet" role="status">{quietText}</p> : null}
               {!state.setupNeeded ? <div className="fd-agent-scope">
                 <span>发送范围：{selectedCount > 0 ? `已选 ${selectedCount} 项（自动带上重叠底图）` : '整块画板'}</span>
                 {selectedCount > 0 && onClearSelection ? <button type="button" disabled={state.busy} onClick={onClearSelection}>取消选区</button> : null}

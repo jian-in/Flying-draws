@@ -243,9 +243,21 @@ try {
   const refusedRename = await client.callTool({ name: 'canvas_rename', arguments: { board: 'default', new_board: 'during-run' } })
   assert.equal(refusedRename.isError, true)
   assert.match(JSON.stringify(refusedRename), /先停止该画板/)
+  // 模型一直不回话：45 秒内不提示，之后输入框上方出现「没有输出」的提示，停止后提示消失
+  const quietText = 'document.querySelector(".fd-agent-quiet")?.textContent ?? ""'
+  assert.equal(await js(quietText), '')
+  const quiet = await until(() => js(quietText), '长时间没输出的提示', 70000)
+  assert.match(quiet, /已经 \d+ 秒没有输出，可能在等模型回复或在后台重试。/)
+  // 提示在输入框上方，不用滚动也看得到
+  assert.equal(await js(`(() => { const hint = document.querySelector('.fd-agent-quiet').getBoundingClientRect(); return hint.height > 0 && hint.top >= 0 && hint.bottom <= window.innerHeight })()`), true)
+  // 隐藏的测试窗口不重绘，captureWindow 会拿到旧帧；CDP 截图会现画一帧
+  const quietShot = await cdp('Page.captureScreenshot', { format: 'png' })
+  await writeFile(join(output, 'agent-quiet.png'), Buffer.from(quietShot.result.data, 'base64'))
   await click('停止')
   const cancelled = await finished()
   assert.equal(cancelled.status, 'cancelled')
+  await until(async () => (await js(quietText)) === '', '停止后提示消失')
+  console.log('✔ 长时间没输出会提示，停止后提示消失')
   console.log('✔ 停止请求完成，模型调用全部来自本机假供应商')
   stage = 'resume'; calls = 0
   await goal('继续原任务，说明当前结果')

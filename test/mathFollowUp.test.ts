@@ -50,6 +50,9 @@ test('长时间没输出才提示；等用户审批时不提示；Antigravity �
   assert.equal(quietNotice(QUIET_NOTICE_AFTER_SECONDS - 1, opts), null)
   assert.match(quietNotice(QUIET_NOTICE_AFTER_SECONDS, opts) ?? '', /^Codex 已经 45 秒没有输出/)
   assert.equal(quietNotice(300, { ...opts, waitingForUser: true }), null)
+  // 有工具正在执行（跑命令、装依赖）时本来就可能很久，不提示；工具跑完后照常计时提示
+  assert.equal(quietNotice(300, { ...opts, toolRunning: true }), null)
+  assert.notEqual(quietNotice(300, { ...opts, toolRunning: false }), null)
   assert.match(quietNotice(150, opts) ?? '', /已经 2 分钟没有输出/)
   const agy = quietNotice(60, { waitingForUser: false, antigravity: true, brand: 'Antigravity' }) ?? ''
   assert.match(agy, /429/)
