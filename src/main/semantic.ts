@@ -1,9 +1,9 @@
 // 语义层 v1：把 Excalidraw 场景翻译成 agent 好读的结构和文字描述。
 // 纯函数，不依赖 Electron，可以直接用 node --test 测试。
 import { parseImageHeaderSize } from './imageSize.ts'
-import type { ImageSourceMeta } from '../shared/agent.ts'
+import type { AcpPresetId, ImageSourceMeta } from '../shared/agent.ts'
 import type { Bbox } from '../shared/geometry.ts'
-import { isFrameKind } from '../shared/canvasPlan.ts'
+import { FRAME_REF_PREFIX, isFrameKind } from '../shared/canvasPlan.ts'
 import { readableFormula } from '../shared/formulaText.ts'
 
 export type { Bbox }
@@ -171,7 +171,8 @@ export interface SemanticImage {
   naturalSize?: { w: number; h: number } | null
   meta?: ImageSourceMeta | null
   resultImageId?: string | null
-  math?: string // 公式图片的 LaTeX 原文（add_math 画的）
+  latex?: string // 公式本体，去掉推导链对齐和依据的排版外壳
+  why?: string // 推导链中本步的依据
   author: Author
   agent: string | null
   proposed: boolean
@@ -192,9 +193,18 @@ export interface SemanticGraph {
 
 const SHAPE_TYPES = new Set(['rectangle', 'ellipse', 'diamond', 'frame', 'magicframe', 'embeddable', 'iframe'])
 
-export function frameMatches<T extends { id: string; label?: string | null }>(frames: readonly T[], key: string): T[] {
-  const byId = frames.find((frame) => frame.id === key)
-  return byId ? [byId] : frames.filter((frame) => frame.label === key)
+// 按 F 编号、Excalidraw 元素 id、标题匹配。
+// 形如 F12 的键先按 F 编号匹配：重定基会把元素 id 换成当时的 F 编号，导入的画板里元素 id 也可能恰好长这样。
+// 「id:<元素 id>」只按元素 id 匹配：页面发起的任务（如「讲这道题」）这样指认卡片，元素 id 长得像 F 编号也不会认错。
+export function frameMatches<T extends { id: string; ref?: string; label?: string | null }>(frames: readonly T[], key: string): T[] {
+  if (key.startsWith(FRAME_REF_PREFIX)) {
+    const ref = key.slice(FRAME_REF_PREFIX.length).trim()
+    return frames.filter((frame) => frame.ref === ref).slice(0, 1)
+  }
+  const byId = () => frames.find((frame) => frame.id === key)
+  const byRef = () => frames.find((frame) => frame.ref === key)
+  const hit = /^F\d+$/.test(key) ? (byId() ?? byRef()) : (byRef() ?? byId())
+  return hit ? [hit] : frames.filter((frame) => frame.label === key)
 }
 const KIND_NAMES: Record<string, string> = {
   rectangle: '矩形',
@@ -623,6 +633,7 @@ export function buildGraph(
     .map((el, i) => {
       const bbox = bboxOf(el)
       const { naturalSize, meta, src } = resolveImageMeta(el, files)
+      const math = el.customData?.flyingdraws?.math
       const image: SemanticImage = {
         id: `I${i + 1}`,
         ref: el.id,
@@ -632,9 +643,7 @@ export function buildGraph(
         naturalSize,
         meta,
         resultImageId: el.customData?.flyingdraws?.result ?? null,
-        ...(typeof el.customData?.flyingdraws?.math === 'string' && el.customData.flyingdraws.math.trim()
-          ? { math: el.customData.flyingdraws.math.trim() }
-          : {}),
+        ...(typeof math === 'string' && math.trim() ? readableFormula(math) : {}),
         ...provenance(el),
         annotations: []
       }
@@ -919,7 +928,7 @@ export function buildGraph(
 
 // 公式原文已经有文字描述，附图由手绘、普通图片或标注等视觉内容触发。
 function needsImageFor(graph: SemanticGraph, folded?: ReadonlySet<string>): boolean {
-  return graph.images.some((img) => (!img.math && !folded?.has(img.id)) || img.annotations.length > 0) ||
+  return graph.images.some((img) => (img.latex === undefined && !folded?.has(img.id)) || img.annotations.length > 0) ||
     graph.lines.length > 0 || graph.strokeGroups.length > 0 ||
     graph.strokes.length > MAX_LISTED_STROKES || graph.strokes.some((s) => s.shape === 'curve')
 }
@@ -933,12 +942,45 @@ function nodeName(nodes: Map<string, SemanticNode>, id: string | null): string {
 
 export const FOLD_FORMULA_THRESHOLD = 12
 const LOOSE_FORMULAS_TO_SHOW = 3
+const ANTIGRAVITY_FORMULA_LIMIT = 3
+const ANTIGRAVITY_FORMULA_CHARS = 900
 
 export interface CanvasReadOptions {
   frame?: string
   region?: Bbox
   detail?: 'auto' | 'full'
   fold?: boolean
+  acpPreset?: AcpPresetId // 主进程按实际 ACP 预设传入
+  selectedIds?: readonly string[]
+}
+
+function formulasToFold(formulas: SemanticImage[], frames: SemanticNode[], opts: CanvasReadOptions, explicit: boolean): SemanticImage[] {
+  if (explicit) return []
+  if (opts.acpPreset === 'antigravity') {
+    const selected = new Set(opts.selectedIds)
+    const selectedFrames = new Set(frames.filter((frame) => selected.has(frame.ref)).map((frame) => frame.id))
+    const candidates = formulas.filter((img) => selected.has(img.ref) || (img.frameId && selectedFrames.has(img.frameId)))
+    // 显式选中的公式优先，其余按画布顺序。保留整条公式，避免截断 LaTeX。
+    candidates.sort((a, b) => Number(selected.has(b.ref)) - Number(selected.has(a.ref)))
+    let remainingChars = ANTIGRAVITY_FORMULA_CHARS
+    const expanded = new Set<string>()
+    for (const img of candidates) {
+      if (expanded.size === ANTIGRAVITY_FORMULA_LIMIT) break
+      const chars = (img.latex?.length ?? 0) + (img.why?.length ?? 0)
+      if (chars > remainingChars) continue
+      remainingChars -= chars
+      expanded.add(img.id)
+    }
+    return formulas.filter((img) => !expanded.has(img.id))
+  }
+  if (opts.fold === false || formulas.length <= FOLD_FORMULA_THRESHOLD) return []
+  const settled = formulas.filter((img) => !img.proposed)
+  const frameIds = new Set(settled.map((img) => img.frameId))
+  // 保留最近改过的一张有公式的卡片。时间相同则沿用阅读序。
+  const recent = frames.filter((f) => frameIds.has(f.id)).sort((a, b) => (b.frameUpdated ?? 0) - (a.frameUpdated ?? 0))[0]
+  const loose = settled.filter((img) => !img.frameId)
+  const showLoose = new Set(loose.reverse().sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, LOOSE_FORMULAS_TO_SHOW))
+  return settled.filter((img) => img.frameId ? img.frameId !== recent?.id : !showLoose.has(img))
 }
 
 function readView(source: SemanticGraph, opts: CanvasReadOptions) {
@@ -958,32 +1000,27 @@ function readView(source: SemanticGraph, opts: CanvasReadOptions) {
       item.bbox.y <= region.y + region.h && item.bbox.y + item.bbox.h >= region.y))
   )
   const scoped = Boolean(selectedFrame || region)
-  const expanded = scoped || opts.detail === 'full' || opts.fold === false
+  const explicit = scoped || opts.detail === 'full'
+  const expanded = explicit || opts.fold === false || opts.acpPreset === 'antigravity'
   const folded = new Set<string>()
   const foldedFrames = new Set<string>()
   const looseClusters = new Map<string, Bbox[]>()
-  const formulas = source.images.filter((img) => img.math)
-  if (!expanded && formulas.length > FOLD_FORMULA_THRESHOLD) {
-    const settled = formulas.filter((img) => !img.proposed)
-    const frameIds = new Set(settled.map((img) => img.frameId))
-    // 保留最近改过的一张有公式的卡片。时间相同则沿用阅读序。
-    const recent = frames.filter((f) => frameIds.has(f.id)).sort((a, b) => (b.frameUpdated ?? 0) - (a.frameUpdated ?? 0))[0]
-    const loose = settled.filter((img) => !img.frameId)
-    const showLoose = new Set(loose.slice().reverse().sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)).slice(0, LOOSE_FORMULAS_TO_SHOW))
-    const overall = loose.length ? unionBbox(loose.map((img) => img.bbox)) : null
-    for (const img of settled) {
-      if (img.frameId ? img.frameId === recent?.id : showLoose.has(img)) continue
-      folded.add(img.id)
-      if (img.frameId) foldedFrames.add(img.frameId)
-      else {
-        const regionName = canvasRegion(img.bbox, overall!) ?? '中间'
-        const cluster = looseClusters.get(regionName) ?? []
-        cluster.push(img.bbox)
-        looseClusters.set(regionName, cluster)
-      }
+  const formulas = source.images.filter((img) => img.latex !== undefined)
+  const hidden = formulasToFold(formulas, frames, opts, explicit)
+  const overall = hidden.some((img) => !img.frameId)
+    ? unionBbox(formulas.filter((img) => !img.frameId && (opts.acpPreset === 'antigravity' || !img.proposed)).map((img) => img.bbox))
+    : null
+  for (const img of hidden) {
+    folded.add(img.id)
+    if (img.frameId) foldedFrames.add(img.frameId)
+    else {
+      const regionName = canvasRegion(img.bbox, overall ?? img.bbox) ?? '中间'
+      const cluster = looseClusters.get(regionName) ?? []
+      cluster.push(img.bbox)
+      looseClusters.set(regionName, cluster)
     }
   }
-  if (!scoped && !folded.size) return { graph: source, folded, foldedFrames, looseClusters, scoped, expanded }
+  if (!scoped && !folded.size) return { graph: source, folded, foldedFrames, looseClusters, scoped, explicit, expanded }
   const nodes = source.nodes.filter(includes)
   const nodeIds = new Set(nodes.map((n) => n.id))
   const graph: SemanticGraph = {
@@ -995,19 +1032,20 @@ function readView(source: SemanticGraph, opts: CanvasReadOptions) {
     containment: source.containment.filter(({ parent, child }) => nodeIds.has(parent) && nodeIds.has(child)),
     images: source.images.filter((img) => includes(img) && (!folded.has(img.id) || img.annotations.length)).map((img) => {
       if (!folded.has(img.id)) return img
-      const { math: _math, ...rest } = img
+      const { latex: _latex, why: _why, ...rest } = img
       return rest
     }),
     lines: source.lines.filter(includes),
     needsImage: false
   }
   graph.needsImage = needsImageFor(graph, folded)
-  return { graph, folded, foldedFrames, looseClusters, scoped, expanded }
+  return { graph, folded, foldedFrames, looseClusters, scoped, explicit, expanded }
 }
 
 // viewer：正在读这份描述的 agent。编号始终来自整板，筛选和折叠只决定展示哪些行。
 export function describeGraph(source: SemanticGraph, meta: { board: string; version: number; viewer?: string | null }, opts: CanvasReadOptions = {}) {
-  const { graph, folded, foldedFrames, looseClusters, scoped, expanded } = readView(source, opts)
+  const { graph, folded, foldedFrames, looseClusters, scoped, explicit, expanded } = readView(source, opts)
+  const antigravity = opts.acpPreset === 'antigravity'
   const nodes = new Map(graph.nodes.map((n) => [n.id, n]))
   const edgeByRef = new Map(graph.edges.map((e) => [e.ref, e]))
   const strokeTotal = graph.strokes.length + graph.strokeGroups.reduce((sum, g) => sum + g.count, 0)
@@ -1038,12 +1076,21 @@ export function describeGraph(source: SemanticGraph, meta: { board: string; vers
     for (const frame of frames) {
       const { x, y, w, h } = frame.bbox
       const pictures = source.images.filter((img) => img.frameId === frame.id)
-      const formulas = pictures.filter((img) => img.math).length
+      const formulas = pictures.filter((img) => img.latex !== undefined).length
       const hint = foldedFrames.has(frame.id) ? `；部分公式已折叠，用 canvas_read frame="${frame.id}" 展开` : ''
       out.push(`  ${frame.id}「${frame.label ?? '未命名'}」左上 (${Math.round(x)}, ${Math.round(y)})，${Math.round(w)}×${Math.round(h)}：${formulas} 条公式，${pictures.length - formulas} 张图片${byAgent(frame)}${hint}`)
     }
   }
-  if (folded.size) out.push(`已折叠 ${folded.size} 条公式。用 canvas_read detail="full" 展开整板。`)
+  if (folded.size) out.push(antigravity
+    ? `已折叠 ${folded.size} 条公式。用 canvas_read 的 frame 参数按题读，长推导可用 region 分段读。`
+    : `已折叠 ${folded.size} 条公式。用 canvas_read detail="full" 展开整板。`)
+  if (antigravity && explicit) {
+    const visible = graph.images.filter((img) => img.latex !== undefined)
+    const chars = visible.reduce((sum, img) => sum + (img.latex?.length ?? 0) + (img.why?.length ?? 0), 0)
+    if (visible.length > ANTIGRAVITY_FORMULA_LIMIT || chars > ANTIGRAVITY_FORMULA_CHARS) {
+      out.push(`本次按要求展开了 ${visible.length} 条公式。Antigravity 读取密集公式时可能限流，可用 frame 按题读，或用 region 分段。`)
+    }
+  }
   for (const boxes of looseClusters.values()) {
     const box = unionBbox(boxes)
     const x = Math.floor(box.x)
@@ -1137,7 +1184,7 @@ export function describeGraph(source: SemanticGraph, meta: { board: string; vers
   }
 
   if (graph.images.length) {
-    const formulas = graph.images.filter((img) => img.math).length
+    const formulas = graph.images.filter((img) => img.latex !== undefined).length
     out.push(
       folded.size ? '图片与公式（已折叠的公式仅列标注）：' : formulas === graph.images.length
         ? `图片：${graph.images.length} 张，都是公式（后面给了 LaTeX 原文）`
@@ -1145,11 +1192,9 @@ export function describeGraph(source: SemanticGraph, meta: { board: string; vers
     )
     for (const img of graph.images) {
       const metaBits: string[] = []
-      if (img.math) {
-        // 推导链的步骤去掉对齐用的 phantom 和依据外壳，依据单独写出来
-        const formula = readableFormula(img.math)
-        metaBits.push(`公式 $${!expanded && !folded.size && formula.latex.length > 300 ? `${formula.latex.slice(0, 300)}…` : formula.latex}$`)
-        if (formula.why) metaBits.push(`依据「${formula.why}」`)
+      if (img.latex !== undefined) {
+        metaBits.push(`公式 $${!expanded && !folded.size && img.latex.length > 300 ? `${img.latex.slice(0, 300)}…` : img.latex}$`)
+        if (img.why) metaBits.push(`依据「${img.why}」`)
       } else if (folded.has(img.id)) metaBits.push('公式原文已折叠')
       else if (img.naturalSize) metaBits.push(`原图 ${img.naturalSize.w}×${img.naturalSize.h} px`)
       if (img.meta?.url) metaBits.push(`来源 ${img.meta.url}`)

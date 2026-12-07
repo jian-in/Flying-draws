@@ -94,7 +94,7 @@ function mathRequest(op: AddMathOp, where: string): MathRenderRequest {
 }
 
 /**
- * 把 add_image 的 svg / data 换成 source，把 add_math 排版成 PNG 后换成带 source 的 add_image。
+ * 把 add_image 的 svg / data 换成 source，把排版后的 add_math 换成带 source 的 add_image。
  * 其他指令原样返回。数据有问题时抛 OpsError，调用方按「指令无效」回给 agent。
  */
 export async function resolveImageOps(ops: readonly DrawOp[], renderMath: MathRenderer): Promise<DrawOp[]> {
@@ -121,7 +121,8 @@ export async function resolveImageOps(ops: readonly DrawOp[], renderMath: MathRe
     const where = `ops[${i}]`
     if (!res || res.ok !== true) throw new OpsError(`${where}: ${res && res.ok === false ? res.error : 'the formula could not be typeset'}`)
     const { width, height, dataURL } = res
-    if (typeof dataURL !== 'string' || !dataURL.startsWith('data:image/png;base64,')) throw new Error(`${where}: the canvas returned an invalid formula image`)
+    const mimeType = typeof dataURL === 'string' ? /^data:(image\/(?:png|svg\+xml));base64,/.exec(dataURL)?.[1] : undefined
+    if (!mimeType) throw new Error(`${where}: the canvas returned an invalid formula image`)
     if (!(width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height))) throw new Error(`${where}: the canvas returned an invalid formula size`)
     const op = ops[i] as AddMathOp
     out[i] = {
@@ -132,7 +133,7 @@ export async function resolveImageOps(ops: readonly DrawOp[], renderMath: MathRe
       ...(op.near !== undefined ? { near: op.near } : {}),
       ...(op.side !== undefined ? { side: op.side } : {}),
       ...(op.gap !== undefined ? { gap: op.gap } : {}),
-      source: { dataURL, mimeType: 'image/png', fileId: fileIdOf(dataURL), w: width, h: height, math: requests[k].latex }
+      source: { dataURL, mimeType, fileId: fileIdOf(dataURL), w: width, h: height, math: requests[k].latex }
     }
   })
   return out

@@ -2,6 +2,7 @@
 import { CaptureUpdateAction } from '@excalidraw/excalidraw'
 import type { Api, HiddenMap, AuthorFilter, SeatEntry, SceneEl, Loose } from './types'
 import { unmaskElements, AGENT_COLOR } from './scene'
+import { isFrameKind } from '../../../shared/canvasPlan'
 
 export function extractSeats(elements: readonly SceneEl[]): { seats: SeatEntry[]; hasAnonAgent: boolean } {
   const map = new Map<string, SeatEntry>()
@@ -73,11 +74,20 @@ export function applyAuthorFilter(api: Api, nextFilter: AuthorFilter, hidden: Hi
       if (matchesFilter(el, byId, nextFilter, primary, dynamicSeats)) return el
       hidden.set(el.id, { opacity: el.opacity ?? 100, locked: Boolean(el.locked) })
       // 不改 el.version：筛选显示不触发自动保存和版本号变化
+      // 题目卡片只上锁不隐藏：Excalidraw 把卡片透明度乘到成员上，隐藏卡片会连带藏起筛选要看的成员；
+      // 上锁后全选和拖动都带不走它，也就不会顺带挪动里面被遮住的成员
+      if (isFrameKind(el.type)) return { ...el, locked: true, versionNonce: Math.floor(Math.random() * 1e9) }
       return { ...el, opacity: 0, locked: true, versionNonce: Math.floor(Math.random() * 1e9) }
     })
   }
+  // 被遮住或上锁的元素移出当前选区：先全选再切筛选时，Excalidraw 允许拖动含锁定元素的选区，
+  // 选区里的卡片会带着被遮住的成员一起走
+  const selected = api.getAppState().selectedElementIds ?? {}
+  const kept = Object.keys(selected).filter((id) => !hidden.has(id))
+  const deselect = kept.length !== Object.keys(selected).length
   api.updateScene({
     elements: finalElements,
+    ...(deselect ? { appState: { selectedElementIds: Object.fromEntries(kept.map((id) => [id, true as const])), selectedGroupIds: {} } } : {}),
     captureUpdate: CaptureUpdateAction.NEVER
   })
 }
@@ -109,7 +119,7 @@ export function reconcileHiddenState(
       changed = true
       continue
     }
-    if (el.opacity !== 0 || !el.locked) {
+    if ((!isFrameKind(el.type) && el.opacity !== 0) || !el.locked) {
       hidden.delete(id)
       changed = true
       needsReapply = true

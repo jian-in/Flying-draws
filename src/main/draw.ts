@@ -7,7 +7,7 @@ import { resolveImageOps, type MathRenderRequest, type MathRenderResult } from '
 import type { DiffElement } from './diff'
 import { SEAT_COLORS, nextSeatColor } from './seats'
 import { validateBoardId } from './boards'
-import { win, currentBoardId, windowReady } from './context'
+import { agent, win, currentBoardId, windowReady } from './context'
 import { rpc, takeSnapshot } from './rpc'
 import { HISTORY_LIMIT, seatRegistry, getSession, syncBoardSeats, acceptSceneResult, resolveExistingBoardId, switchBoard } from './boardState'
 import { bringToFront } from './window'
@@ -48,7 +48,9 @@ export function describe(
   viewer: string | null = null,
   precomputedGraph?: ReturnType<typeof buildGraph>
 ) {
-  const described = describeSceneData(sceneInput, ver, opts, png, boardId, viewer, precomputedGraph)
+  const described = describeSceneData(sceneInput, ver, {
+    ...opts, acpPreset: agent.canvasReadPreset(viewer)
+  }, png, boardId, viewer, precomputedGraph)
   remember(boardId, ver, described.elements, described.graph)
   return described.result
 }

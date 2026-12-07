@@ -490,3 +490,95 @@
   border-color: var(--fd-danger);
   background: var(--fd-danger-hover);
 }
+
+.fd-modal.fd-pdf-modal .fd-pdf-btn-subtle:hover:not(:disabled) {
+  color: var(--fd-text);
+  border-color: var(--fd-border);
+  background: var(--fd-surface-hover);
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-auto-btn {
+  font-weight: 600;
+  border-color: var(--fd-agent);
+  color: var(--fd-agent);
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-auto-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fd-agent) 12%, var(--fd-surface));
+}
+
+/* ---------- 自动识别反馈条 ---------- */
+
+.fd-pdf-notice {
+  flex: none;
+  max-width: 100%;
+  margin-bottom: 10px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--fd-pdf-hair);
+  background: var(--fd-surface);
+  font-size: 12px;
+  color: var(--fd-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fd-pdf-notice-ok {
+  border-color: color-mix(in srgb, var(--fd-ok) 55%, var(--fd-border));
+}
+
+.fd-pdf-notice-warn {
+  border-color: color-mix(in srgb, var(--fd-warn) 65%, var(--fd-border));
+  color: var(--fd-warn);
+}
+
+.fd-modal.fd-pdf-modal .fd-pdf-notice-close {
+  height: 20px;
+  width: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fd-muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+/* ---------- 密码解锁与错误卡片 ---------- */
+
+.fd-pdf-card {
+  width: min(360px, 100%);
+  padding: 20px;
+  border-radius: 12px;
+  border: var(--fd-line) solid var(--fd-border);
+  background: var(--fd-surface);
+  box-shadow: var(--fd-shadow);
+  color: var(--fd-text);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fd-pdf-card-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.fd-pdf-card-desc {
+  font-size: 12px;
+  color: var(--fd-muted);
+  margin: 0;
+  line-height: 1.5;
+}
+
+.fd-pdf-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.fd-pdf-error-box {
+  border-color: var(--fd-danger);
+}

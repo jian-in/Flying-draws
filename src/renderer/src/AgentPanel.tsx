@@ -19,7 +19,7 @@ import {
   shouldAutoConnect,
   urlOrigin
 } from './agentPanelHelpers'
-import { explainStepDisplay, explainStepGoal } from '../../shared/mathFollowUp'
+import { explainProblemDisplay, explainProblemGoal, explainStepDisplay, explainStepGoal } from '../../shared/mathFollowUp'
 import { AGENT_WIDTH_DEFAULT, AGENT_WIDTH_MAX, AGENT_WIDTH_MIN, clampAgentWidth } from './canvas/minimapGeometry'
 import { shouldAutoPlaceResultImage } from '../../shared/lineage'
 import {
@@ -115,6 +115,8 @@ export function AgentPanel({
   selectedImage,
   selectedCount = 0,
   selectedFormulas = 0,
+  selectedProblem = null,
+  prepareProblem,
   onClearSelection,
   traceCapture
 }: {
@@ -131,6 +133,10 @@ export function AgentPanel({
   selectedCount?: number
   /** 选区里有几张公式图片（add_math / add_derivation 画的），用于「追问这一步」 */
   selectedFormulas?: number
+  /** 选中的是一张题图或放着题图的卡片时给出它（title 是卡片标题，题图还没进卡片时为 null），用于「讲这道题」 */
+  selectedProblem?: { title: string | null } | null
+  /** 「讲这道题」：必要时把题图包进卡片并选中卡片，取出卡片元素 ID、标题、（多题图时）用户点的那张的位置和只含这张卡片的画布上下文 */
+  prepareProblem?(): Promise<{ frameRef: string; title: string; focus: { id: string; x: number; y: number } | null; capture: AgentCapture }>
   onClearSelection?: () => void
   /** 取出选中图片的原图（必要时缩小），连同它的像素尺寸 */
   traceCapture(): Promise<{ imageId: string; width: number; height: number; capture: AgentCapture }>
@@ -505,6 +511,19 @@ export function AgentPanel({
       })
     })
     if (success) { updateFollow(true); scrollToBottom() }
+  }
+  // 讲题时选中一张题图或题目卡片：代理在卡片里、题图下方一步步写解答。输入框里有字就当成补充要求
+  async function explainSelectedProblem() {
+    if (!selectedProblem || !prepareProblem || disabled || !state.vision || taskLocked) return
+    const note = goal
+    const success = await act(async () => {
+      const { frameRef, title, focus, capture: context } = await prepareProblem()
+      await api.submit({
+        board, goal: explainProblemGoal({ frameRef, title, note, focus }), display: explainProblemDisplay(note),
+        capture: context, mode: 'direct', resume: false
+      })
+    })
+    if (success) { setGoal(''); updateFollow(true); scrollToBottom() }
   }
   // 讲题时选中一条或几条公式追问：代理在旁边用提议补出中间过程。输入框里有字就当成追问的问题
   async function explainSelectedSteps() {
@@ -1251,9 +1270,10 @@ export function AgentPanel({
                 <span>发送范围：{selectedCount > 0 ? `已选 ${selectedCount} 项（自动带上重叠底图）` : '整块画板'}</span>
                 {selectedCount > 0 && onClearSelection ? <button type="button" disabled={state.busy} onClick={onClearSelection}>取消选区</button> : null}
               </div> : null}
-              {selectedImage && selectedFormulas === 0 && !state.setupNeeded ? <div className="fd-agent-trace">
-                <span>已选中一张图片{state.vision ? '' : '（当前模型不支持看图，无法转换）'}</span>
-                <button disabled={disabled || !state.vision || taskLocked} title={`让 ${seatName} 照着这张图画出可编辑的方框、文字和线条，确认后才落到画布上`} onClick={() => void traceSelected()}>转成可编辑图 ↗</button>
+              {(selectedImage || selectedProblem) && selectedFormulas === 0 && !state.setupNeeded ? <div className="fd-agent-trace">
+                <span>{selectedProblem?.title ? `已选中题目卡片「${selectedProblem.title}」` : selectedProblem ? '已选中一张题图' : '已选中一张图片'}{state.vision ? (selectedProblem && goal.trim() ? '，输入框里的话会作为补充要求' : '') : '（当前模型不支持看图）'}</span>
+                {selectedProblem && prepareProblem ? <button disabled={disabled || !state.vision || taskLocked} title={`让 ${seatName} 在卡片里、题图下方一步步写解答（题图不在卡片里时先包一张卡片）`} onClick={() => void explainSelectedProblem()}>讲这道题 ↗</button> : null}
+                {selectedImage ? <button disabled={disabled || !state.vision || taskLocked} title={`让 ${seatName} 照着这张图画出可编辑的方框、文字和线条，确认后才落到画布上`} onClick={() => void traceSelected()}>转成可编辑图 ↗</button> : null}
               </div> : null}
               {selectedFormulas > 0 && !state.setupNeeded ? <div className="fd-agent-trace">
                 <span>已选中 {selectedFormulas} 步公式{goal.trim() ? '，输入框里的话会作为追问' : ''}</span>

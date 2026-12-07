@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { explainStepDisplay, explainStepGoal, isFormulaElement } from '../src/shared/mathFollowUp.ts'
+import { explainProblemDisplay, explainProblemGoal, explainStepDisplay, explainStepGoal, isFormulaElement, problemTarget } from '../src/shared/mathFollowUp.ts'
 import { QUIET_NOTICE_AFTER_SECONDS, quietNotice, runActivitySignature } from '../src/renderer/src/agentPanelHelpers.ts'
 import type { AgentRun } from '../src/shared/agent.ts'
 
@@ -55,4 +55,47 @@ test('长时间没输出才提示；等用户审批时不提示；Antigravity �
   assert.match(agy, /429/)
   assert.match(agy, /换一个模型/)
   assert.doesNotMatch(quietNotice(60, opts) ?? '', /429/)
+})
+
+test('讲这道题：选中一张题图或一张放着题图的卡片才算，公式和多选都不算', () => {
+  const scene = [
+    { id: 'F', type: 'frame', name: '例 3' },
+    { id: 'q', type: 'image', frameId: 'F' },
+    { id: 'm', type: 'image', frameId: 'F', customData: { flyingdraws: { math: 'x' } } },
+    { id: 'loose', type: 'image' },
+    { id: 'E', type: 'frame', name: '空卡片' },
+    { id: 'onlyMath', type: 'frame', name: '例 4' },
+    { id: 'm2', type: 'image', frameId: 'onlyMath', customData: { flyingdraws: { math: 'y' } } },
+    { id: 'gone', type: 'image', isDeleted: true }
+  ]
+  assert.deepEqual(problemTarget(scene, ['q']), { imageId: 'q', frameId: 'F', title: '例 3', pickedImage: true })
+  assert.deepEqual(problemTarget(scene, ['F']), { imageId: 'q', frameId: 'F', title: '例 3', pickedImage: false })
+  assert.deepEqual(problemTarget(scene, ['loose']), { imageId: 'loose', frameId: null, title: null, pickedImage: true })
+  assert.equal(problemTarget(scene, ['m']), null)
+  assert.equal(problemTarget(scene, ['E']), null)
+  assert.equal(problemTarget(scene, ['onlyMath']), null)
+  assert.equal(problemTarget(scene, ['gone']), null)
+  assert.equal(problemTarget(scene, ['q', 'loose']), null)
+  assert.equal(problemTarget(scene, []), null)
+})
+
+test('讲这道题的目标：按卡片元素 ID 读、在卡片里一步步写、不碰题图', () => {
+  const goal = explainProblemGoal({ frameRef: 'el_F', title: '例 3', note: '' })
+  assert.match(goal, /题目卡片「例 3」（元素 ID el_F）/)
+  assert.match(goal, /canvas_read（frame 填 "id:el_F"）/)
+  assert.match(goal, /用这个 F 编号或 "id:el_F" 指代这张卡片/)
+  assert.match(goal, /不要用标题/)
+  assert.doesNotMatch(goal, /不止一张题图/)
+  assert.match(goal, /add_derivation，一步只做一次变形/)
+  assert.match(goal, /why/)
+  assert.match(goal, /\\frac 上下分式/)
+  assert.match(goal, /update_frame/)
+  assert.match(goal, /不要移动、修改或删除题图/)
+  assert.doesNotMatch(goal, /用户补充/)
+  assert.match(explainProblemGoal({ frameRef: 'el_F', title: '例 3', note: '用洛必达' }), /用户补充：用洛必达/)
+  const focused = explainProblemGoal({ frameRef: 'el_F', title: '例 3', note: '', focus: { id: 'img_2', x: 124.4, y: 415.6 } })
+  assert.match(focused, /元素 ID 为 img_2、左上角在 \(124, 416\) 的那张，只讲这一道/)
+  assert.doesNotMatch(goal, /不止一张题图/)
+  assert.equal(explainProblemDisplay(''), '讲这道题')
+  assert.equal(explainProblemDisplay(' 用洛必达 '), '讲这道题：用洛必达')
 })

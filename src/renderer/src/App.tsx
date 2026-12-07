@@ -8,7 +8,9 @@ import { AgentPanel } from './AgentPanel'
 import { CanvasMinimap, type CanvasMinimapHandle } from './CanvasMinimap'
 import { Banner, BoardNameModal, ConfirmModal, MoreMenu, StatusText, type MenuItem, type SaveStatus as Status } from './components/CanvasChrome'
 import { AGENT_SEAT } from '../../shared/agent'
-import { isFormulaElement } from '../../shared/mathFollowUp'
+import { isFormulaElement, problemTarget } from '../../shared/mathFollowUp'
+import { frameMemberIds } from '../../shared/canvasPlan'
+import { annotationsOn, uniqueFrameTitle, wrapInFrame } from './canvas/frameInsert'
 import { LIBRARY_CALLBACK_URL } from '../../shared/library'
 import { hasUnsafeCustomData, sanitizeElement, sanitizeScene } from '../../shared/sanitizeScene'
 import { scenePrefsKey } from '../../shared/scenePrefs'
@@ -17,6 +19,7 @@ import { SAVE_DELAY_MS, elementsVersion, extractPlacedResults, unmaskElements, v
 import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter, reconcileHiddenState } from './canvas/filters'
 import { applyPlan } from './canvas/applyPlan'
 import { renderMathImages } from './canvas/mathImage'
+import { prepareFormulaFiles } from './canvas/mathImageFiles'
 import { resolveProposal } from './canvas/proposal'
 import { ProposalDecisionCache, shouldBlockOpenShortcut } from './canvas/appHelpers'
 import { isPdfFile, type PdfCroppedImage } from './canvas/pdfImportCore'
@@ -54,6 +57,8 @@ export default function App() {
   const selectedCountRef = useRef(0)
   const [selectedFormulas, setSelectedFormulas] = useState(0)
   const selectedFormulasRef = useRef(0)
+  const [selectedProblem, setSelectedProblem] = useState<ReturnType<typeof problemTarget>>(null)
+  const selectedProblemKeyRef = useRef('')
   const [deferredDraw, setDeferredDraw] = useState<{ agent: string | null; editingText: boolean } | null>(null)
   const prevElementsRef = useRef<unknown>(null)
   const prevSelectedIdsRef = useRef<unknown>(null)
@@ -133,7 +138,7 @@ export default function App() {
         setBoards(res.boards)
         setStatus(res.json ? { kind: 'saved', path: res.path, version: res.version, savedAt: new Date().toISOString() } : { kind: 'idle' })
         const scene = res.json
-          ? sanitizeScene(JSON.parse(res.json) as { elements?: SceneEl[]; appState?: Record<string, unknown>; flyingdraws?: unknown }).scene
+          ? sanitizeScene(JSON.parse(res.json) as { elements?: SceneEl[]; appState?: Record<string, unknown>; files?: ReturnType<Api['getFiles']>; flyingdraws?: unknown }).scene
           : {}
         // .excalidraw 里不存 theme，以主进程记下的为准
         const initTheme = res.theme ?? (scene.appState?.theme === 'dark' ? 'dark' : 'light')
@@ -146,7 +151,8 @@ export default function App() {
         lastPlacedKeyRef.current = initPlaced.join('|')
         setPlacedResultIds(new Set(initPlaced))
         const viewBackgroundColor = boardBackground(scene.appState?.viewBackgroundColor, 'flyingdraws' in scene ? scene.flyingdraws : undefined)
-        return { ...scene, appState: { ...scene.appState, theme: initTheme, viewBackgroundColor } }
+        const files = scene.files && prepareFormulaFiles(scene.elements ?? [], scene.files)
+        return { ...scene, files, appState: { ...scene.appState, theme: initTheme, viewBackgroundColor } }
       })
       .catch((err) => {
         setStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) })
@@ -249,7 +255,7 @@ export default function App() {
       proposalDecisionCacheRef.current.clear()
       const parsed = res.json
         ? sanitizeScene(
-            JSON.parse(res.json) as { elements?: SceneEl[]; appState?: Record<string, unknown>; files?: Record<string, unknown>; flyingdraws?: unknown }
+            JSON.parse(res.json) as { elements?: SceneEl[]; appState?: Record<string, unknown>; files?: ReturnType<Api['getFiles']>; flyingdraws?: unknown }
           ).scene
         : null
       const nextElements = parsed?.elements ?? []
@@ -272,7 +278,7 @@ export default function App() {
         flushSync(() => {
           currentApi.resetScene()
           if (parsed?.files && Object.keys(parsed.files).length > 0) {
-            currentApi.addFiles(Object.values(parsed.files) as Parameters<Api['addFiles']>[0])
+            currentApi.addFiles(Object.values(prepareFormulaFiles(nextElements, parsed.files)))
           }
           currentApi.updateScene({
             elements: nextElements,
@@ -372,7 +378,7 @@ export default function App() {
       filterRef.current = 'all'
       setFilter('all')
       if (scene.files && Object.keys(scene.files).length > 0) {
-        current.addFiles(Object.values(scene.files))
+        current.addFiles(Object.values(prepareFormulaFiles(scene.elements, scene.files)))
       }
       // 不带 theme：.excalidraw 里不存深浅色，导入恢复出来的总是 light，带上会把用户的深色冲掉并记进 state.json
       const { viewBackgroundColor, gridModeEnabled, name } = scene.appState
@@ -465,18 +471,27 @@ export default function App() {
     }
     pdfInputRef.current?.click()
   }, [])
-  const handleImportPdf = useCallback((images: PdfCroppedImage[]) => {
+  const handleImportPdf = useCallback((images: PdfCroppedImage[], opts?: { asFrames?: boolean }) => {
     const current = apiRef.current
     if (!current || !images.length) return
+    const asFrames = Boolean(opts?.asFrames)
     void import('./canvas/pdfImport')
       .then(({ insertPdfImagesToCanvas }) => {
         const added = insertPdfImagesToCanvas(current, images, {
           hiddenState: hiddenStateRef.current,
           filter: filterRef.current,
-          primaryAgent: primaryAgentRef.current
+          primaryAgent: primaryAgentRef.current,
+          asFrames
         })
         setPdfFile(null)
-        if (added.length) setToast(`已导入 ${added.length} 张 PDF 题图`)
+        if (added.length) {
+          if (asFrames) {
+            const frameCount = added.filter((el) => el.type === 'frame').length
+            setToast(`已导入 ${frameCount} 张题目卡片（${images.length} 张题图）`)
+          } else {
+            setToast(`已导入 ${added.length} 张 PDF 题图`)
+          }
+        }
       })
       .catch((err) => {
         setToast(`导入 PDF 失败：${err instanceof Error ? err.message : String(err)}`)
@@ -569,6 +584,13 @@ export default function App() {
         if (formulas !== selectedFormulasRef.current) {
           selectedFormulasRef.current = formulas
           setSelectedFormulas(formulas)
+        }
+        // 选中了一张题图或一张带题图的卡片：面板据此显示「讲这道题」
+        const problem = picked.length === 1 ? problemTarget(elements, picked) : null
+        const problemKey = problem ? `${problem.imageId}|${problem.frameId ?? ''}|${problem.title ?? ''}` : ''
+        if (problemKey !== selectedProblemKeyRef.current) {
+          selectedProblemKeyRef.current = problemKey
+          setSelectedProblem(problem)
         }
       }
       if (suppressAutoSaveRef.current) return
@@ -1311,6 +1333,37 @@ export default function App() {
         onClose={() => setAgentOpen(false)}
         selectedCount={selectedCount}
         selectedFormulas={selectedFormulas}
+        selectedProblem={selectedProblem}
+        prepareProblem={async () => {
+          const current = apiRef.current
+          const targetBoard = boardIdRef.current
+          if (!current) throw new Error('画布还没准备好')
+          const chosen = current.getAppState().selectedElementIds
+          const target = problemTarget(current.getSceneElements(), Object.keys(chosen).filter((id) => chosen[id]))
+          if (!target) throw new Error('先在画布上选中一张题图，或一张放着题图的卡片')
+          // 题图还没在卡片里就原地包一张，压在题图上的圈和批注一起进卡片。代理按卡片的元素 ID 找它，不靠标题
+          let { frameId } = target
+          let title = target.title?.trim() || '未命名卡片'
+          if (!frameId) {
+            const all = current.getSceneElementsIncludingDeleted()
+            frameId = `fd_problem_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+            title = uniqueFrameTitle(all, '新题')
+            const members = [target.imageId, ...annotationsOn(all, target.imageId)]
+            current.updateScene({ elements: wrapInFrame(all, members, frameId, title), captureUpdate: CaptureUpdateAction.IMMEDIATELY })
+          }
+          current.updateScene({ appState: { selectedElementIds: { [frameId]: true } }, captureUpdate: CaptureUpdateAction.NEVER })
+          if (apiRef.current !== current || boardIdRef.current !== targetBoard) throw new Error('画板已切换，请重新选择题目')
+          const live = current.getSceneElements()
+          const members = frameMemberIds(live, frameId)
+          // 卡片里有好几张题图、用户点的是其中一张：告诉代理是哪张（canvas_read 按左上角坐标列图片）
+          const problemImages = live.filter((el) => el.frameId === frameId && el.type === 'image' && !isFormulaElement(el))
+          const picked = target.pickedImage && problemImages.length > 1 ? live.find((el) => el.id === target.imageId) : undefined
+          const snap = await snapshot(current, true, hiddenStateRef.current, true, new Set([frameId, ...members]))
+          return {
+            frameRef: frameId, title, focus: picked ? { id: picked.id, x: picked.x, y: picked.y } : null,
+            capture: { sceneJson: snap.sceneJson, pngBase64: snap.pngBase64, selectedIds: picked ? [frameId, picked.id] : [frameId] }
+          }
+        }}
         placedImageIds={placedResultIds}
         onClearSelection={() => {
           const current = apiRef.current

@@ -173,3 +173,52 @@ test('reconcileHiddenState: 修复 Undo/Redo 下 hiddenStateRef 与画布元素�
     needsReapply: false
   })
 })
+
+test('applyAuthorFilter: 不匹配的题目卡片只上锁不隐藏，里面匹配的成员照常可见', () => {
+  const frame = makeEl('fr', { type: 'frame', opacity: 100, locked: false, version: 4 })
+  const userImg = makeEl('img', { type: 'image', frameId: 'fr' })
+  const agentTxt = makeEl('t1', { type: 'text', frameId: 'fr', customData: { flyingdraws: { author: 'agent', agent: 'Fuxi' } } })
+  const { api, getElements } = makeFakeApi([frame, userImg, agentTxt])
+  const hidden: HiddenMap = new Map()
+
+  applyAuthorFilter(api, 'agent', hidden, 'Fuxi', false)
+  const fr = getElements().find((e) => e.id === 'fr')
+  // 卡片透明度会乘到成员上，所以卡片保持原透明度，只上锁（全选、拖动都带不走它和里面被遮住的成员）
+  assert.equal(fr?.opacity, 100)
+  assert.equal(fr?.locked, true)
+  assert.equal(fr?.version, 4)
+  assert.deepEqual(hidden.get('fr'), { opacity: 100, locked: false })
+  assert.equal(getElements().find((e) => e.id === 'img')?.opacity, 0)
+  assert.equal(getElements().find((e) => e.id === 't1')?.opacity, 100)
+
+  // 上锁但不透明的卡片不能被当成「遮罩被撤销」而从 hidden 里丢掉
+  const recon = reconcileHiddenState(getElements(), getElements(), hidden, 'agent', 'Fuxi')
+  assert.equal(recon.needsReapply, false)
+  assert.equal(hidden.has('fr'), true)
+  // 卡片被解锁（比如撤销）时才算失步
+  const unlocked = getElements().map((e) => (e.id === 'fr' ? ({ ...e, locked: false } as SceneEl) : e))
+  assert.equal(reconcileHiddenState(unlocked, getElements(), new Map(hidden), 'agent', 'Fuxi').needsReapply, true)
+
+  applyAuthorFilter(api, 'all', hidden, 'Fuxi', false)
+  assert.equal(getElements().find((e) => e.id === 'fr')?.locked, false)
+  assert.equal(getElements().find((e) => e.id === 'img')?.opacity, 100)
+})
+
+test('applyAuthorFilter: 先全选再切筛选时，被遮住和上锁的元素移出选区', () => {
+  const frame = makeEl('fr', { type: 'frame' })
+  const userImg = makeEl('img', { type: 'image', frameId: 'fr' })
+  const agentTxt = makeEl('t1', { type: 'text', customData: { flyingdraws: { author: 'agent', agent: 'Fuxi' } } })
+  const { api, updates } = makeFakeApi([frame, userImg, agentTxt])
+  const selectAll = { selectedElementIds: { fr: true, img: true, t1: true } }
+  const withSelection = { ...api, getAppState: () => ({ ...api.getAppState(), ...selectAll }) } as unknown as Api
+  const hidden: HiddenMap = new Map()
+
+  applyAuthorFilter(withSelection, 'agent', hidden, 'Fuxi', false)
+  const appState = (updates[0] as { appState?: { selectedElementIds: Record<string, true>; selectedGroupIds: Record<string, true> } }).appState
+  assert.deepEqual(appState?.selectedElementIds, { t1: true })
+  assert.deepEqual(appState?.selectedGroupIds, {})
+
+  // 选区里没有要遮的元素时不动选区
+  applyAuthorFilter(api, 'agent', new Map(), 'Fuxi', false)
+  assert.equal('appState' in updates[1], false)
+})

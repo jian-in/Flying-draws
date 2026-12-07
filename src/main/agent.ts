@@ -439,6 +439,10 @@ export class AgentService extends EventEmitter {
   private currentEngine(): AgentEngine { return this.state.engine === 'acp' ? 'acp' : 'fuxi' }
   private currentAcpPreset(): AcpPresetId { return isAcpPresetId(this.acpConfig.preset) ? this.acpConfig.preset : 'antigravity' }
   private activeSeat(): string { return this.currentEngine() === 'acp' ? (this.acpConfig.seat || DEFAULT_ACP_SEAT) : AGENT_SEAT }
+  // 内置 ACP 会话的桥接沿用这个席位，即使用户改过名字也按真实预设选读取策略。
+  canvasReadPreset(viewer: string | null): AcpPresetId | undefined {
+    return this.currentEngine() === 'acp' && viewer === this.activeSeat() ? this.currentAcpPreset() : undefined
+  }
   private isBackendAlive(): boolean { return this.currentEngine() === 'acp' ? Boolean(this.acpClient?.alive) : Boolean(this.client?.alive) }
   /** 算出打补丁后的配置，不改任何状态：切到别的预设时以那个预设自己保存的配置为底。 */
   private mergeAcpConfig(patch?: Partial<AcpBackendConfig>): AcpBackendConfig {
@@ -1272,7 +1276,9 @@ export class AgentService extends EventEmitter {
     const resume = input.resume === true && engine === 'fuxi'
     let text: string
     try {
-      text = canvasPrompt(input.goal, input.board, input.capture, previous, { followUp, graph, seat: this.activeSeat(), engine })
+      text = canvasPrompt(input.goal, input.board, input.capture, previous, {
+        followUp, graph, seat: this.activeSeat(), engine, acpPreset: engine === 'acp' ? this.currentAcpPreset() : undefined
+      })
       if (input.resume === true && engine === 'fuxi' && !(previous?.taskId && previous.mode !== 'plan' && ['interrupted', 'cancelled', 'failed'].includes(previous.status))) {
         throw new Error('没有可续接的原任务，请开始新任务')
       }

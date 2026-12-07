@@ -51,6 +51,23 @@ For Electron and Chromium component notices in packaged desktop distributions, s
 
 ---
 
+## 2a. Bundled PDF.js Offline Assets (`out/renderer/pdfjs`, from `pdfjs-dist`)
+
+Full upstream license files (`LICENSE`, `LICENSE_*`) are preserved unmodified alongside the bundled assets in each corresponding subdirectory under `out/renderer/pdfjs/`.
+
+| Asset (`out/renderer/pdfjs/...`) | License | Copyright / Upstream |
+|---|---|---|
+| `cmaps/*` (Adobe predefined CMaps, `.bcmap`) | BSD-3-Clause | Copyright 1990-2009 Adobe Systems Incorporated. All rights reserved. |
+| `standard_fonts/Foxit*.pfb` (Foxit standard font programs) | BSD-3-Clause | Copyright 2014 PDFium Authors. All rights reserved. |
+| `standard_fonts/LiberationSans-*.ttf` | GPL-2.0-with-font-exception | Copyright © 2007-2011 Red Hat, Inc. All rights reserved. LIBERATION is a trademark of Red Hat, Inc. (See `standard_fonts/LICENSE_LIBERATION` and the GPL v2 Font Exception in Section 4.) |
+| `iccs/CGATS001Compat-v2-micro.icc` | CC0-1.0 | Dedicated to the public domain under CC0 1.0 Universal (`iccs/LICENSE`). |
+| `wasm/jbig2.wasm`, `wasm/jbig2_nowasm_fallback.js` | BSD-3-Clause AND Apache-2.0 | Copyright 2014 The PDFium Authors (`LICENSE_JBIG2`); PDF.js wrapper Copyright 2026 Mozilla Foundation (`LICENSE_PDFJS_JBIG2`). |
+| `wasm/openjpeg.wasm`, `wasm/openjpeg_nowasm_fallback.js` | BSD-2-Clause | Copyright (c) 2001-2014 Université catholique de Louvain (UCL), Professor Benoit Macq, Antonin Descampe, François-Olivier Devaux, Hervé Drolon (FreeImage Team), Yannick Verschueren, David Janssens, CNES, CS Systèmes d'Information (`LICENSE_OPENJPEG`); PDF.js wrapper Copyright (c) 2024 Mozilla Foundation (`LICENSE_PDFJS_OPENJPEG`). |
+| `wasm/qcms_bg.wasm` | MIT | Copyright (C) 2009-2024 Mozilla Corporation; Copyright (C) 1998-2007 Marti Maria (`LICENSE_QCMS`, `LICENSE_PDFJS_QCMS`). |
+| `wasm/quickjs-eval.wasm`, `wasm/quickjs-eval.js` | MIT | QuickJS Javascript Engine, Copyright (c) 2017-2021 Fabrice Bellard & Charlie Gordon (`LICENSE_QUICKJS`); PDF.js wrapper Copyright (c) 2026 Mozilla Foundation (`LICENSE_PDFJS_QUICKJS`). |
+
+---
+
 ## 3. Prebuilt Fuxi Host Kernel Dependencies (`resources/fuxi`)
 
 When distributed with the prebuilt `fuxi` / `fuxi.exe` host runtime (Copyright (c) 2026 Bofei Jian), the binary statically links third-party Rust crates under permissive licenses:

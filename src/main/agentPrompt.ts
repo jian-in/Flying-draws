@@ -2,6 +2,7 @@
 import { buildGraph, summarize, type SceneElement, type SceneFile, type SemanticGraph } from './semantic.ts'
 import {
   AGENT_SEAT,
+  type AcpPresetId,
   type AgentCapture,
   type AgentEngine,
   type AgentRun,
@@ -80,15 +81,22 @@ export function canvasPrompt(
   board: string,
   capture: AgentCapture,
   previous?: Pick<AgentRun, 'review' | 'status'>,
-  opts?: { followUp?: boolean; graph?: SemanticGraph; seat?: string; engine?: AgentEngine }
+  opts?: { followUp?: boolean; graph?: SemanticGraph; seat?: string; engine?: AgentEngine; acpPreset?: AcpPresetId }
 ): string {
   if (!goal.trim() || goal.length > 16_000) throw new Error('请填写目标（最多 16000 字符）')
   const seat = opts?.seat?.trim() || AGENT_SEAT
   const graph = opts?.graph ?? parseCaptureGraph(capture)
-  const summary = summarize(graph, { board, version: 0, viewer: seat }, { fold: capture.selectedIds.length === 0 })
+  const summary = summarize(graph, { board, version: 0, viewer: seat }, {
+    fold: capture.selectedIds.length === 0,
+    acpPreset: opts?.engine === 'acp' ? opts.acpPreset : undefined,
+    selectedIds: capture.selectedIds
+  })
   const directStableTrace = goal.includes('trace_image') && capture.selectedIds.length === 1
   const followUp = opts?.followUp === true && !directStableTrace
-  const annotated = graph.images.filter(img => img.annotations.length)
+  // 题目卡片里的题图、PDF 截出的题图上的圈画是讲题批注，不是网页改稿；带页面地址的截图放进卡片也还是网页截图
+  const isProblemImage = (img: SemanticGraph['images'][number]) =>
+    !img.meta?.url && (Boolean(img.frameId) || /\.pdf#page=\d+$/i.test(img.meta?.sourcePath ?? ''))
+  const annotated = graph.images.filter(img => img.annotations.length && !isProblemImage(img))
   const pageImage = annotated.find(img => img.meta?.url) ?? annotated[0]
   const visual = annotated.length
     ? [

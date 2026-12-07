@@ -1,9 +1,10 @@
 // 把 add_math 的 LaTeX 用 KaTeX 排成 PNG：先在页面里排好、量出大小，再连同用到的 KaTeX 字体一起放进
-// SVG 的 foreignObject，画到 canvas 上导出。SVG 当图片加载时取不到外部资源，所以字体都以 data URL 内嵌。
+// SVG 的 foreignObject，画到 canvas 上。字体内嵌后才有稳定的 PNG 像素，最终用一层 SVG 包装，让公式跟随深色笔迹。
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import katexCssRaw from 'katex/dist/katex.min.css?raw'
 import type { MathRenderRequest, MathRenderResult } from '../../../shared/canvasPlan'
+import { mathPngAsSvg } from './mathImageFiles'
 
 // 只在用到时才加载对应的字体文件
 const FONT_FILES: Record<string, () => Promise<{ default: string }>> = {
@@ -169,7 +170,9 @@ async function renderOne(item: MathRenderRequest): Promise<MathRenderResult> {
     const ctx = canvas.getContext('2d')
     if (!ctx) return { ok: false, error: 'the canvas could not create a drawing context' }
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-    return { ok: true, dataURL: canvas.toDataURL('image/png'), width: w, height: h }
+    const dataURL = mathPngAsSvg(canvas.toDataURL('image/png'))
+    if (!dataURL) return { ok: false, error: '公式图片生成失败' }
+    return { ok: true, dataURL, width: w, height: h }
   } finally {
     host.remove()
   }

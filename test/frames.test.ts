@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { canvasPrompt } from '../src/main/agentPrompt.ts'
 import { describeSceneData, elementFingerprints, planOps, rebaseOps, toProposalPlan, unrecordedShortIdConflictMessage, type DrawOp } from '../src/main/ops.ts'
 import { buildGraph, FOLD_FORMULA_THRESHOLD, type SceneElement } from '../src/main/semantic.ts'
+import { explainProblemGoal } from '../src/shared/mathFollowUp.ts'
 import type { Api, SceneEl } from '../src/renderer/src/canvas/types.ts'
 import './helpers/excalidrawStub.ts'
 
@@ -180,7 +181,7 @@ test('折叠保留提议公式、普通图、批注和非公式内容；面板�
   assert.match(read.result.summary, /proposed\\LaTeX.*用户还没确认/)
   assert.match(read.result.summary, /圈选说明/)
   assert.match(read.result.summary, /公式原文已折叠/)
-  assert.equal(read.result.graph?.images.find((el) => el.id === 'I1')?.math, undefined)
+  assert.equal(read.result.graph?.images.find((el) => el.id === 'I1')?.latex, undefined)
   assert.equal(read.result.image_png_base64, 'png-test')
   const onlyFormula = describeSceneData(scene, 2, { format: 'summary', image: 'auto', frame: 'F2' }, 'png-test', 'math')
   assert.equal(onlyFormula.result.needs_image, false)
@@ -216,7 +217,7 @@ test('提议卡片的原生成员关系可随预览拖动，接受保留 LaTeX�
     if (accept) {
       assert.equal(canvas.find(id).opacity, 100)
       assert.equal(canvas.find(imageId).x - canvas.find(id).x, 24)
-      assert.equal(buildGraph(canvas.scene() as SceneElement[]).images[0].math, imageSource.math)
+      assert.equal(buildGraph(canvas.scene() as SceneElement[]).images[0].latex, imageSource.math)
     }
   }
 })
@@ -264,4 +265,78 @@ test('首行计数把题目卡片和普通节点分开说', () => {
   const res = describeSceneData(exampleJson, 7, { format: 'summary', image: 'never', detail: 'full' }, 'png-test', 'math', 'Codex').result as { summary: string }
   const header = res.summary.split('\n')[0]
   assert.match(header, /：0 个节点，4 张题目卡片，0 条连线/)
+})
+
+test('卡片可以按元素 id 指认：标题撞上别的卡片的 F 编号也不会读错、写错（审查 P1）', () => {
+  // 左卡没有标题，整板编号是 F1；右卡的标题恰好写成「F1」
+  const scene = [frame('left', 0, 0, 200, 100, ''), child('left'), frame('right', 400, 0, 200, 100, 'F1'), child('right', 424, 24)]
+  const byTitle = describeSceneData(JSON.stringify({ elements: scene }), 2, { format: 'summary', image: 'never', frame: 'F1' }, 'png-test', 'math').result as { summary: string }
+  const byRef = describeSceneData(JSON.stringify({ elements: scene }), 2, { format: 'summary', image: 'never', frame: 'right' }, 'png-test', 'math').result as { summary: string }
+  assert.notEqual(byRef.summary, byTitle.summary)
+  const placed = plan([{ op: 'add_text', text: '解：', frame: 'right' }], scene)
+  assert.equal(placed.texts[0].frameId, 'right')
+})
+
+test('题目卡片里、PDF 截出的题图上的圈画是讲题批注，不触发网页改稿的截图对照要求', () => {
+  const box = (id: string, x: number, y: number): SceneElement => ({ id, type: 'rectangle', x, y, width: 80, height: 40 })
+  const prompt = (elements: SceneElement[]) => canvasPrompt('讲这道题', 'math', { sceneJson: JSON.stringify({ elements }), selectedIds: [], pngBase64: null })
+  const inCard = [frame('card', 0, 0, 500, 300), { id: 'q', type: 'image', frameId: 'card', x: 24, y: 24, width: 400, height: 200 } as SceneElement, box('mark', 60, 60)]
+  assert.doesNotMatch(prompt(inCard), /页面截图上圈出的视觉改动/)
+  const fromPdf = [{ id: 'q', type: 'image', x: 0, y: 0, width: 400, height: 200, customData: { flyingdraws: { imageMeta: { sourcePath: 'E:/书/题册.pdf#page=3' } } } } as SceneElement, box('mark', 40, 40)]
+  assert.doesNotMatch(prompt(fromPdf), /页面截图上圈出的视觉改动/)
+  // 普通截图上的圈画仍按网页改稿处理
+  const loose = [{ id: 'shot', type: 'image', x: 0, y: 0, width: 400, height: 200 } as SceneElement, box('mark', 40, 40)]
+  assert.match(prompt(loose), /页面截图上圈出的视觉改动/)
+  // 带页面地址的网页截图放进普通卡片，仍要求按原地址和视口截对照图（复核新发现 P2）
+  const webMeta = { flyingdraws: { imageMeta: { url: 'http://localhost:5173/login', viewport: { w: 1280, h: 800 } } } }
+  const webInCard = [frame('card', 0, 0, 500, 300), { id: 'shot', type: 'image', frameId: 'card', x: 24, y: 24, width: 400, height: 200, customData: webMeta } as SceneElement, box('mark', 60, 60)]
+  assert.match(prompt(webInCard), /改前截图的页面地址：http:\/\/localhost:5173\/login，视口 1280×800/)
+})
+
+test('元素 ID 恰好长得像 F 编号时，重定基后的 F 编号仍指向原卡片（复核 P1）', () => {
+  // 左卡元素 ID 是「F2」、阅读编号 F1；右卡元素 ID 是「right」、阅读编号 F2
+  const scene = [frame('F2', 0, 0, 200, 100, '例 1'), child('F2'), frame('right', 400, 0, 200, 100, '例 2'), child('right', 424, 24)]
+  const later = [...scene, { id: 'note', type: 'text', text: '别处一行字', x: 0, y: 600, width: 80, height: 25 } as SceneElement]
+  const ops: DrawOp[] = [
+    { op: 'update_frame', frame: 'right', title: '例 2 ✓' },
+    { op: 'add_text', text: '解：', frame: 'right' }
+  ]
+  const rebased = rebaseOps(ops, buildGraph(scene).nodes, buildGraph(later))
+  assert.deepEqual(rebased.gone, [])
+  const draw = plan(rebased.ops, later)
+  assert.deepEqual(draw.frameEdits, [{ elementId: 'right', title: '例 2 ✓' }])
+  assert.equal(draw.texts[0].frameId, 'right')
+  // 代理直接用读到的 F 编号也一样
+  assert.equal(plan([{ op: 'add_text', text: '解：', frame: 'F2' }], scene).texts[0].frameId, 'right')
+  // 不是 F 编号形状的 key 仍先按元素 ID 找
+  assert.equal(plan([{ op: 'add_text', text: '解：', frame: 'F2x' }], [frame('F2x', 0, 0), frame('b', 400, 0, 200, 100, 'F2x')]).texts[0].frameId, 'F2x')
+
+  // 「讲这道题」选左卡：用 id:<元素 ID> 指认，读、写、重定基都落在左卡（复核新发现 P1）
+  const goal = explainProblemGoal({ frameRef: 'F2', title: '例 1', note: '' })
+  assert.match(goal, /frame 填 "id:F2"/)
+  const readLeft = describeSceneData(JSON.stringify({ elements: scene }), 2, { format: 'summary', image: 'never', frame: 'id:F2' }, 'png-test', 'math').result as { summary: string }
+  const readF1 = describeSceneData(JSON.stringify({ elements: scene }), 2, { format: 'summary', image: 'never', frame: 'F1' }, 'png-test', 'math').result as { summary: string }
+  assert.equal(readLeft.summary, readF1.summary)
+  const leftOps: DrawOp[] = [
+    { op: 'update_frame', frame: 'id:F2', title: '例 1 ✓' },
+    { op: 'add_text', text: '解：', frame: 'id:F2' }
+  ]
+  const leftDraw = plan(leftOps, scene)
+  assert.deepEqual(leftDraw.frameEdits, [{ elementId: 'F2', title: '例 1 ✓' }])
+  assert.equal(leftDraw.texts[0].frameId, 'F2')
+  const leftRebased = rebaseOps(leftOps, buildGraph(scene).nodes, buildGraph(later))
+  assert.deepEqual(leftRebased.gone, [])
+  assert.equal(plan(leftRebased.ops, later).texts[0].frameId, 'F2')
+  assert.throws(() => plan([{ op: 'add_text', text: '解：', frame: 'id:nope' }], scene), /unknown frame/)
+})
+
+test('旋转 90° 的题图包进卡片后，默认落点的第一行解答排在题图实际底边下方（复核 P2）', () => {
+  // 200×100 的题图在 (100, 100) 转 90°：实际占地 x 150–250、y 50–250，卡片四周留 FRAME_PAD
+  const scene = [
+    frame('card', 126, 26, 148, 248, '新题'),
+    { id: 'q', type: 'image', frameId: 'card', x: 100, y: 100, width: 200, height: 100, angle: Math.PI / 2 } as SceneElement
+  ]
+  const draw = plan([{ op: 'add_text', text: '思路：先换元', frame: 'card' }], scene)
+  assert.equal(draw.texts[0].frameId, 'card')
+  assert.ok(draw.texts[0].y >= 250, `first line starts at y=${draw.texts[0].y}`)
 })

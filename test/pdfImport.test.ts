@@ -1,16 +1,27 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  PDF_CANVAS_PX_PER_PT,
   PDF_CROP_MAX_BASE64_LEN,
   PDF_CROP_MAX_SIDE,
   PDF_CROP_MIN_SCALE,
   PDF_CROP_TARGET_SCALE,
   PDF_INSERT_GAP_Y,
+  PDF_MAX_DISPLAY_HEIGHT,
+  PDF_MAX_DISPLAY_WIDTH,
+  PDF_PROBLEM_STOP_MARKERS,
   clampRectToBounds,
   computeCropRenderScale,
+  countProblemGroups,
+  detectPdfProblems,
   displaySizeForPdfCrop,
+  formatPdfLoadError,
   formatPdfSourcePath,
+  groupCroppedImagesForCards,
+  groupSpansIntoLines,
   isPdfFile,
+  matchProblemStart,
+  matchProblemStop,
   moveRect,
   nextScaleForBase64Limit,
   normalizedRectToPagePixels,
@@ -18,8 +29,14 @@ import {
   planVerticalStack,
   removeWhiteBackground,
   resizeRectByHandle,
+  selectionDisplayTag,
+  toHalfWidthDigits,
+  trimBlankVerticalBounds,
   viewRectToNormalized,
-  viewRectToPagePixels
+  viewRectToPagePixels,
+  type PdfCroppedImage,
+  type PdfPageTextInput,
+  type PdfTextSpan
 } from '../src/renderer/src/canvas/pdfImportCore.ts'
 
 test('isPdfFile 与 formatPdfSourcePath：正确识别 PDF 并剥离路径前缀', () => {
@@ -219,6 +236,256 @@ test('planVerticalStack 与 displaySizeForPdfCrop：竖排 24px 间距、视野�
   ])
 
   assert.deepEqual(planVerticalStack([], { x: 0, y: 0, w: 800, h: 600 }), [])
-  assert.deepEqual(displaySizeForPdfCrop(500, 200), { w: 500, h: 200 })
-  assert.deepEqual(displaySizeForPdfCrop(1440, 720), { w: 720, h: 360 })
+  assert.equal(PDF_CANVAS_PX_PER_PT, 1.5)
+  assert.equal(PDF_CROP_TARGET_SCALE, 2)
+  assert.equal(PDF_MAX_DISPLAY_WIDTH, 1080)
+  assert.equal(PDF_MAX_DISPLAY_HEIGHT, 1440)
+  assert.deepEqual(displaySizeForPdfCrop(500, 200), { w: 750, h: 300 })
+  assert.deepEqual(displaySizeForPdfCrop(510, 164), { w: 765, h: 246 })
+  assert.deepEqual(displaySizeForPdfCrop(595, 842), { w: 893, h: 1263 })
+  assert.deepEqual(displaySizeForPdfCrop(1440, 720), { w: 1080, h: 540 })
+  assert.deepEqual(displaySizeForPdfCrop(500, 200, 720, 960, 1), { w: 500, h: 200 })
+})
+
+const span = (str: string, x: number, top: number, w = 200, h = 12): PdfTextSpan => ({
+  str,
+  x,
+  top,
+  bottom: top + h,
+  width: w,
+  height: h
+})
+
+test('matchProblemStart 与 toHalfWidthDigits：支持空格、全角数字、星标，不误命中正文引用', () => {
+  assert.equal(toHalfWidthDigits('例１０２'), '例102')
+  assert.deepEqual(matchProblemStart('【例1】求极限'), { number: 1, title: '例 1', raw: '【例1】' })
+  assert.deepEqual(matchProblemStart('  【 例  12 】 已知函数'), { number: 12, title: '例 12', raw: '【 例  12 】' })
+  assert.deepEqual(matchProblemStart('【例１００】设总体'), { number: 100, title: '例 100', raw: '【例１００】' })
+  assert.deepEqual(matchProblemStart('★【例 7】难度题'), { number: 7, title: '例 7', raw: '★【例 7】' })
+  assert.equal(matchProblemStart('由【例 3】的结论可得'), null, '正文中间引用不能切成新题')
+  assert.equal(matchProblemStart('【例 0】无效题号'), null)
+  assert.equal(matchProblemStart('【解析】略'), null)
+})
+
+test('matchProblemStop：命中方括号与行首冒号解答标记，不误截题干中的「注：」「证明：」', () => {
+  assert.ok(PDF_PROBLEM_STOP_MARKERS.includes('解'))
+  assert.ok(PDF_PROBLEM_STOP_MARKERS.includes('解析'))
+  assert.ok(PDF_PROBLEM_STOP_MARKERS.includes('分析'))
+  assert.ok(PDF_PROBLEM_STOP_MARKERS.includes('答案'))
+
+  assert.equal(matchProblemStop('【解】由洛必达法则'), '解')
+  assert.equal(matchProblemStop('【 解 析 】先求导'), '解析')
+  assert.equal(matchProblemStop('【分析】观察分母'), '分析')
+  assert.equal(matchProblemStop('【参考答案】C'), '参考答案')
+  assert.equal(matchProblemStop('【注】本题易错'), '注')
+  assert.equal(matchProblemStop('解：令 t = x^2'), '解')
+  assert.equal(matchProblemStop('（答案）：1/2'), '答案')
+  assert.equal(matchProblemStop('注：其中 e 为自然底数'), null, '无括号注：不误截题干')
+  assert.equal(matchProblemStop('证明：当 x>0 时不等式成立'), null, '无括号证明：不误截题干')
+  assert.equal(matchProblemStop('求方程的解：x^2=1'), null)
+})
+
+test('groupSpansIntoLines：同一行拆散的【、例、1、】合并成完整行并按 x 排序', () => {
+  const lines = groupSpansIntoLines([
+    span('】求极限', 100, 120, 80, 12),
+    span('【', 57, 120, 12, 12),
+    span('1', 86, 121, 10, 11),
+    span('例', 70, 120, 12, 12)
+  ])
+  assert.equal(lines.length, 1)
+  assert.equal(lines[0].text, '【例1】求极限')
+  assert.equal(lines[0].minX, 57)
+  assert.equal(lines[0].maxX, 180)
+})
+
+test('detectPdfProblems：切分同页多题、去掉重复页眉页脚与页码、在【解析】处截止', () => {
+  const header = () => span('冲刺 100 题', 350, 20, 180, 10)
+  const footer = (n: number) => span(`冲刺-${n}`, 500, 800, 40, 10)
+  const pages: PdfPageTextInput[] = [
+    {
+      page: 1,
+      width: 595,
+      height: 842,
+      spans: [
+        header(),
+        span('【例 1】求极限。', 57, 100, 200, 12),
+        span('（1）第一小题', 57, 130, 200, 12),
+        span('【解析】使用洛必达法则。', 57, 220, 300, 12),
+        span('计算得结果为 1/2。', 57, 250, 240, 12),
+        span('【例 2】设函数连续。', 57, 420, 480, 12),
+        footer(1)
+      ]
+    },
+    {
+      page: 2,
+      width: 595,
+      height: 842,
+      spans: [header(), span('【例 3】求渐近线。', 57, 80, 300, 12), footer(2)]
+    },
+    {
+      page: 3,
+      width: 595,
+      height: 842,
+      spans: [header(), span('【例 4】证明存在性。', 57, 80, 300, 12), footer(3)]
+    }
+  ]
+
+  const res = detectPdfProblems(pages)
+  assert.equal(res.hasText, true)
+  assert.equal(res.problemCount, 4)
+  assert.equal(res.selections.length, 4)
+  assert.deepEqual(
+    res.selections.map((s) => ({ p: s.page, label: s.label, auto: s.autoDetected })),
+    [
+      { p: 1, label: '例 1', auto: true },
+      { p: 1, label: '例 2', auto: true },
+      { p: 2, label: '例 3', auto: true },
+      { p: 3, label: '例 4', auto: true }
+    ]
+  )
+  // 例 1 必须在【解析】(y=220) 之前结束，且不能包含页眉 (bottom=30)
+  const ex1 = res.selections[0].rect
+  assert.ok(ex1.y * 842 > 30, '例 1 不得包含页眉')
+  assert.ok((ex1.y + ex1.h) * 842 <= 218, '例 1 必须在【解析】之前截止')
+  // 例 2 必须在页脚 (y=800) 之前结束
+  const ex2 = res.selections[1].rect
+  assert.ok((ex2.y + ex2.h) * 842 <= 794, '例 2 不得包含页脚')
+  // 宽度应覆盖对称正文宽度（x=57..538 外扩 14pt）
+  assert.ok(ex1.x * 595 <= 45)
+  assert.ok((ex1.x + ex1.w) * 595 >= 540)
+})
+
+test('detectPdfProblems：跨页题干延续归入同一题；跨页解答与居中章节标题不误延续', () => {
+  const pages: PdfPageTextInput[] = [
+    {
+      page: 1,
+      width: 595,
+      height: 842,
+      spans: [
+        span('【例 10】已知分段函数如下：', 57, 680, 320, 12),
+        span('（1）讨论连续性；', 57, 720, 200, 12)
+      ]
+    },
+    {
+      page: 2,
+      width: 595,
+      height: 842,
+      spans: [
+        // 延续例 10 的题干
+        span('（2）求极值点。', 57, 72, 200, 12),
+        // 例 11 后紧跟【解】，解答跨到第 3 页
+        span('【例 11】求积分。', 57, 300, 200, 12),
+        span('【解】换元令 u = sin x', 57, 400, 260, 12)
+      ]
+    },
+    {
+      page: 3,
+      width: 595,
+      height: 842,
+      spans: [
+        // 例 11 的解答延续：不应被归入例 11 题干
+        span('因此原式等于 2。', 57, 72, 200, 12),
+        span('【例 12】无解答题。', 57, 240, 220, 12)
+      ]
+    },
+    {
+      page: 4,
+      width: 595,
+      height: 842,
+      spans: [
+        // 居中大号章节标题 + 说明：不应被归入例 12 跨页延续
+        span('概率统计篇', 249, 60, 96, 16),
+        span('注：以下为概率专项', 57, 100, 200, 12),
+        span('【例 13】随机变量。', 57, 160, 220, 12)
+      ]
+    },
+    // 封底空白页
+    { page: 5, width: 595, height: 842, spans: [] }
+  ]
+
+  const res = detectPdfProblems(pages)
+  assert.equal(res.problemCount, 4)
+  assert.equal(res.selections.length, 5)
+  assert.equal(res.selections[0].label, '例 10')
+  assert.equal(res.selections[1].label, '例 10')
+  assert.equal(res.selections[1].page, 2)
+  assert.equal(res.selections[0].groupId, res.selections[1].groupId, '跨页两段必须共用 groupId')
+  assert.equal(selectionDisplayTag(res.selections, 0), '例 10 (1/2)')
+  assert.equal(selectionDisplayTag(res.selections, 1), '例 10 (2/2)')
+  assert.equal(countProblemGroups(res.selections), 4)
+  assert.deepEqual(
+    res.selections.slice(2).map((s) => `${s.page}:${s.label}`),
+    ['2:例 11', '3:例 12', '4:例 13']
+  )
+})
+
+test('detectPdfProblems：无文本层（扫描版）与无【例 N】题号时返回空列表与准确 hasText', () => {
+  const scanned = detectPdfProblems([{ page: 1, width: 595, height: 842, spans: [] }])
+  assert.deepEqual(scanned, { selections: [], problemCount: 0, hasText: false })
+
+  const otherBook = detectPdfProblems([
+    { page: 1, width: 595, height: 842, spans: [span('1. 计算下列积分', 57, 100, 200, 12)] }
+  ])
+  assert.deepEqual(otherBook, { selections: [], problemCount: 0, hasText: true })
+})
+
+test('trimBlankVerticalBounds：裁掉上下纯白/透明留白并保留边距，全白图原样返回', () => {
+  const w = 4
+  const h = 20
+  const rgba = new Uint8ClampedArray(w * h * 4)
+  // 全部填纯白不透明
+  rgba.fill(255)
+  // 全白图不裁成 0
+  assert.deepEqual(trimBlankVerticalBounds(rgba, w, h, { padTop: 2, padBottom: 2 }), { top: 0, height: h })
+
+  // 第 6 行放一个黑色像素，第 10 行放一个半透明深色像素，第 2 行放一个透明黑像素（应忽略）
+  const setPx = (x: number, y: number, r: number, g: number, b: number, a: number) => {
+    const i = (y * w + x) * 4
+    rgba[i] = r
+    rgba[i + 1] = g
+    rgba[i + 2] = b
+    rgba[i + 3] = a
+  }
+  setPx(1, 2, 0, 0, 0, 0)
+  setPx(2, 6, 10, 10, 10, 255)
+  setPx(0, 10, 50, 50, 50, 180)
+
+  const trimmed = trimBlankVerticalBounds(rgba, w, h, { padTop: 2, padBottom: 3 })
+  // first=6 -> top=4；last=10 -> bottom=14；height=10
+  assert.deepEqual(trimmed, { top: 4, height: 10 })
+})
+
+test('groupCroppedImagesForCards：跨页同题合并进一张卡片，手动选框独立成卡', () => {
+  const mk = (id: string, page: number, extra?: Partial<PdfCroppedImage>): PdfCroppedImage => ({
+    id,
+    page,
+    dataURL: 'data:image/png;base64,AA==',
+    naturalWidth: 400,
+    naturalHeight: 120,
+    displayWidth: 200,
+    displayHeight: 60,
+    sourcePath: `book.pdf#page=${page}`,
+    ...extra
+  })
+  const groups = groupCroppedImagesForCards([
+    mk('a', 1, { groupId: 'p1', label: '例 1' }),
+    mk('b', 2, { groupId: 'p1', label: '例 1' }),
+    mk('c', 2),
+    mk('d', 3, { groupId: 'p2', label: '例 2' })
+  ])
+  assert.equal(groups.length, 3)
+  assert.equal(groups[0].title, '例 1')
+  assert.deepEqual(groups[0].images.map((i) => i.id), ['a', 'b'])
+  assert.equal(groups[1].title, '题目 1')
+  assert.deepEqual(groups[1].images.map((i) => i.id), ['c'])
+  assert.equal(groups[2].title, '例 2')
+})
+
+test('formatPdfLoadError：密码、无效/截断 PDF 与损坏错误转成可读中文', () => {
+  assert.match(formatPdfLoadError({ name: 'PasswordException', code: 1 }), /已加密.*密码/)
+  assert.match(formatPdfLoadError({ name: 'PasswordException', code: 2 }), /密码不正确/)
+  assert.match(formatPdfLoadError({ name: 'InvalidPDFException', message: 'Invalid PDF structure.' }), /不是有效的 PDF|损坏/)
+  assert.match(formatPdfLoadError(new Error('empty pdf')), /损坏|不完整/)
+  assert.match(formatPdfLoadError(new Error('Bad XRef entry')), /损坏|不完整/)
+  assert.match(formatPdfLoadError(new Error('custom boom')), /无法打开 PDF：custom boom/)
 })

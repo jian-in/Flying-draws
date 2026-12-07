@@ -166,7 +166,7 @@ test('读画布时公式图片给出 LaTeX 原文，全是公式时不要求附�
     customData: { flyingdraws: { author: 'agent', agent: 'Codex', math: '\\frac{1}{2}' } }
   }
   const graph = buildGraph([formula])
-  assert.equal(graph.images[0].math, '\\frac{1}{2}')
+  assert.equal(graph.images[0].latex, '\\frac{1}{2}')
   assert.equal(graph.needsImage, false)
   const text = summarize(graph, { board: 'b', version: 1 })
   assert.match(text, /都是公式/)

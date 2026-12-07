@@ -96,7 +96,7 @@ export async function snapshot(
   const selectedIds = selectionOnly ? [...baseSelected] : []
   if (selectionOnly && baseSelected.size) {
     const selected = new Set(baseSelected)
-    for (const element of elements) {
+    for (const element of onlyIds ? [] : elements) {
       if (!selected.has(element.id)) continue
       const edge = element as Loose
       if (edge.startBinding) selected.add(edge.startBinding.elementId)

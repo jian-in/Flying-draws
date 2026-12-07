@@ -9,7 +9,7 @@
 import dagre from '@dagrejs/dagre'
 // 带 .ts 后缀：单元测试是用 node 直接跑这些文件的，node 不会自己补后缀
 import { AUTO_TEXT_MAX_W, containerHeightFor, containerWidthFor, exitPoint, type Bbox, type ShapeBox } from '../shared/geometry.ts'
-import { FRAME_GAP, FRAME_PAD, frameLayoutStamp, frameMemberIds, isFrameKind, layoutFrameBoxes } from '../shared/canvasPlan.ts'
+import { FRAME_GAP, FRAME_PAD, frameLayoutStamp, frameMemberIds, isFrameKind, layoutFrameBoxes, placeFrameBox } from '../shared/canvasPlan.ts'
 import type {
   AddFrameOp,
   AddImageOp,
@@ -140,6 +140,15 @@ export { exitPoint }
 
 const PLACE_MARGIN = 30 // 新的一块和已有内容之间至少留这么宽
 const PLACE_STEP = 40
+
+const rotatedBbox = (box: Bbox, angle: unknown): Bbox => {
+  if (typeof angle !== 'number' || !angle) return box
+  const cos = Math.abs(Math.cos(angle))
+  const sin = Math.abs(Math.sin(angle))
+  const w = box.w * cos + box.h * sin
+  const h = box.w * sin + box.h * cos
+  return { x: box.x + (box.w - w) / 2, y: box.y + (box.h - h) / 2, w, h }
+}
 
 const overlaps = (a: Bbox, b: Bbox, margin = 0): boolean =>
   a.x < b.x + b.w + margin && a.x + a.w + margin > b.x && a.y < b.y + b.h + margin && a.y + a.h + margin > b.y
@@ -510,29 +519,6 @@ function frameDraft(op: AddFrameOp, elementId: string, where: string): PlannedFr
     throw new OpsError(`${where}: frame width and height must be between 1 and 8000`)
   }
   return { key, elementId, title, x: coords ? moveNumber(coords.x, 'x', where) : 0, y: coords ? moveNumber(coords.y, 'y', where) : 0, w, h }
-}
-
-function placeFrame(frame: PlannedFrame, anchor: Bbox | undefined, side: 'right' | 'below', cards: readonly Bbox[], obstacles: readonly Bbox[]) {
-  if (!anchor) {
-    frame.x = obstacles.length ? Math.min(...obstacles.map((box) => box.x)) : START[0]
-    frame.y = obstacles.length ? Math.max(...obstacles.map((box) => box.y + box.h)) + FRAME_GAP : START[1]
-    return
-  }
-  if (side === 'right') {
-    frame.x = anchor.x + anchor.w + FRAME_GAP
-    frame.y = anchor.y
-  } else {
-    const row = cards.filter((box) => Math.abs(box.y - anchor.y) <= 40)
-    frame.x = anchor.x
-    frame.y = Math.max(anchor.y + anchor.h, ...row.map((box) => box.y + box.h)) + FRAME_GAP
-  }
-  // 保持对齐，沿放置方向越过挡路元素。
-  for (;;) {
-    const hits = obstacles.filter((box) => overlaps(frame, box))
-    if (!hits.length) return
-    if (side === 'right') frame.x = Math.max(...hits.map((box) => box.x + box.w)) + FRAME_GAP
-    else frame.y = Math.max(...hits.map((box) => box.y + box.h)) + FRAME_GAP
-  }
 }
 
 interface MoveTarget {
@@ -1254,7 +1240,7 @@ export function planOps(
         }
       }
       if (lastFrame && op.after === undefined && frameRefs.has(lastFrame)) layoutAnchors.add(lastFrame)
-      placeFrame(frame, anchor, op.side ?? 'right', [...frameBoxes.values()], frameObstacles)
+      placeFrameBox(frame, anchor, op.side ?? 'right', [...frameBoxes.values()], frameObstacles, START)
     }
     if (frame.key) earlierFrames.set(frame.key, frame)
     lastFrame = frame.elementId
@@ -1271,7 +1257,8 @@ export function planOps(
     frameChildren.set(frame, refs.flatMap((ref) => {
       if (deletes.has(ref)) return []
       const raw = rawById.get(ref)
-      const box = virtualBoxes.get(ref) ?? (raw ? bboxOf(raw) : semanticBoxes.get(ref))
+      // 旋转过的成员按实际占地算，免得新内容叠到它露出来的部分上（与页面扩框的 childBox 一致）
+      const box = virtualBoxes.get(ref) ?? (raw ? rotatedBbox(bboxOf(raw), raw.angle) : semanticBoxes.get(ref))
       const edit = textEdits.find((text) => text.elementId === ref)
       return box ? [edit ? { ...box, ...textSize(edit.text) } : box] : []
     }))

@@ -6,6 +6,8 @@ export type Direction = 'right' | 'down'
 export type MoveSide = 'right' | 'left' | 'below' | 'above'
 export const FRAME_GAP = 80
 export const FRAME_PAD = 24
+/** 「id:<元素 id>」只按元素 id 指认卡片，不和 F 编号、标题混淆 */
+export const FRAME_REF_PREFIX = 'id:'
 
 export const isFrameKind = (kind: string): boolean => kind === 'frame' || kind === 'magicframe'
 
@@ -308,6 +310,42 @@ export interface MathRenderRequest {
 // width / height 是画布上的显示尺寸；dataURL 是按更高倍率栅格化的 PNG
 export type MathRenderResult = { ok: true; dataURL: string; width: number; height: number } | { ok: false; error: string }
 export type MathRenderer = (items: MathRenderRequest[]) => Promise<MathRenderResult[]>
+
+/**
+ * 新题目卡片的落点：代理的 add_frame 和页面上导入 PDF 建卡片共用，保证两边排出来一致。
+ * 没有锚点时放在已有内容下方；有锚点时放在它右边或同一行下方，并沿放置方向越过挡路的元素。
+ * 直接改写 frame 的 x / y。
+ */
+export function placeFrameBox(
+  frame: Bbox,
+  anchor: Bbox | undefined,
+  side: 'right' | 'below',
+  cards: readonly Bbox[],
+  obstacles: readonly Bbox[],
+  start: readonly [number, number] = [100, 100]
+): void {
+  const hit = (box: Bbox) => frame.x < box.x + box.w && frame.x + frame.w > box.x && frame.y < box.y + box.h && frame.y + frame.h > box.y
+  if (!anchor) {
+    frame.x = obstacles.length ? Math.min(...obstacles.map((box) => box.x)) : start[0]
+    frame.y = obstacles.length ? Math.max(...obstacles.map((box) => box.y + box.h)) + FRAME_GAP : start[1]
+    return
+  }
+  if (side === 'right') {
+    frame.x = anchor.x + anchor.w + FRAME_GAP
+    frame.y = anchor.y
+  } else {
+    const row = cards.filter((box) => Math.abs(box.y - anchor.y) <= 40)
+    frame.x = anchor.x
+    frame.y = Math.max(anchor.y + anchor.h, ...row.map((box) => box.y + box.h)) + FRAME_GAP
+  }
+  // 保持对齐，沿放置方向越过挡路元素。
+  for (;;) {
+    const hits = obstacles.filter(hit)
+    if (!hits.length) return
+    if (side === 'right') frame.x = Math.max(...hits.map((box) => box.x + box.w)) + FRAME_GAP
+    else frame.y = Math.max(...hits.map((box) => box.y + box.h)) + FRAME_GAP
+  }
+}
 
 // 节点的绑定文字即使在旧场景里缺少 frameId，也要和它的容器一起走。
 interface FrameMember {

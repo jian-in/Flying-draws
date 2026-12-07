@@ -780,7 +780,7 @@ server.registerTool(
       'the canvas cannot notify you by itself, so a drawing the user sent just waits until you read it.',
     inputSchema: {
       board: boardSchema, format: formatSchema, image: imageSchema, as: asSchema,
-      frame: z.string().trim().min(1).optional().describe('Read the contents of this problem frame (e.g. "F2" or its exact title).'),
+      frame: z.string().trim().min(1).optional().describe('Read the contents of this problem frame (e.g. "F2", "id:<element id>", or its exact title).'),
       region: z.object({ x: z.number().finite(), y: z.number().finite(), w: z.number().finite().positive(), h: z.number().finite().positive() })
         .optional().describe('Read elements intersecting this rectangle in canvas coordinates. Can be combined with frame.'),
       detail: z.enum(['auto', 'full']).optional().describe('Default auto folds older LaTeX on large boards. Full includes complete LaTeX. A frame or region read always expands the selected formulas.')
@@ -915,7 +915,7 @@ server.registerTool(
 const existingNode = 'An existing node id like "N1" from your latest canvas_read.'
 const existingText = 'An existing free text id like "T1" from your latest canvas_read.'
 const existingStrokes = 'An existing hand-drawn stroke or stroke group id like "S1" from your latest canvas_read.'
-const existingFrame = 'An existing problem frame id like "F1" or its exact title.'
+const existingFrame = 'An existing problem frame id like "F1", "id:<element id>", or its exact title.'
 const framePlacement = z.string().trim().min(1).optional().describe(
   existingFrame + ' You can also use the id of an add_frame in this batch. Without coordinates or near, stack inside its top-left padding.'
 )
