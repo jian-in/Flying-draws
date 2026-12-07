@@ -1,7 +1,99 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import katex from 'katex'
-import { expandDerivations, leftOfFirstEquals, whyToLatex, WHY_COLOR } from '../src/bridge/derivation.ts'
+
+// 桥接由 tsc 直编，生产入口的 .js 导入在源码测试里解析到对应的 .ts。
+const derivationUrl = new URL('../src/bridge/derivation.ts', import.meta.url)
+const hook = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return nextResolve(
+      context.parentURL === derivationUrl.href && specifier === './derivationCheck.js'
+        ? new URL('./derivationCheck.ts', derivationUrl).href
+        : specifier,
+      context
+    )
+  }
+})
+const { expandDerivations, leftOfFirstEquals, whyToLatex, WHY_COLOR, DERIVATION_WARNING_SUFFIX, formatDerivationWarnings } = await import('../src/bridge/derivation.ts')
+hook.deregister()
+
+test('只给存疑步骤附红字，保留灰色依据，并向代理报告可复现的反例和图片 ID', async () => {
+  const { readableFormula } = await import('../src/shared/formulaText.ts')
+  const result = expandDerivations<Op>([
+    { op: 'add_derivation', id: 'square', steps: [
+      { latex: 'y=(x+1)^2' },
+      { latex: '=x^2+x+1', why: '展开', id: 'wrong' },
+      { latex: '=1+x+x^2', why: '重排' }
+    ] }
+  ])
+  assert.ok(!('error' in result))
+  const formula = String(result.ops[1].latex)
+  assert.ok(formula.endsWith(DERIVATION_WARNING_SUFFIX))
+  assert.match(formula, /#868e96.*#e03131/)
+  assert.match(katex.renderToString(formula, { throwOnError: true, strict: 'ignore' }), /color:#e03131/)
+  assert.deepEqual(readableFormula(formula), { latex: '=x^2+x+1', why: '展开', derivationWarning: '验算存疑' })
+  assert.deepEqual(readableFormula(String(result.ops[2].latex)), { latex: '=1+x+x^2', why: '重排' })
+  assert.deepEqual(result.warnings.map(({ step, key }) => ({ step, key })), [{ step: 2, key: 'wrong' }])
+  const images = [
+    { key: 'square_1', id: 'I1', ref: 'formula_1' },
+    { key: 'wrong', id: 'I2', ref: 'formula_2' },
+    { key: 'square_3', id: 'I3', ref: 'formula_3' },
+    { key: 'unrelated', id: 'I4', ref: 'unrelated' }
+  ]
+  const text = formatDerivationWarnings(result.warnings, images, false)
+  assert.match(text, /Step 2 \(wrong, I2, element ID formula_2\): at x=[\d.]+, left ≈ [\d.]+, right ≈ [\d.]+\./)
+  assert.match(text, /use delete_image on I2, I3 in one canvas_draw with the current base_version/)
+  assert.match(text, /use add_derivation from the last correct expression with near: "formula_1" and side: "below"/)
+  assert.doesNotMatch(text, /I4/)
+  const proposal = formatDerivationWarnings(result.warnings, images, true)
+  assert.match(proposal, /reject this proposal/)
+  assert.doesNotMatch(proposal, /delete_image/)
+  assert.equal(formatDerivationWarnings([], images, false), '')
+})
+
+test('同一推导多处存疑时只从最早的错步生成一条重写建议', () => {
+  const result = expandDerivations<Op>([{ op: 'add_derivation', id: 'many', steps: [
+    { latex: '(x+1)^2' }, { latex: '=x^2+x+1', why: '展开' }, { latex: '=x^2+1', why: '化简' }
+  ] }])
+  assert.ok(!('error' in result))
+  assert.deepEqual(result.warnings.map(({ step }) => step), [2, 3])
+  const images = result.ops.map((op, index) => ({ key: op.id, id: `I${index + 1}` }))
+  const text = formatDerivationWarnings(result.warnings, images, false)
+  assert.equal(text.match(/use delete_image/g)?.length, 1)
+  assert.match(text, /use delete_image on I2, I3/)
+})
+
+test('验算标记在摘要和 graph 中单列，公式原文折叠后仍看得见', async () => {
+  const { describeGraph, buildGraph } = await import('../src/main/semantic.ts')
+  const graph = buildGraph([{
+    id: 'flagged', type: 'image', x: 0, y: 0, width: 240, height: 28,
+    customData: { flyingdraws: { math: `=x^2+x+1${whyToLatex('展开')}${DERIVATION_WARNING_SUFFIX}` } }
+  }])
+  const meta = { board: 'math', version: 4 }
+  const full = describeGraph(graph, meta, { detail: 'full' })
+  assert.match(full.summary, /公式 \$=x\^2\+x\+1\$，依据「展开」，验算存疑/)
+  assert.equal(full.graph.images[0].latex, '=x^2+x+1')
+  assert.equal(full.graph.images[0].why, '展开')
+  assert.equal(full.graph.images[0].derivationWarning, '验算存疑')
+  const compact = describeGraph(graph, meta, { acpPreset: 'antigravity' })
+  assert.match(compact.summary, /公式原文已折叠，验算存疑/)
+  assert.equal(compact.graph.images[0].latex, undefined)
+  assert.equal(compact.graph.images[0].derivationWarning, '验算存疑')
+  assert.equal(compact.graph.needsImage, false)
+})
+
+test('标记超出排版长度上限时仍发送原式和依据', () => {
+  const last = '=x^2+1'
+  const why = '展开'
+  const lhs = 'x'.repeat(3990 - `\\phantom{}${last}${whyToLatex(why)}`.length)
+  const result = expandDerivations<Op>([{ op: 'add_derivation', steps: [
+    { latex: `${lhs}=x` }, { latex: '=x^2', why }, { latex: last, why }
+  ] }])
+  assert.ok(!('error' in result))
+  assert.equal(String(result.ops[2].latex).length, 3990)
+  assert.deepEqual(result.warnings, [])
+})
 
 type Op = { op: string } & Record<string, unknown>
 

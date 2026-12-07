@@ -13,7 +13,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
-import { expandDerivations, MAX_DERIVATION_STEPS, MAX_WHY_LENGTH } from './derivation.js'
+import { expandDerivations, formatDerivationWarnings, MAX_DERIVATION_STEPS, MAX_WHY_LENGTH } from './derivation.js'
 
 // FLYINGDRAWS_HOME 和桌面应用用的是同一个变量；桥接拉起应用时环境变量会传下去
 const OVERRIDE_HOME = process.env.FLYINGDRAWS_HOME ? resolve(process.env.FLYINGDRAWS_HOME) : null
@@ -954,6 +954,10 @@ const modifyOps = [
     id: z.string().min(1).describe(existingNode + ' Also supports a problem frame id or title, deleting the frame and its contents. Arrows drawn by agents that touch deleted nodes are deleted too.')
   }),
   z.object({
+    op: z.literal('delete_image'),
+    id: z.string().trim().min(1).describe('Formula or ordinary image to remove. Use its latest canvas_read I id (e.g. "I1") or stable element id. Remove a user\'s problem image only at their request.')
+  }),
+  z.object({
     op: z.literal('update_edge'),
     from: z.string().min(1).describe(existingNode),
     to: z.string().min(1).describe(existingNode),
@@ -1089,7 +1093,7 @@ const derivationOp = z.object({
     )
     .min(1)
     .max(MAX_DERIVATION_STEPS)
-    .describe('The derivation, one transformation per step: substituting, cancelling and simplifying are separate steps. Never jump to the result.'),
+    .describe('The derivation, one transformation per step: substituting, cancelling and simplifying are separate steps. Never jump to the result. Supported neighboring expressions linked by "=" are checked numerically. Possible mismatches are marked in red and reported in the tool result.'),
   align: z.boolean().optional().describe('Line up later steps that start with "=" (or another relation) under the first step\'s "=" (default true).'),
   step_gap: z.number().min(0).max(200).optional().describe('Vertical spacing between steps in px (default 10).'),
   font_size: z.number().min(8).max(120).optional().describe('Height of normal letters in px (default 20).'),
@@ -1349,7 +1353,8 @@ server.registerTool(
           (ids ? ` Your proposed nodes: ${ids}.` : '') +
           (frames ? ` Your proposed frames: ${frames}.` : '') +
           (images ? ` Your proposed images: ${images}.` : '') +
-          (proposedMoves ? ` Planned moves: ${proposedMoves}.` : '')
+          (proposedMoves ? ` Planned moves: ${proposedMoves}.` : '') +
+          formatDerivationWarnings(expanded.warnings, res.new_images, true)
       )
     }
   })
@@ -1365,7 +1370,7 @@ server.registerTool(
       problemCardGuidance +
       'You can move, modify, restyle (color, fill, shape, width, height), or delete any settled element on the canvas ' +
       '(including those drawn by the user or other agents, except unanswered proposals): ' +
-      'move (by near+side, dx/dy, or top-left x+y; connected arrows follow), update_node (auto-widens from center for long text), delete_node, update_edge, delete_edge, update_text (T1), delete_text (T1), delete_strokes (S1), set_style. ' +
+      'move (by near+side, dx/dy, or top-left x+y; connected arrows follow), update_node (auto-widens from center for long text), delete_node, delete_image (I1 or stable element id), update_edge, delete_edge, update_text (T1), delete_text (T1), delete_strokes (S1), set_style. ' +
       'To refer to elements already on the canvas (N1, T1, S1, I1, F1), pass the version from the read where you saw them as base_version; ' +
       'it still works if unrelated parts of the canvas changed since, unless an element you modify/move was changed by someone else. ' +
       'Note that element short ids (like N1, N2) follow reading order and may renumber after moving — check the returned moved mapping and updated summary. ' +
@@ -1422,7 +1427,8 @@ server.registerTool(
       (ids ? ` Your new nodes: ${ids}.` : '') +
       (frames ? ` Your new frames: ${frames}.` : '') +
       (images ? ` Your new images: ${images}.` : '') +
-      (movedSummary ? ` Moved ids: ${movedSummary}.` : '')
+      (movedSummary ? ` Moved ids: ${movedSummary}.` : '') +
+      formatDerivationWarnings(expanded.warnings, res.new_images, false)
     return { content: boardContent(res, header) }
   })
 )

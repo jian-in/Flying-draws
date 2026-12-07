@@ -1,5 +1,7 @@
 // 读写画布场景的小工具：版本号、截图、可见区域、原图提取。
-import { exportToBlob, serializeAsJSON } from '@excalidraw/excalidraw'
+import { convertToExcalidrawElements, exportToBlob, serializeAsJSON } from '@excalidraw/excalidraw'
+import { readFrame, type CanvasReadScope } from '../../../shared/canvasReadScope'
+import { frameNumbers, isCanvasMarker } from '../../../shared/readingOrder'
 import { chooseAdaptiveExportSize, EXPORT_PADDING, MAX_EXPORT_BYTES, nextExportSizeForBytes } from '../exportSize'
 import type { SceneArgs, Api, HiddenMap, ViewBox, SceneEl, Loose } from './types'
 
@@ -80,12 +82,43 @@ export function boxesOverlap(a: ViewBox, b: ViewBox, margin = 0): boolean {
   return a.x < b.x + b.w + margin && a.x + a.w + margin > b.x && a.y < b.y + b.h + margin && a.y + a.h + margin > b.y
 }
 
+function imageForRead(elements: readonly SceneEl[], scope: CanvasReadScope) {
+  const live = elements.filter(el => !el.isDeleted && !isCanvasMarker(el))
+  let members = live
+  let frame: Extract<SceneEl, { type: 'frame' | 'magicframe' }> | undefined
+  if (scope.frame !== undefined) {
+    const numbers = frameNumbers(live)
+    frame = readFrame(live.flatMap(el => {
+      if (el.type !== 'frame' && el.type !== 'magicframe') return []
+      return [{ id: numbers.get(el.id)!, ref: el.id, label: el.name?.trim() || null, el }]
+    }), scope.frame).el
+    const ref = frame.id
+    const ids = new Set(live.filter(el => el.id === ref ||
+      (el.frameId ?? el.customData?.flyingdraws?.pendingFrame?.id) === ref).map(el => el.id))
+    members = live.filter(el => ids.has(el.id) || (el.type === 'text' && el.containerId && ids.has(el.containerId)))
+  }
+  if (scope.region) {
+    const region = scope.region
+    const card = frame ? elementBox(frame) : region
+    const x = Math.max(card.x, region.x)
+    const y = Math.max(card.y, region.y)
+    const width = Math.min(card.x + card.w, region.x + region.w) - x
+    const height = Math.min(card.y + card.h, region.y + region.h) - y
+    if (!(width > 0 && height > 0)) return { elements: [] }
+    const [viewport] = convertToExcalidrawElements([{ type: 'frame', x, y, children: [] }])
+    frame = { ...viewport, x, y, width, height } as Extract<SceneEl, { type: 'frame' }>
+  }
+  // Excalidraw 的框架导出会跳过属于别的框架的元素。这里只在渲染副本解除关系，靠画布边界剪裁像素。
+  return { elements: members.map(el => el.frameId ? { ...el, frameId: null } : el), frame }
+}
+
 export async function snapshot(
   api: Api,
   withImage: boolean,
   hidden?: HiddenMap,
   selectionOnly = false,
-  onlyIds?: ReadonlySet<string>
+  onlyIds?: ReadonlySet<string>,
+  imageScope?: CanvasReadScope
 ): Promise<{ sceneJson: string; pngBase64: string | null; view: ViewBox | null; selectedIds: string[] }> {
   const raw = api.getSceneElements()
   let elements = hidden ? unmaskElements(raw, hidden) : raw
@@ -118,25 +151,39 @@ export async function snapshot(
   const files = api.getFiles()
   const sceneJson = serializeAsJSON(elements, appState, files, 'local')
   let pngBase64: string | null = null
-  if (withImage && elements.length > 0) {
-    const exportPng = (maxWidthOrHeight: number) =>
-      exportToBlob({
-        elements,
-        appState: { ...appState, exportBackground: true, exportWithDarkMode: false },
+  const image = withImage && imageScope ? imageForRead(elements, imageScope) : { elements }
+  if (withImage && image.elements.length > 0) {
+    const exportingFrame = 'frame' in image ? image.frame : undefined
+    const exportPng = async (maxWidthOrHeight: number) => {
+      if (exportingFrame) {
+        const { w, h } = elementBox(exportingFrame)
+        const scale = Math.min(1, maxWidthOrHeight / Math.max(w, h))
+        if (!(Math.min(w, h) * scale >= 1)) return null
+      }
+      return exportToBlob({
+        elements: image.elements,
+        appState: {
+          ...appState, exportBackground: true, exportWithDarkMode: false,
+          ...(imageScope ? { exportEmbedScene: false, exportScale: 1 } : {})
+        },
         files,
         mimeType: 'image/png',
         maxWidthOrHeight,
-        exportPadding: EXPORT_PADDING
+        exportPadding: EXPORT_PADDING,
+        exportingFrame
       })
-    let maxSize = chooseAdaptiveExportSize(elements)
+    }
+    let maxSize = chooseAdaptiveExportSize(exportingFrame ? [exportingFrame] : image.elements)
     let blob = await exportPng(maxSize)
-    for (let retry = 0; retry < 2; retry += 1) {
+    for (let retry = 0; blob && retry < 2; retry += 1) {
       const nextSize = nextExportSizeForBytes(maxSize, blob.size, MAX_EXPORT_BYTES)
       if (nextSize === null) break
       maxSize = nextSize
-      blob = await exportPng(maxSize)
+      const smaller = await exportPng(maxSize)
+      if (!smaller) break
+      blob = smaller
     }
-    pngBase64 = await blobToBase64(blob)
+    if (blob) pngBase64 = await blobToBase64(blob)
   }
   return { sceneJson, pngBase64, view: visibleArea(appState), selectedIds }
 }

@@ -331,6 +331,7 @@ export async function drawOps(
     return {
       ...(img.key ? { key: img.key } : {}),
       id: found?.id ?? null,
+      ref: img.elementId,
       bbox: found?.bbox ?? { x: img.x, y: img.y, w: img.w, h: img.h }
     }
   })

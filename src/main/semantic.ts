@@ -3,10 +3,14 @@
 import { parseImageHeaderSize } from './imageSize.ts'
 import type { AcpPresetId, ImageSourceMeta } from '../shared/agent.ts'
 import type { Bbox } from '../shared/geometry.ts'
-import { FRAME_REF_PREFIX, isFrameKind } from '../shared/canvasPlan.ts'
+import { isFrameKind } from '../shared/canvasPlan.ts'
+import { readFrame, type CanvasReadScope } from '../shared/canvasReadScope.ts'
 import { readableFormula } from '../shared/formulaText.ts'
+import { frameNumbers, isCanvasMarker, readingOrder, ROW_BAND_PX } from '../shared/readingOrder.ts'
 
 export type { Bbox }
+export { frameMatches } from '../shared/canvasReadScope.ts'
+export { frameNumbers, readingOrder, ROW_BAND_PX }
 
 export interface SceneFile {
   mimeType?: string
@@ -79,8 +83,7 @@ export function agentOf(el: SceneElement): string | null {
 
 // 提议里"要改这里"的标记框、移动落点预览框和说明文字：只是给用户看的示意，不算画板内容
 export function isMarker(el: SceneElement): boolean {
-  const role = el.customData?.flyingdraws?.role
-  return role === 'marker' || role === 'move-ghost' || role === 'compare-overlay'
+  return isCanvasMarker(el)
 }
 
 // 作者，以及是不是还在提议层上（agent 画的提议，用户还没确认）
@@ -173,6 +176,7 @@ export interface SemanticImage {
   resultImageId?: string | null
   latex?: string // 公式本体，去掉推导链对齐和依据的排版外壳
   why?: string // 推导链中本步的依据
+  derivationWarning?: '验算存疑'
   author: Author
   agent: string | null
   proposed: boolean
@@ -193,19 +197,6 @@ export interface SemanticGraph {
 
 const SHAPE_TYPES = new Set(['rectangle', 'ellipse', 'diamond', 'frame', 'magicframe', 'embeddable', 'iframe'])
 
-// 按 F 编号、Excalidraw 元素 id、标题匹配。
-// 形如 F12 的键先按 F 编号匹配：重定基会把元素 id 换成当时的 F 编号，导入的画板里元素 id 也可能恰好长这样。
-// 「id:<元素 id>」只按元素 id 匹配：页面发起的任务（如「讲这道题」）这样指认卡片，元素 id 长得像 F 编号也不会认错。
-export function frameMatches<T extends { id: string; ref?: string; label?: string | null }>(frames: readonly T[], key: string): T[] {
-  if (key.startsWith(FRAME_REF_PREFIX)) {
-    const ref = key.slice(FRAME_REF_PREFIX.length).trim()
-    return frames.filter((frame) => frame.ref === ref).slice(0, 1)
-  }
-  const byId = () => frames.find((frame) => frame.id === key)
-  const byRef = () => frames.find((frame) => frame.ref === key)
-  const hit = /^F\d+$/.test(key) ? (byId() ?? byRef()) : (byRef() ?? byId())
-  return hit ? [hit] : frames.filter((frame) => frame.label === key)
-}
 const KIND_NAMES: Record<string, string> = {
   rectangle: '矩形',
   ellipse: '椭圆',
@@ -415,17 +406,6 @@ function canvasRegion(b: Bbox, overall: Bbox): string | null {
   return '中间'
 }
 
-const ROW_BAND_PX = 40
-
-// 阅读顺序：按左上角分 40px 行带，再从左到右（同 x 再按 y 打破平局，满足严格弱序）。
-// 用左上角而不用中心，外框才会排在它里面的小框前面。
-export function readingOrder(a: Bbox, b: Bbox): number {
-  const rowDiff = Math.floor(a.y / ROW_BAND_PX) - Math.floor(b.y / ROW_BAND_PX)
-  if (rowDiff !== 0) return rowDiff
-  if (a.x !== b.x) return a.x - b.x
-  return a.y - b.y
-}
-
 // 两个框在横向或纵向上有没有投影重叠。都不重叠说明是斜对角关系。
 function projectionsOverlap(a: Bbox, b: Bbox): boolean {
   const xOverlap = a.x <= b.x + b.w && b.x <= a.x + a.w
@@ -517,7 +497,7 @@ export function buildGraph(
   nodeEls.sort((a, b) => readingOrder(bboxOf(a), bboxOf(b)))
 
   let nodeNo = 0
-  const frameIds = new Map(nodeEls.filter((el) => isFrameKind(el.type)).map((el, i) => [el.id, `F${i + 1}`]))
+  const frameIds = frameNumbers(elements)
   const frameOf = (el: SceneElement): string | undefined => frameIds.get(
     el.frameId ?? el.customData?.flyingdraws?.pendingFrame?.id ?? ''
   )
@@ -945,9 +925,7 @@ const LOOSE_FORMULAS_TO_SHOW = 3
 const ANTIGRAVITY_FORMULA_LIMIT = 3
 const ANTIGRAVITY_FORMULA_CHARS = 900
 
-export interface CanvasReadOptions {
-  frame?: string
-  region?: Bbox
+export interface CanvasReadOptions extends CanvasReadScope {
   detail?: 'auto' | 'full'
   fold?: boolean
   acpPreset?: AcpPresetId // 主进程按实际 ACP 预设传入
@@ -984,15 +962,8 @@ function formulasToFold(formulas: SemanticImage[], frames: SemanticNode[], opts:
 }
 
 function readView(source: SemanticGraph, opts: CanvasReadOptions) {
-  let selectedFrame: SemanticNode | undefined
   const frames = source.nodes.filter((n) => isFrameKind(n.kind))
-  if (opts.frame !== undefined) {
-    const matches = frameMatches(frames, opts.frame.trim())
-    if (matches.length !== 1) {
-      throw new Error(matches.length ? `有多张题目卡片标题为「${opts.frame}」，请用 F 编号。` : `找不到题目卡片「${opts.frame}」。`)
-    }
-    selectedFrame = matches[0]
-  }
+  const selectedFrame = opts.frame === undefined ? undefined : readFrame(frames, opts.frame)
   const { region } = opts
   const includes = (item: { id?: string; frameId?: string; bbox: Bbox }) => (
     (!selectedFrame || item.id === selectedFrame.id || item.frameId === selectedFrame.id) &&
@@ -1030,7 +1001,7 @@ function readView(source: SemanticGraph, opts: CanvasReadOptions) {
     strokes: source.strokes.filter(includes),
     strokeGroups: source.strokeGroups.filter(includes),
     containment: source.containment.filter(({ parent, child }) => nodeIds.has(parent) && nodeIds.has(child)),
-    images: source.images.filter((img) => includes(img) && (!folded.has(img.id) || img.annotations.length)).map((img) => {
+    images: source.images.filter((img) => includes(img) && (!folded.has(img.id) || img.annotations.length || img.derivationWarning)).map((img) => {
       if (!folded.has(img.id)) return img
       const { latex: _latex, why: _why, ...rest } = img
       return rest
@@ -1186,7 +1157,7 @@ export function describeGraph(source: SemanticGraph, meta: { board: string; vers
   if (graph.images.length) {
     const formulas = graph.images.filter((img) => img.latex !== undefined).length
     out.push(
-      folded.size ? '图片与公式（已折叠的公式仅列标注）：' : formulas === graph.images.length
+      folded.size ? '图片与公式（已折叠的公式仅列标注和验算提示）：' : formulas === graph.images.length
         ? `图片：${graph.images.length} 张，都是公式（后面给了 LaTeX 原文）`
         : `图片：${graph.images.length} 张（内容请看附图；可用 trace_image 把图里的内容转成可编辑元素${formulas ? `；其中 ${formulas} 张是公式，后面给了 LaTeX 原文` : ''}）`
     )
@@ -1197,6 +1168,7 @@ export function describeGraph(source: SemanticGraph, meta: { board: string; vers
         if (img.why) metaBits.push(`依据「${img.why}」`)
       } else if (folded.has(img.id)) metaBits.push('公式原文已折叠')
       else if (img.naturalSize) metaBits.push(`原图 ${img.naturalSize.w}×${img.naturalSize.h} px`)
+      if (img.derivationWarning) metaBits.push(img.derivationWarning)
       if (img.meta?.url) metaBits.push(`来源 ${img.meta.url}`)
       else if (img.meta?.sourcePath) metaBits.push(`来源 ${img.meta.sourcePath}`)
       if (img.meta?.viewport) metaBits.push(`视口 ${img.meta.viewport.w}×${img.meta.viewport.h}`)

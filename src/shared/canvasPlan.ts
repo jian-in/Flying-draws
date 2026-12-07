@@ -98,6 +98,7 @@ export type DrawOp =
   | { op: 'update_node'; id: string; label: string }
   | { op: 'update_frame'; frame: string; title: string }
   | { op: 'delete_node'; id: string }
+  | { op: 'delete_image'; id: string }
   | { op: 'update_edge'; from: string; to: string; label: string }
   | { op: 'delete_edge'; from: string; to: string }
   | { op: 'update_text'; id: string; text: string } // 独立文字（T1 这类编号）
@@ -376,6 +377,8 @@ export function frameLayoutStamp(
 
 // 规划用估算尺寸检查冲突，页面用相同规则按实际元素包围盒扩框和平移。
 export function layoutFrameBoxes(input: readonly { id: string; box: Bbox; children?: Bbox[]; reflow?: boolean }[]) {
+  const overlapsY = (a: Bbox, b: Bbox) => a.y < b.y + b.h && a.y + a.h > b.y
+  const overlapsX = (a: Bbox, b: Bbox) => a.x < b.x + b.w && a.x + a.w > b.x
   const cards = input.map(({ id, box: before, children, reflow }) => {
     const box = { ...before }
     for (const child of children ?? []) {
@@ -387,25 +390,35 @@ export function layoutFrameBoxes(input: readonly { id: string; box: Bbox; childr
       box.h = bottom - box.y
     }
     const grew = box.w !== before.w || box.h !== before.h
-    return { id, before, box, grew, reflow: reflow || grew, dx: 0, dy: 0 }
+    return { id, before, box, grew, writing: children !== undefined, reflow: reflow || grew, dx: 0, dy: 0 }
   })
   const ordered = cards.sort((a, b) => a.before.y - b.before.y || a.before.x - b.before.x)
   const rows: (typeof cards)[] = []
+  const fixed: typeof cards = []
   for (const card of ordered) {
     const row = rows.at(-1)
     if (row && card.before.y - row[0].before.y <= 40) row.push(card)
     else rows.push([card])
+    // 先给正在写入的卡片保留扩框位置。同批两张写入卡扩框后互相撞上时，按原位置顺序让后一张避开。
+    if (card.writing && !fixed.some(other => overlapsX(card.box, other.box) && overlapsY(card.box, other.box) &&
+      !(overlapsX(card.before, other.before) && overlapsY(card.before, other.before)))) {
+      fixed.push(card)
+    }
   }
-  const earlier: typeof cards = []
+  const fixedSet = new Set(fixed)
+  const earlier = [...fixed]
   for (const row of rows) {
-    row.sort((a, b) => a.before.x - b.before.x)
+    const movable = row.filter(card => !fixedSet.has(card)).sort((a, b) => a.before.x - b.before.x)
     const left: typeof cards = []
-    for (const card of row) {
+    for (const card of movable) {
       const { box } = card
-      for (const other of left) {
+      // 即使上沿错开，原本在写入卡右侧的相邻卡仍优先向右让位。
+      const obstacles = [...left, ...fixed.filter(other => other.before.x <= card.before.x &&
+        (row.includes(other) || overlapsY(card.before, other.before)))].sort((a, b) => a.box.x - b.box.x)
+      for (const other of obstacles) {
         const prev = other.box
         if (!(card.reflow || card.dx || other.reflow || other.dx)) continue
-        if (box.y < prev.y + prev.h && box.y + box.h > prev.y && box.x < prev.x + prev.w && box.x + box.w > other.before.x) {
+        if (overlapsX(box, prev) && overlapsY(box, prev)) {
           const shift = prev.x + prev.w + FRAME_GAP - box.x
           box.x += shift
           card.dx += shift
@@ -414,21 +427,26 @@ export function layoutFrameBoxes(input: readonly { id: string; box: Bbox; childr
       left.push(card)
     }
     let dy = 0
-    for (const other of earlier) {
-      const prev = other.box
-      for (const { box, reflow, dx } of row) {
-        if (!(reflow || dx || dy || other.reflow || other.dx || other.dy)) continue
-        if (box.x < prev.x + prev.w && box.x + box.w > prev.x &&
-            box.y + dy < prev.y + prev.h && box.y + box.h + dy > other.before.y) {
-          dy = Math.max(dy, prev.y + prev.h + FRAME_GAP - box.y)
+    // 一起移动本行需要让位的卡片。移动后可能碰到另一张已放好的卡片，继续往下找空位。
+    for (;;) {
+      let next = dy
+      for (const other of earlier) {
+        const prev = other.box
+        for (const { box, reflow, dx } of movable) {
+          if (!(reflow || dx || dy || other.reflow || other.dx || other.dy)) continue
+          if (overlapsX(box, prev) && overlapsY({ ...box, y: box.y + dy }, prev)) {
+            next = Math.max(next, prev.y + prev.h + FRAME_GAP - box.y)
+          }
         }
       }
+      if (next === dy) break
+      dy = next
     }
-    for (const card of row) {
+    for (const card of movable) {
       card.dy = dy
       card.box.y += dy
     }
-    earlier.push(...row)
+    earlier.push(...movable)
   }
   return cards.filter(({ grew, dx, dy }) => grew || dx || dy)
 }

@@ -368,4 +368,17 @@ test('MCP bridge exposes all 10 tools with Codex/OpenAI-compatible inputSchemas 
     const transmitted = drawOrProposeHits().at(-1)?.body.ops as Record<string, unknown>[]
     assert.deepEqual(transmitted.slice(1).map(({ op, frame }) => [op, frame]), [['add_math', 'card'], ['add_math', 'card']])
   }
+
+  // delete_image 在画图和提议中都接受图片短号和稳定 ID，空 ID 不发给守护进程。
+  for (const tool of ['canvas_draw', 'canvas_propose'] as const) {
+    const question = tool === 'canvas_propose' ? { question: '删除画错的两步？' } : {}
+    const ops = [{ op: 'delete_image', id: 'I2' }, { op: 'delete_image', id: 'sl_image_ref' }]
+    const deletion = await client.callTool({ name: tool, arguments: { ...question, base_version: 3, ops } })
+    assert.notEqual(deletion.isError, true, `${tool} accepts delete_image`)
+    assert.deepEqual(drawOrProposeHits().at(-1)?.body.ops, ops)
+    const hitsBefore = drawOrProposeHits().length
+    const empty = await client.callTool({ name: tool, arguments: { ...question, base_version: 3, ops: [{ op: 'delete_image', id: ' ' }] } })
+    assert.equal(empty.isError, true)
+    assert.equal(drawOrProposeHits().length, hitsBefore)
+  }
 })

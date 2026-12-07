@@ -120,12 +120,13 @@ export const routes = {
           : currentBoardId
       throwIfAborted(ctx?.signal)
       // 先不要图，算完语义发现需要时再要，省一次导出；全程处于 serialized() 内避免并发切画板串写
-      let snap = await takeSnapshot(image === 'always')
+      const imageScope = read.frame || read.region ? { frame: read.frame, region: read.region } : undefined
+      let snap = await takeSnapshot(image === 'always', imageScope)
       throwIfAborted(ctx?.signal)
       let accepted = await acceptSceneResult(snap.sceneJson, boardId)
       let res = describe(accepted.scene, accepted.version, opts, snap.pngBase64, boardId, viewer)
       if (image === 'auto' && res.needs_image && !snap.pngBase64) {
-        snap = await takeSnapshot(true)
+        snap = await takeSnapshot(true, imageScope)
         throwIfAborted(ctx?.signal)
         accepted = await acceptSceneResult(snap.sceneJson, boardId)
         res = describe(accepted.scene, accepted.version, opts, snap.pngBase64, boardId, viewer)

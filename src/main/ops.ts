@@ -2,7 +2,7 @@
 // 纯函数，不依赖 Electron。页面拿到计划后只负责把它变成 Excalidraw 元素。
 //
 // 新增：add_node、add_edge、add_text、add_image（add_math 先由 imageOps.ts 排版成图片）；trace_image 把一张图里的内容照原样转成可编辑元素。
-// 改动：move、update_node、delete_node、update_edge、delete_edge、update_text、delete_text、delete_strokes、set_style。
+// 改动：move、update_node、delete_node、delete_image、update_edge、delete_edge、update_text、delete_text、delete_strokes、set_style。
 // 改动可以用在任何人画的东西上（用户的、别的 agent 的都行）；还在等用户确认的提议除外。
 // 排版：这一批里没指定坐标的新节点交给 dagre 排成一块，整块放在已有内容下方；
 // 题目卡片连同成员移动，内容超出卡片时扩框并避开相邻卡片。
@@ -93,7 +93,7 @@ export {
   unrecordedShortIdConflictMessage
 }
 
-export const MODIFY_OPS = ['move', 'update_node', 'update_frame', 'delete_node', 'update_edge', 'delete_edge', 'update_text', 'delete_text', 'delete_strokes', 'set_style']
+export const MODIFY_OPS = ['move', 'update_node', 'update_frame', 'delete_node', 'delete_image', 'update_edge', 'delete_edge', 'update_text', 'delete_text', 'delete_strokes', 'set_style']
 
 export class OpsError extends Error {}
 
@@ -809,6 +809,14 @@ export function planOps(
         nodeUpdateIndexes.set(node.ref, index)
         updates[index] = { elementId: node.ref, textId: newId(), label: cleanLabel(op.label) }
       }
+    } else if (op.op === 'delete_image') {
+      const where = `ops[${i}].id`
+      const id = String(op.id ?? '').trim()
+      const target = targetsById.get(id) ?? targetsByRef.get(id)
+      if (target?.kind !== 'image') throw new OpsError(`${where}: unknown image "${id}". Use an I id from your latest canvas_read or its stable element id`)
+      requireSettledRef(id, where, target)
+      touch(target.elementIds)
+      for (const ref of target.elementIds) deletes.add(ref)
     } else if (op.op === 'update_edge' || op.op === 'delete_edge') {
       const edge = oldEdge(String(op.from ?? '').trim(), String(op.to ?? '').trim(), `ops[${i}]`)
       touch([edge.ref])
@@ -926,7 +934,7 @@ export function planOps(
     } else if (op.op !== 'add_node' && op.op !== 'add_frame') {
       throw new OpsError(
         `ops[${i}]: unknown op "${String((op as { op?: unknown }).op)}". Supported: add_frame, add_node, add_edge, add_text, add_image, add_math, trace_image, ` +
-          'move, update_frame, update_node, delete_node, update_edge, delete_edge, update_text, delete_text, delete_strokes, set_style'
+          'move, update_frame, update_node, delete_node, delete_image, update_edge, delete_edge, update_text, delete_text, delete_strokes, set_style'
       )
     }
   })
@@ -1481,7 +1489,7 @@ export function planOps(
   const affectedRefs = new Set<string>()
   if (layoutRoots.size) {
     for (const effect of layoutFrameBoxes([...frameBoxes].map(([id, box]) => ({
-      id, box, children: layoutRoots.has(id) ? frameChildren.get(id) : undefined
+      id, box, children: layoutRoots.has(id) ? frameChildren.get(id) ?? [] : undefined
     })))) {
       if (!frameRefs.has(effect.id)) continue
       const refs = [effect.id, ...(effect.dx || effect.dy ? membersByFrame.get(effect.id) ?? [] : [])]

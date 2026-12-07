@@ -8,6 +8,7 @@ import {
   type AgentRun,
   type ImageRegionAnnotation
 } from '../shared/agent.ts'
+import { GRADE_GOAL_LEAD } from '../shared/handwriting.ts'
 
 export const ALLOWED_LIMIT = 50
 const THINKING_LIMIT = 60_000
@@ -96,7 +97,9 @@ export function canvasPrompt(
   // 题目卡片里的题图、PDF 截出的题图上的圈画是讲题批注，不是网页改稿；带页面地址的截图放进卡片也还是网页截图
   const isProblemImage = (img: SemanticGraph['images'][number]) =>
     !img.meta?.url && (Boolean(img.frameId) || /\.pdf#page=\d+$/i.test(img.meta?.sourcePath ?? ''))
-  const annotated = graph.images.filter(img => img.annotations.length && !isProblemImage(img))
+  // 批改手写时笔迹常常压在题图上，语义层会把它算成图上的批注，但这不是网页改稿
+  const grading = goal.startsWith(GRADE_GOAL_LEAD)
+  const annotated = grading ? [] : graph.images.filter(img => img.annotations.length && !isProblemImage(img))
   const pageImage = annotated.find(img => img.meta?.url) ?? annotated[0]
   const visual = annotated.length
     ? [

@@ -177,6 +177,7 @@ export function rebaseOps(
       case 'move':
         return { ...op, id: fixTarget(op.id)!, ...(op.near !== undefined ? { near: fixTarget(op.near) } : {}) }
       case 'delete_node':
+      case 'delete_image':
         return { ...op, id: fixTarget(op.id)! }
       case 'update_frame':
         return { ...op, frame: fixFrame(op.frame)! }
@@ -282,6 +283,7 @@ export function collectShortIdRefs(ops: readonly DrawOp[]): string[] {
         break
       case 'update_node':
       case 'delete_node':
+      case 'delete_image':
       case 'update_text':
       case 'delete_text':
       case 'delete_strokes':
