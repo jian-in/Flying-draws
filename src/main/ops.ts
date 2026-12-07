@@ -104,6 +104,7 @@ const RANK_SEP = 70 // 相邻两层的间距（连线上有文字时 dagre 会�
 const BLOCK_GAP = 100 // 新画的一块离已有内容多远
 const EDGE_GAP = 8 // 箭头端点离节点轮廓多远
 const TEXT_GAP = 14
+const FRAME_FLOW_GAP = 60 // 卡片里连着线的两个节点之间的距离：箭头两端离边框各留约 8px，实际箭身约 44px，看得清
 const FONT_SIZE = 20
 const LINE_H = FONT_SIZE * 1.25
 const BOUND_TEXT_INSET = 10 // Excalidraw 0.18.1 的绑定文字四边各留 5px
@@ -581,6 +582,7 @@ export function planOps(
 ): DrawPlan {
   if (!Array.isArray(ops) || ops.length === 0) throw new OpsError('ops must be a non-empty array')
   const direction: Direction = opts.direction === 'down' ? 'down' : 'right'
+  const frameFlow = opts.direction // 只有代理明确给了方向，卡片里的新节点才横排或竖排成流程；没给时从上往下堆
 
   // 已有节点：agent 用上一次读到的短编号（N1、N2……）引用
   const existing = new Map(graph.nodes.map((n) => [n.id, n]))
@@ -1275,10 +1277,45 @@ export function planOps(
     frameChildren.set(frameId, list)
     layoutRoots.add(frameId)
   }
-  const stackInFrame = (frameId: string): { x: number; y: number } => {
+  const stackInFrame = (frameId: string, gap = TEXT_GAP): { x: number; y: number } => {
     const frame = frameBoxes.get(frameId)!
     const children = frameChildren.get(frameId) ?? []
-    return { x: frame.x + FRAME_PAD, y: Math.max(frame.y + FRAME_PAD, ...children.map((box) => box.y + box.h + TEXT_GAP)) }
+    return { x: frame.x + FRAME_PAD, y: Math.max(frame.y + FRAME_PAD, ...children.map((box) => box.y + box.h + gap)) }
+  }
+  // 卡片里的小流程图：连线两端的节点隔开 FRAME_FLOW_GAP，箭头才看得见；代理明确给了 direction 时按它横排或竖排，
+  // 没给时照旧从上往下堆。同一张卡片里中间堆进了文字或图片（不是 near 某个节点的），下一个节点重新从所有内容下方开始。
+  const edgeEndRef = (key: string) => byKey.get(key)?.elementId ?? existing.get(key)?.ref
+  const links = new Set(edgeOps.flatMap((e) => {
+    const a = edgeEndRef(e.from)
+    const b = edgeEndRef(e.to)
+    return a && b ? [`${a}|${b}`, `${b}|${a}`] : []
+  }))
+  const flowTail = new Map<string, { node: PlannedNode; top: number }>()
+  const placeFramedNode = (node: PlannedNode & { frameId: string }): { x: number; y: number } => {
+    const frame = frameBoxes.get(node.frameId)!
+    const tail = flowTail.get(node.frameId)
+    const prev = tail?.node
+    const linkedPrev = Boolean(prev && links.has(`${prev.elementId}|${node.elementId}`))
+    if (tail && prev && frameFlow === 'right') {
+      // 和上一个节点中线对齐；这一行里已经有东西（比如上一个节点下方较宽的说明）就继续往右让
+      const box = { x: prev.x + prev.w + (linkedPrev ? FRAME_FLOW_GAP : TEXT_GAP), y: Math.max(tail.top, prev.y + (prev.h - node.h) / 2), w: node.w, h: node.h }
+      for (let moved = true; moved;) {
+        moved = false
+        for (const child of frameChildren.get(node.frameId) ?? []) {
+          if (overlaps(box, child)) {
+            box.x = child.x + child.w + TEXT_GAP
+            moved = true
+          }
+        }
+      }
+      return { x: box.x, y: box.y }
+    }
+    // 竖排或没给方向：放在卡片所有内容下方。和卡片里已有或刚放下的节点连着线时多留出箭头的长度，
+    // 和上一个节点连线时再与它中线对齐，箭头是直的
+    const inFrame = [...(membersByFrame.get(node.frameId) ?? []), ...nodes.filter((n) => n.frameId === node.frameId && placedNodeIds.has(n.elementId)).map((n) => n.elementId)]
+    const linked = inFrame.some((ref) => links.has(`${ref}|${node.elementId}`))
+    const { x, y } = stackInFrame(node.frameId, linked ? FRAME_FLOW_GAP : TEXT_GAP)
+    return { x: prev && linkedPrev ? Math.max(frame.x + FRAME_PAD, prev.x + (prev.w - node.w) / 2) : x, y }
   }
 
   // ---------- 连线的起止点 ----------
@@ -1364,13 +1401,19 @@ export function planOps(
   for (let i = 0; i < ops.length; i++) {
     const node = framedNodes.get(i)
     if (node?.frameId) {
-      if (!placedNodeIds.has(node.elementId)) Object.assign(node, stackInFrame(node.frameId))
+      const frameId = node.frameId
+      if (!placedNodeIds.has(node.elementId)) {
+        const top = flowTail.get(frameId)?.top
+        Object.assign(node, placeFramedNode({ ...node, frameId }))
+        flowTail.set(frameId, { node, top: top ?? node.y })
+      } else flowTail.delete(frameId)
       placedNodeIds.add(node.elementId)
-      rememberChild(node.frameId, node)
+      rememberChild(frameId, node)
       placedSoFar.push(node)
     }
     const text = textOps.get(i)
     if (text?.frameId) {
+      if (!text.near && (text.x === null || text.y === null)) flowTail.delete(text.frameId)
       const near = text.near ? byKey.get(text.near) : undefined
       if (near && !placedNodeIds.has(near.elementId)) throw new OpsError(`ops[${i}]: place the near node inside the frame before adding text near it`)
       const placed = placeText(text)
@@ -1396,6 +1439,7 @@ export function planOps(
       y = placed.y
     } else if (p.frameId) {
       ({ x, y } = stackInFrame(p.frameId))
+      flowTail.delete(p.frameId)
     } else {
       x = blockLeft
       y = looseY

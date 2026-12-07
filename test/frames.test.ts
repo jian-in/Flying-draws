@@ -330,6 +330,72 @@ test('元素 ID 恰好长得像 F 编号时，重定基后的 F 编号仍指向�
   assert.throws(() => plan([{ op: 'add_text', text: '解：', frame: 'id:nope' }], scene), /unknown frame/)
 })
 
+test('卡片里的小流程图：direction right 横排、连线两端留出箭头长度，N1 下方的内容不被挤走', () => {
+  const scene = [frame('card', 0, 0, 800, 400), child('card')]
+  const flowOps: DrawOp[] = [
+    { op: 'add_node', id: 'N1', label: '读题', frame: 'card' },
+    { op: 'add_node', id: 'N2', label: '列方程', frame: 'card' },
+    { op: 'add_node', id: 'N3', label: '求解', frame: 'card' },
+    { op: 'add_edge', from: 'N1', to: 'N2' },
+    { op: 'add_edge', from: 'N2', to: 'N3' },
+    { op: 'add_text', text: '先找已知量', near: 'N1', frame: 'card' }
+  ]
+  let seq = 0
+  const right = planOps(flowOps, buildGraph(scene), () => `r-${++seq}`, { direction: 'right', elements: scene })
+  const [n1, n2, n3] = ['N1', 'N2', 'N3'].map((key) => right.nodes.find((n) => n.key === key)!)
+  const centerY = (n: { y: number; h: number }) => n.y + n.h / 2
+  assert.equal(centerY(n2), centerY(n1))
+  assert.equal(centerY(n3), centerY(n1))
+  assert.equal(n2.x - (n1.x + n1.w), 60)
+  assert.equal(n3.x - (n2.x + n2.w), 60)
+  assert.equal(n1.y, 24 + 25 + 14) // 第一个节点照旧从已有内容下方开始
+  const caption = right.texts.find((t) => t.text === '先找已知量')!
+  assert.equal(caption.x, n1.x)
+  assert.ok(caption.y >= n1.y + n1.h && caption.y < n1.y + n1.h + 30, `caption at (${caption.x}, ${caption.y})`)
+
+  // 没给 direction：照旧从上往下堆，但连着线的节点之间留 60，并且中线对齐
+  const down = plan(flowOps.slice(0, 5), scene)
+  const [d1, d2, d3] = ['N1', 'N2', 'N3'].map((key) => down.nodes.find((n) => n.key === key)!)
+  assert.equal(d2.y - (d1.y + d1.h), 60)
+  assert.equal(d3.y - (d2.y + d2.h), 60)
+  assert.equal(d2.x + d2.w / 2, d1.x + d1.w / 2)
+
+  // 没连线时保持原来的紧凑堆叠、左对齐
+  const plain = plan(flowOps.slice(0, 3), scene)
+  const [p1, p2] = ['N1', 'N2'].map((key) => plain.nodes.find((n) => n.key === key)!)
+  assert.equal(p2.y - (p1.y + p1.h), 14)
+  assert.equal(p2.x, p1.x)
+})
+
+test('卡片里横排时，节点下方的说明不打断这一行；堆进卡片的文字会让后面的节点另起一行', () => {
+  const scene = [frame('card', 0, 0, 800, 400)]
+  let seq = 0
+  const run = (ops: DrawOp[]) => planOps(ops, buildGraph(scene), () => `c-${++seq}`, { direction: 'right', elements: scene })
+  const captioned = run([
+    { op: 'add_node', id: 'A', label: '设未知数', frame: 'card' },
+    { op: 'add_text', text: '设所求为 x，这一句说明比节点宽得多', near: 'A', frame: 'card' },
+    { op: 'add_node', id: 'B', label: '代入', frame: 'card' },
+    { op: 'add_edge', from: 'A', to: 'B' }
+  ])
+  const a = captioned.nodes.find((n) => n.key === 'A')!
+  const b = captioned.nodes.find((n) => n.key === 'B')!
+  const note = captioned.texts[0]
+  assert.equal(b.y + b.h / 2, a.y + a.h / 2)
+  assert.ok(b.x >= a.x + a.w + 60)
+  assert.ok(b.y + b.h <= note.y || b.x >= note.x + 1, 'B 不压在说明上')
+
+  const broken = run([
+    { op: 'add_node', id: 'A', label: '第一步', frame: 'card' },
+    { op: 'add_text', text: '小结', frame: 'card' },
+    { op: 'add_node', id: 'B', label: '第二步', frame: 'card' }
+  ])
+  const a2 = broken.nodes.find((n) => n.key === 'A')!
+  const b2 = broken.nodes.find((n) => n.key === 'B')!
+  const summary = broken.texts[0]
+  assert.equal(b2.x, a2.x)
+  assert.ok(b2.y > summary.y)
+})
+
 test('旋转 90° 的题图包进卡片后，默认落点的第一行解答排在题图实际底边下方（复核 P2）', () => {
   // 200×100 的题图在 (100, 100) 转 90°：实际占地 x 150–250、y 50–250，卡片四周留 FRAME_PAD
   const scene = [

@@ -1186,7 +1186,11 @@ function loadImagePaths(ops: readonly DrawOpInput[]): { ops: DrawOpInput[] } | {
 const directionSchema = z
   .enum(['right', 'down'])
   .optional()
-  .describe('Which way the new nodes flow: "right" (default, left to right) or "down" (top to bottom).')
+  .describe(
+    'Which way the new nodes flow: "right" (default, left to right) or "down" (top to bottom). ' +
+      'Inside a problem frame, new nodes without coordinates stack top to bottom unless you pass direction; ' +
+      'pass "right" to lay a small flow chart across the frame. Nodes joined by add_edge get room for a visible arrow.'
+  )
 const baseVersionSchema = z
   .number()
   .int()

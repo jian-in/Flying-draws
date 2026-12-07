@@ -188,7 +188,8 @@ export async function drawOps(
 
   let plan: DrawPlan
   try {
-    plan = planOps(ops, graph, newElementId, { direction: body.direction === 'down' ? 'down' : 'right', view: snap.view ?? null, elements })
+    // 没给 direction 时传 undefined：规划器整体仍按 right 排，只是卡片里的节点照旧从上往下堆
+    plan = planOps(ops, graph, newElementId, { direction: body.direction === 'down' || body.direction === 'right' ? body.direction : undefined, view: snap.view ?? null, elements })
   } catch (err) {
     if (err instanceof OpsError) return fail('invalid', err.message)
     throw err
