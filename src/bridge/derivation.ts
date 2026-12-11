@@ -3,6 +3,8 @@
 // 每步各是一张公式图，用户可以单独选中某一步追问；以关系符开头的续行（「= …」）
 // 前面垫一段和第一步左边等宽的 \phantom，左对齐摆放时等号就落在同一列。
 import { checkDerivation, type EqualityMismatch } from './derivationCheck.js'
+import { expandPlot } from './plot.js'
+import { expandGrade } from './grade.js'
 
 export const MAX_DERIVATION_STEPS = 40
 export const MAX_WHY_LENGTH = 60
@@ -85,12 +87,14 @@ type DerivationWarning = EqualityMismatch & { step: number; key: string; chain: 
 const PLACE_KEYS = ['near', 'side', 'gap', 'x', 'y'] as const
 
 /**
- * 把 ops 里的 add_derivation 展开成 add_math。其余 op 原样保留、顺序不变。
+ * 把 ops 里的 add_derivation 展开成 add_math，add_plot 换成 SVG 图片，grade_steps 验算后换成批注。其余 op 原样保留、顺序不变。
  * 返回 error 时整批都不画。
  */
-export function expandDerivations<T extends { op: string }>(ops: readonly T[]): { ops: T[]; warnings: DerivationWarning[] } | { error: string } {
+export function expandDerivations<T extends { op: string }>(ops: readonly T[]): { ops: T[]; warnings: DerivationWarning[]; notes: string[] } | { error: string } {
   const out: T[] = []
   const warnings: DerivationWarning[] = []
+  // 给代理看的附加说明（函数图像的范围、批改结果），接在工具返回后面
+  const notes: string[] = []
   const usedIds = new Set<string>()
   for (const op of ops) {
     const id = (op as unknown as Op).id
@@ -98,6 +102,22 @@ export function expandDerivations<T extends { op: string }>(ops: readonly T[]): 
   }
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i] as unknown as Op
+    // add_plot 换成一张 SVG 图片
+    if (op.op === 'add_plot') {
+      const plot = expandPlot(op, i)
+      if ('error' in plot) return plot
+      out.push(plot.image as unknown as T)
+      notes.push(`Plot ops[${i}]: ${plot.notes.join('; ')}.`)
+      continue
+    }
+    // grade_steps 先本地验算，再换成一列批注
+    if (op.op === 'grade_steps') {
+      const grade = expandGrade(op, i)
+      if ('error' in grade) return grade
+      for (const mark of grade.marks) out.push(mark as unknown as T)
+      notes.push(grade.notes)
+      continue
+    }
     if (op.op !== 'add_derivation') {
       out.push(ops[i])
       continue
@@ -157,7 +177,7 @@ export function expandDerivations<T extends { op: string }>(ops: readonly T[]): 
       prevId = stepId
     }
   }
-  return { ops: out, warnings }
+  return { ops: out, warnings, notes }
 }
 
 export function formatDerivationWarnings(warnings: readonly DerivationWarning[], newImages: unknown, proposed: boolean): string {

@@ -8,8 +8,8 @@ const derivationUrl = new URL('../src/bridge/derivation.ts', import.meta.url)
 const hook = registerHooks({
   resolve(specifier, context, nextResolve) {
     return nextResolve(
-      context.parentURL === derivationUrl.href && specifier === './derivationCheck.js'
-        ? new URL('./derivationCheck.ts', derivationUrl).href
+      context.parentURL?.startsWith(new URL('.', derivationUrl).href) && /^\.\/\w+\.js$/.test(specifier)
+        ? new URL(specifier.replace(/\.js$/, '.ts'), context.parentURL).href
         : specifier,
       context
     )

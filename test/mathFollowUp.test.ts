@@ -93,6 +93,8 @@ test('讲这道题的目标：按卡片元素 ID 读、在卡片里一步步写�
   assert.match(goal, /why/)
   assert.match(goal, /\\frac 上下分式/)
   assert.match(goal, /update_frame/)
+  assert.match(goal, /1 到 3 个考点标签，每个以 # 开头/)
+  assert.match(goal, /原来已有的 # 标签保留/)
   assert.match(goal, /不要移动、修改或删除题图/)
   assert.doesNotMatch(goal, /用户补充/)
   assert.match(explainProblemGoal({ frameRef: 'el_F', title: '例 3', note: '用洛必达' }), /用户补充：用洛必达/)
