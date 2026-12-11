@@ -12,7 +12,7 @@ import {
 } from '../src/renderer/src/problemQueue.ts'
 
 function mkCard(id: string, ref: string, title: string, explained = false): ProblemCardItem {
-  return { id, ref, title, explained, imageCount: 1, formulaCount: explained ? 1 : 0, x: 0, y: 0, width: 400, height: 150 }
+  return { id, ref, title, name: title, topics: [], wrongMarks: 0, review: null, explained, imageCount: 1, formulaCount: explained ? 1 : 0, x: 0, y: 0, width: 400, height: 150 }
 }
 
 function startSampleQueue(count = 3): ProblemQueueState {

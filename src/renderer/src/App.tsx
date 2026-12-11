@@ -9,6 +9,9 @@ import { CanvasMinimap, type CanvasMinimapHandle } from './CanvasMinimap'
 import { ProblemIndex, type ProblemIndexHandle } from './components/ProblemIndex'
 import { SelfTestBar, SelfTestOverlay, type SelfTestOverlayHandle } from './components/SelfTest'
 import { useSelfTest, type SelfTestControl } from './useSelfTest'
+import { useMockExam, type MockExamCard, type MockExamControl } from './useMockExam'
+import { MockExamBar, MockExamReport } from './components/MockExam'
+import { dueLabel, MAX_HINT_LEVEL, RATING_LABELS, readReview, scheduleReview, selfTestHintDisplay, selfTestHintGoal, titleWithoutTopics, type Rating, type ReviewState } from '../../shared/study'
 import { selectedFrameIdOf, type ProblemSceneElement } from './problemCards'
 import { IDLE_PROBLEM_QUEUE_SNAPSHOT, type ProblemQueueSnapshot } from './problemQueue'
 import type { ProblemQueueControl, ProblemQueueHost } from './useProblemQueue'
@@ -99,6 +102,9 @@ export default function App() {
   const filterRef = useRef<AuthorFilter>('all')
   const hiddenStateRef = useRef<HiddenMap>(Object.assign(new Map(), { pinned: new Set<string>() }))
   const selfTestRef = useRef<SelfTestControl | null>(null)
+  const mockExamRef = useRef<MockExamControl | null>(null)
+  // 今日复习还没做的卡片（按到期先后），做完一道自评后接着下一道
+  const reviewQueueRef = useRef<string[]>([])
   const selfTestOverlayRef = useRef<SelfTestOverlayHandle>(null)
   const primaryAgentRef = useRef<string | null>(null)
   const lastSeatsKeyRef = useRef<string>('')
@@ -301,6 +307,8 @@ export default function App() {
       boardIdRef.current = res.board
       sceneEpoch.current += 1
       selfTestRef.current?.reset()
+      mockExamRef.current?.reset()
+      reviewQueueRef.current = []
       hiddenStateRef.current.clear()
       filterRef.current = 'all'
       setFilter('all')
@@ -410,6 +418,8 @@ export default function App() {
       const meta = await readBoardMeta(file)
       sceneEpoch.current += 1
       selfTestRef.current?.reset()
+      mockExamRef.current?.reset()
+      reviewQueueRef.current = []
       if (hiddenStateRef.current.size > 0) {
         const unmasked = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
         hiddenStateRef.current.clear()
@@ -448,6 +458,8 @@ export default function App() {
     if (!window.confirm('重置画布会清空所有内容，背景回到默认的纸色（可以撤销）。继续吗？')) return
     sceneEpoch.current += 1
     selfTestRef.current?.reset()
+      mockExamRef.current?.reset()
+      reviewQueueRef.current = []
     if (hiddenStateRef.current.size > 0) {
       const unmasked = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
       hiddenStateRef.current.clear()
@@ -1045,6 +1057,116 @@ export default function App() {
   }, [selectFilter])
   const selfTest = useSelfTest({ api, hiddenRef: hiddenStateRef, reapply: reapplyMask, showAllAuthors, notify: setToast })
   selfTestRef.current = selfTest
+  const focusCard = problemQueueHost.focusFrame
+  const mockExam = useMockExam({ api, hiddenRef: hiddenStateRef, reapply: reapplyMask, showAllAuthors, focus: focusCard, notify: setToast })
+  mockExamRef.current = mockExam
+  const [reviewLeft, setReviewLeft] = useState(0)
+  const [hint, setHint] = useState<{ key: string; level: number }>({ key: '', level: 0 })
+  // 模考报告里改评分时，从模考前的记录重算，不叠加
+  const examBaseRef = useRef(new Map<string, ReviewState | null>())
+
+  // 评分写进卡片的 customData.flyingdraws.review，跟着画板存盘
+  const rateCard = useCallback((frameId: string, rating: Rating, base?: ReviewState | null): ReviewState | null => {
+    const current = apiRef.current
+    if (!current) return null
+    const frame = current.getSceneElements().find((el) => el.id === frameId && !el.isDeleted)
+    if (!frame) return null
+    const next = scheduleReview(base === undefined ? readReview(frame.customData) : base, rating, Date.now())
+    const custom = (frame.customData ?? {}) as Record<string, unknown>
+    const fd = (custom.flyingdraws && typeof custom.flyingdraws === 'object' ? custom.flyingdraws : {}) as Record<string, unknown>
+    current.updateScene({
+      elements: current.getSceneElementsIncludingDeleted().map((el) =>
+        el.id === frameId ? newElementWith(el, { customData: { ...custom, flyingdraws: { ...fd, review: next } } } as Parameters<typeof newElementWith>[1]) : el
+      ),
+      captureUpdate: CaptureUpdateAction.NEVER
+    })
+    return next
+  }, [])
+
+  const startSelfTestOn = useCallback((frameId: string) => {
+    if (mockExamRef.current?.view?.phase === 'running') return
+    reviewQueueRef.current = []
+    setReviewLeft(0)
+    selfTest.start(frameId)
+  }, [selfTest])
+  const startReview = useCallback((frameIds: string[]) => {
+    if (!frameIds.length || mockExamRef.current?.view?.phase === 'running') return
+    reviewQueueRef.current = frameIds.slice(1)
+    setReviewLeft(frameIds.length - 1)
+    focusCard(frameIds[0])
+    selfTest.start(frameIds[0])
+  }, [focusCard, selfTest])
+  const stopSelfTest = useCallback(() => {
+    reviewQueueRef.current = []
+    setReviewLeft(0)
+    selfTest.stop()
+  }, [selfTest])
+  const rateSelfTest = useCallback((rating: Rating) => {
+    const view = selfTest.view
+    if (!view) return
+    const next = rateCard(view.frameId, rating)
+    selfTest.stop()
+    const following = reviewQueueRef.current.shift()
+    setReviewLeft(reviewQueueRef.current.length)
+    if (next) setToast(`记下「${RATING_LABELS[rating]}」，下次复习：${dueLabel(next, Date.now())}${following ? '。接着下一道' : ''}`)
+    if (following) {
+      focusCard(following)
+      selfTest.start(following)
+    }
+  }, [selfTest, rateCard, focusCard])
+
+  // 自测卡住时要提示：一级比一级具体，代理写在卡片右边，不揭答案
+  const hintKey = selfTest.view ? `${selfTest.view.frameId}#${selfTest.view.revealed}` : ''
+  const hintLevel = hint.key === hintKey ? hint.level : 0
+  const requestHint = useCallback(async () => {
+    const view = selfTest.view
+    const current = apiRef.current
+    if (!view || !current) return
+    const level = hintLevel + 1
+    const step = view.steps[view.revealed]
+    const frame = current.getSceneElements().find((el) => el.id === view.frameId && !el.isDeleted)
+    if (level > MAX_HINT_LEVEL || !step || !frame) return
+    try {
+      const members = frameMemberIds(current.getSceneElements(), view.frameId)
+      const snap = await snapshot(current, true, hiddenStateRef.current, true, new Set([view.frameId, ...members]))
+      await window.flyingdraws.agent.submit({
+        board: boardIdRef.current ?? boardInfo.board,
+        goal: selfTestHintGoal({
+          frameId: view.frameId, title: view.title, step: view.revealed + 1, total: view.steps.length, level, stepIds: step.ids,
+          at: { x: frame.x + Math.abs(frame.width) + 24, y: frame.y + 20 + (level - 1) * 90 }
+        }),
+        display: selfTestHintDisplay(titleWithoutTopics(view.title) || view.title, view.revealed + 1, level),
+        // 提示只要讲解的 LaTeX，不带截图：不能看图的模型也能用
+        capture: { sceneJson: snap.sceneJson, pngBase64: null, selectedIds: [view.frameId] },
+        mode: 'direct',
+        resume: false
+      })
+      setHint({ key: hintKey, level })
+      setAgentOpen(true)
+    } catch (e) {
+      setToast(`提示没发出去：${e instanceof Error ? e.message : String(e)}`)
+    }
+  }, [selfTest.view, hintLevel, hintKey, boardInfo.board])
+
+  const startExam = useCallback((cards: MockExamCard[]) => {
+    reviewQueueRef.current = []
+    setReviewLeft(0)
+    selfTest.stop()
+    examBaseRef.current.clear()
+    mockExam.start(cards)
+  }, [selfTest, mockExam])
+  const rateExam = useCallback((index: number, rating: Rating) => {
+    const card = mockExam.view?.cards[index]
+    const current = apiRef.current
+    if (!card || !current) return
+    const bases = examBaseRef.current
+    if (!bases.has(card.frameId)) {
+      const frame = current.getSceneElements().find((el) => el.id === card.frameId && !el.isDeleted)
+      bases.set(card.frameId, frame ? readReview(frame.customData) : null)
+    }
+    rateCard(card.frameId, rating, bases.get(card.frameId) ?? null)
+    mockExam.rate(index, rating)
+  }, [mockExam, rateCard])
 
   // Ctrl+Shift+Enter：打开「发给 agent」；已经打开就直接发出去。
   // agent 的请求或提议正挂着时不替用户表态，只把光标放进那个横幅的附言框。
@@ -1226,8 +1348,11 @@ export default function App() {
         onDismissNotice={() => problemQueueControlRef.current?.clearNotice()}
         onClose={() => setProblemIndexOpen(false)}
         selfTest={selfTest.view}
-        onStartSelfTest={selfTest.start}
-        onStopSelfTest={selfTest.stop}
+        onStartSelfTest={startSelfTestOn}
+        onStopSelfTest={stopSelfTest}
+        onStartReview={startReview}
+        exam={mockExam.view}
+        onStartExam={startExam}
       />
       <div onDropCapture={onCanvasDropCapture} className={`fd-canvas${request || composing || hub.agentWaiting || hub.handoff || hub.inbox > 0 || deferredDraw ? ' fd-has-notice' : ''}`}>
       <Excalidraw
@@ -1261,7 +1386,19 @@ export default function App() {
         </MainMenu>
       </Excalidraw>
       <SelfTestOverlay ref={selfTestOverlayRef} api={api} view={selfTest.view} onNext={selfTest.next} />
-      <SelfTestBar view={selfTest.view} onNext={selfTest.next} onRevealAll={selfTest.revealAll} onRemask={selfTest.remask} onStop={selfTest.stop} />
+      <SelfTestBar
+        view={selfTest.view}
+        onNext={selfTest.next}
+        onRevealAll={selfTest.revealAll}
+        onRemask={selfTest.remask}
+        onStop={stopSelfTest}
+        onRate={rateSelfTest}
+        onHint={() => void requestHint()}
+        hintLevel={hintLevel}
+        reviewLeft={reviewLeft}
+      />
+      <MockExamBar view={mockExam.view} onGoto={mockExam.goto} onSubmit={mockExam.submit} onQuit={mockExam.close} />
+      <MockExamReport view={mockExam.view} onRate={rateExam} onGoto={focusCard} onClose={mockExam.close} />
       {request && request.kind === 'proposal' && request.proposalId ? (
         <Banner
           key={request.id}
