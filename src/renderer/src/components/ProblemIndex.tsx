@@ -15,6 +15,7 @@ import {
   type ProblemSceneElement
 } from '../problemCards'
 import type { ProblemQueueSnapshot } from '../problemQueue'
+import type { SelfTestView } from '../useSelfTest'
 import './ProblemIndex.css'
 
 const REFRESH_IDLE_MS = 180
@@ -59,9 +60,12 @@ export const ProblemIndex = forwardRef<
     onStopQueue(): void
     onDismissNotice(): void
     onClose(): void
+    selfTest: SelfTestView | null
+    onStartSelfTest(frameId: string): void
+    onStopSelfTest(): void
   }
 >(function ProblemIndex(
-  { open, board, api, queue, onStartQueue, onStopQueue, onDismissNotice, onClose },
+  { open, board, api, queue, onStartQueue, onStopQueue, onDismissNotice, onClose, selfTest, onStartSelfTest, onStopSelfTest },
   ref
 ) {
   const [cards, setCards] = useState<ProblemCardItem[]>([])
@@ -294,6 +298,32 @@ export const ProblemIndex = forwardRef<
           </div>
         ) : null}
       </section>
+
+      {cards.length > 0 ? (
+        <section className="fd-pidx-selftest" aria-label="自测">
+          {selfTest ? (
+            <>
+              <span className="fd-pidx-selftest-text">
+                正在自测「{selfTest.title}」，已揭开 {Math.min(selfTest.revealed, selfTest.steps.length)}/{selfTest.steps.length} 步
+              </span>
+              <button type="button" className="fd-pidx-selftest-btn" onClick={onStopSelfTest} title="结束自测，讲解全部恢复显示">
+                结束自测
+              </button>
+            </>
+          ) : selectedCard?.explained ? (
+            <button
+              type="button"
+              className="fd-pidx-selftest-btn fd-pidx-selftest-go"
+              onClick={() => onStartSelfTest(selectedCard.id)}
+              title="遮住这道题里代理写的讲解，自己先做，再一步步揭开对照"
+            >
+              遮住解答自测 {selectedCard.ref}
+            </button>
+          ) : (
+            <p className="fd-pidx-hint">选中一道已讲的题，可以遮住解答自己先做，再一步步揭开对照。</p>
+          )}
+        </section>
+      ) : null}
 
       <div className="fd-pidx-list" role="list" aria-label="题目卡片列表">
         {cards.length === 0 ? (

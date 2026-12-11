@@ -222,3 +222,60 @@ test('applyAuthorFilter: 先全选再切筛选时，被遮住和上锁的元素�
   applyAuthorFilter(api, 'agent', new Map(), 'Fuxi', false)
   assert.equal('appState' in updates[1], false)
 })
+
+test('applyAuthorFilter: pinned 里的元素（自测时还没揭开的讲解）在「全部」筛选下也遮住，和作者筛选叠加', () => {
+  const agent = { customData: { flyingdraws: { author: 'agent', agent: 'Fuxi' } } }
+  const u1 = makeEl('u1')
+  const a1 = makeEl('a1', { ...agent, version: 7 })
+  const a2 = makeEl('a2', agent)
+  const { api, getElements } = makeFakeApi([u1, a1, a2])
+  const hidden: HiddenMap = Object.assign(new Map(), { pinned: new Set(['a1']) })
+
+  applyAuthorFilter(api, 'all', hidden, 'Fuxi', false)
+  const byId = (id: string) => getElements().find((e) => e.id === id)
+  assert.deepEqual([...hidden.keys()], ['a1'])
+  assert.equal(byId('a1')?.opacity, 0)
+  assert.equal(byId('a1')?.locked, true)
+  assert.equal(byId('a1')?.version, 7)
+  assert.equal(byId('a2')?.opacity, 100)
+
+  // 叠加「只看我画的」：a2 被筛选遮住，a1 仍按 pinned 遮着
+  applyAuthorFilter(api, 'user', hidden, 'Fuxi', false)
+  assert.deepEqual([...hidden.keys()].sort(), ['a1', 'a2'])
+  // 只看代理画的：a2 露出来，用户画的 u1 被筛选遮住，a1 仍按 pinned 遮着
+  applyAuthorFilter(api, 'agent', hidden, 'Fuxi', false)
+  assert.deepEqual([...hidden.keys()].sort(), ['a1', 'u1'])
+  assert.equal(byId('a2')?.opacity, 100)
+
+  // 每次应用都会 clear() 遮罩记录，但不会清掉 pinned；揭开（从 pinned 拿掉）后重新应用就恢复原样
+  assert.equal(hidden.pinned?.size, 1)
+  hidden.pinned?.delete('a1')
+  applyAuthorFilter(api, 'all', hidden, 'Fuxi', false)
+  assert.equal(hidden.size, 0)
+  assert.equal(byId('a1')?.opacity, 100)
+  assert.equal(byId('a1')?.locked, false)
+})
+
+test('reconcileHiddenState / masking: 有 pinned 时「全部」筛选也不清遮罩记录，撤销恢复的 pinned 元素要重新遮', async () => {
+  const { masking } = await import('../src/renderer/src/canvas/filters.ts')
+  const agent = { customData: { flyingdraws: { author: 'agent', agent: 'Fuxi' } } }
+  const hidden: HiddenMap = Object.assign(new Map([['a1', { opacity: 100, locked: false }]]), { pinned: new Set(['a1', 'a2']) })
+  assert.equal(masking('all', hidden), true)
+  assert.equal(masking('all', new Map()), false)
+  assert.equal(masking('user', new Map()), true)
+
+  // 遮着的 a1 原样还在：什么都不用做
+  const masked = [makeEl('a1', { ...agent, opacity: 0, locked: true })]
+  assert.deepEqual(reconcileHiddenState(masked, null, hidden, 'all'), { changed: false, needsReapply: false })
+  assert.equal(hidden.size, 1)
+
+  // 撤销把删掉的 pinned 元素 a2 恢复回来：要求重新遮
+  const prev = [makeEl('a2', { ...agent, isDeleted: true })]
+  const curr = [makeEl('a1', { ...agent, opacity: 0, locked: true }), makeEl('a2', { ...agent, isDeleted: false })]
+  assert.deepEqual(reconcileHiddenState(curr, prev, hidden, 'all'), { changed: false, needsReapply: true })
+
+  // pinned 空了以后回到原来的行为：「全部」筛选清掉残留记录
+  hidden.pinned?.clear()
+  assert.deepEqual(reconcileHiddenState(masked, null, hidden, 'all'), { changed: true, needsReapply: false })
+  assert.equal(hidden.size, 0)
+})

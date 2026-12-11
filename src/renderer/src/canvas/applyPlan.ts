@@ -5,7 +5,7 @@ import { AUTO_TEXT_MAX_W, containerWidthFor, exitPoint, polylineMidpoint, type S
 import { frameLayoutStamp, frameMemberIds, isFrameKind, layoutFrameBoxes, type DrawPlan, type PlannedFrameLayout, type PlannedMove, type PlannedReroute } from '../../../shared/canvasPlan'
 import { type Api, type HiddenMap, type AuthorFilter, type SkeletonList, type SceneEl, type Loose, patch } from './types'
 import { unmaskElements, elementBox, snapshot, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, userIsBusy, showElements, AGENT_COLOR, PROPOSAL_OPACITY } from './scene'
-import { extractSeats, isDynamicSeats, applyAuthorFilter } from './filters'
+import { extractSeats, isDynamicSeats, applyAuthorFilter, masking } from './filters'
 
 // 元素在这一批改动里的几何变化。箭头跟随、标签重定位都只看这张表。
 // pureTranslate 为 true 表示形状和大小都没变，只是整体平移了 (dx, dy)；
@@ -777,7 +777,7 @@ export async function applyPlan(
     })
   }
   const filter = getFilter()
-  if (filter !== 'all') {
+  if (masking(filter, hidden)) {
     flushSync(() => {
       api.updateScene({
         elements: nextAll,

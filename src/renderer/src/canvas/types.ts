@@ -10,7 +10,9 @@ export type SceneArgs = Parameters<OnChange>
 
 export type Api = Parameters<NonNullable<ExcalidrawProps['excalidrawAPI']>>[0]
 
-export type HiddenMap = Map<string, { opacity: number; locked: boolean }>
+// 当前在画面上遮住的元素和它们原来的透明度、锁定状态；存盘和截图前按它还原。
+// pinned：不管作者筛选选了什么都要遮住的元素（自测时还没揭开的讲解）。clear() 只清遮罩记录，不清 pinned。
+export type HiddenMap = Map<string, { opacity: number; locked: boolean }> & { pinned?: Set<string> }
 
 export type AuthorFilter = 'all' | 'user' | 'agent' | 'other' | `seat:${string}`
 
