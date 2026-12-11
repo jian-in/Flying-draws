@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { AgentMarkdown } from './AgentMarkdown'
 import { AcpAgentMark, FuxiMark, ResultImage, ReviewBox, RoundChangesView, TelemetryBar, Thinking } from './components/AgentPanelParts'
+import { ProblemQueueBanner } from './components/ProblemQueueBanner'
+import { useProblemQueue, type ProblemQueueHost } from './useProblemQueue'
 import { planDisplay } from './planView'
 import {
   applyAgentDelta,
@@ -20,6 +22,7 @@ import {
   urlOrigin
 } from './agentPanelHelpers'
 import { explainProblemDisplay, explainProblemGoal, explainStepDisplay, explainStepGoal } from '../../shared/mathFollowUp'
+import { gradeStepsDisplay, gradeStepsGoal, type HandwritingTarget } from '../../shared/handwriting'
 import { AGENT_WIDTH_DEFAULT, AGENT_WIDTH_MAX, AGENT_WIDTH_MIN, clampAgentWidth } from './canvas/minimapGeometry'
 import { shouldAutoPlaceResultImage } from '../../shared/lineage'
 import {
@@ -117,6 +120,9 @@ export function AgentPanel({
   selectedFormulas = 0,
   selectedProblem = null,
   prepareProblem,
+  problemQueue,
+  selectedInk = null,
+  prepareGrading,
   onClearSelection,
   traceCapture
 }: {
@@ -135,8 +141,14 @@ export function AgentPanel({
   selectedFormulas?: number
   /** 选中的是一张题图或放着题图的卡片时给出它（title 是卡片标题，题图还没进卡片时为 null），用于「讲这道题」 */
   selectedProblem?: { title: string | null } | null
-  /** 「讲这道题」：必要时把题图包进卡片并选中卡片，取出卡片元素 ID、标题、（多题图时）用户点的那张的位置和只含这张卡片的画布上下文 */
-  prepareProblem?(): Promise<{ frameRef: string; title: string; focus: { id: string; x: number; y: number } | null; capture: AgentCapture }>
+  /** 「讲这道题」：给 targetFrameId 时直接用该卡片（忽略当前选区）；否则按选区，必要时把题图包进卡片并选中卡片 */
+  prepareProblem?(targetFrameId?: string): Promise<{ frameRef: string; title: string; focus: { id: string; x: number; y: number } | null; capture: AgentCapture }>
+  /** 题册目录连讲队列的宿主桥接（读写场景、跳转卡片、同步进度） */
+  problemQueue?: ProblemQueueHost
+  /** 选区里有用户自己手写的笔迹时给出笔数和所在卡片标题，用于「批改这几步」 */
+  selectedInk?: { strokes: number; title: string | null } | null
+  /** 「批改这几步」：取出笔迹的分行坐标、所在卡片和画布上下文（在卡片里时截整张卡片） */
+  prepareGrading?(): Promise<{ target: HandwritingTarget; capture: AgentCapture }>
   onClearSelection?: () => void
   /** 取出选中图片的原图（必要时缩小），连同它的像素尺寸 */
   traceCapture(): Promise<{ imageId: string; width: number; height: number; capture: AgentCapture }>
@@ -277,6 +289,15 @@ export function AgentPanel({
       })
     : null
   const canResume = !isAcp && Boolean(last?.taskId && last.mode !== 'plan' && ['interrupted', 'cancelled', 'failed'].includes(last.status))
+  const queue = useProblemQueue({
+    board,
+    state,
+    taskLocked,
+    antigravity: isAcp && acpPreset === 'antigravity',
+    prepareProblem,
+    host: problemQueue,
+    onSubmitted: () => { updateFollow(true); scrollToBottom() }
+  })
   const resumePrevious = canResume && continuation === 'resume'
   const alertError = error || (state.error && state.error !== last?.error ? state.error : null)
   const telemetry: AgentTelemetry | null = state.telemetry
@@ -543,6 +564,21 @@ export function AgentPanel({
     })
     if (success) { setGoal(''); updateFollow(true); scrollToBottom() }
   }
+  // 选中自己手写的解答：代理逐步判断对错，在右侧一列标 ✓ / ✗，第一处错误在下方给出正确写法。输入框里有字就当成补充说明
+  async function gradeSelectedInk() {
+    if (!selectedInk || !prepareGrading || disabled || !state.vision || taskLocked) return
+    const note = goal
+    const success = await act(async () => {
+      const { target, capture: context } = await prepareGrading()
+      await api.submit({
+        board,
+        goal: gradeStepsGoal(target, note),
+        display: gradeStepsDisplay(note),
+        capture: context, mode: 'direct', resume: false
+      })
+    })
+    if (success) { setGoal(''); updateFollow(true); scrollToBottom() }
+  }
   async function execute() {
     if (disabled || taskLocked) return
     if (await act(() => api.execute(goal.trim()))) { setGoal(''); updateFollow(true); scrollToBottom() }
@@ -794,6 +830,7 @@ export function AgentPanel({
         <div><button disabled={working} onClick={() => setConfirmYolo(false)}>取消</button><button className="fd-agent-stop" disabled={working} onClick={() => void act(() => api.setApprovalMode('full-access')).then(ok => { if (ok) setConfirmYolo(false) })}>开启 YOLO</button></div>
       </div> : null}
       {state.recordsWarning ? <div className="fd-agent-alert fd-agent-small" role="status">{state.recordsWarning}</div> : null}
+      <ProblemQueueBanner snapshot={queue.snapshot} onStop={queue.stop} onDismiss={queue.clearNotice} />
       {settings && isAcp ? (() => {
         const draftSpec = acpPresetSpec(acpDraft.preset)
         const draftDetected = acpDraft.preset === 'custom' ? null : (state.acp?.detectedPresets?.[acpDraft.preset] ?? null)
@@ -1284,6 +1321,10 @@ export function AgentPanel({
                 <span>已选中 {selectedFormulas} 步公式{goal.trim() ? '，输入框里的话会作为追问' : ''}</span>
                 <button disabled={disabled || taskLocked} title={`让 ${seatName} 在旁边把中间过程一步步补出来（每步写依据），确认后才落到画布上`} onClick={() => void explainSelectedSteps()}>{selectedFormulas > 1 ? '追问这几步' : '追问这一步'} ↗</button>
               </div> : null}
+              {selectedInk && !state.setupNeeded ? <div className="fd-agent-trace fd-agent-grade">
+                <span>已选中 {selectedInk.strokes} 笔手写{selectedInk.title ? `（卡片「${selectedInk.title}」）` : ''}{state.vision ? (goal.trim() ? '，输入框里的话会作为补充说明' : '') : '（当前模型不支持看图）'}</span>
+                {prepareGrading ? <button disabled={disabled || !state.vision || taskLocked} title={`让 ${seatName} 逐步判断对错，在右侧标 ✓ / ✗，第一处错误在下方写出正确做法；不改动你的笔迹`} onClick={() => void gradeSelectedInk()}>批改这几步 ↗</button> : null}
+              </div> : null}
               <div className="fd-agent-inputbox">
               <textarea ref={composerRef} aria-label="任务目标" placeholder={readOnlyTask ? '原工作目录已不存在，记录只能查看：请先点上方「开始新任务」' : resumeFailure ? (resumeFailure.reason === 'error' ? '原会话未恢复：请先点上方「重试恢复」或「开始新任务」' : '原会话只能查看：请先点上方「开始新任务」') : last?.status === 'planned' ? '可补充调整，Enter 确认执行，Shift+Enter 换行' : isAcp ? `对 ${acpBrand} 说点什么，或圈出画布再发…（Enter 发送，Shift+Enter 换行）` : '想让 Agent 做什么？（Enter 发送，Shift+Enter 换行）'} value={goal} disabled={state.busy || state.setupNeeded || taskLocked} onChange={e => setGoal(e.target.value)} onKeyDown={e => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return
@@ -1291,7 +1332,7 @@ export function AgentPanel({
               }} rows={3} />
               <div className="fd-agent-actions">
                 {resumePrevious ? <span className="fd-agent-small">沿用原任务的目标与预算</span> : <label className="fd-agent-check" title={planSupported ? undefined : `${acpBrand} 没有提供规划模式，只能直接执行`}><input type="checkbox" checked={planFirst && planSupported} disabled={disabled || !planSupported} onChange={e => setPlanFirst(e.target.checked)} />先拟计划</label>}
-                {state.busy ? <button className="fd-agent-stop" disabled={working} onClick={() => void act(() => api.cancel())}>停止</button>
+                {state.busy ? <button className="fd-agent-stop" disabled={working} onClick={() => { queue.notifyUserCancel(); void act(() => api.cancel()) }}>停止</button>
                   : last?.status === 'planned' ? <button className="fd-agent-primary" disabled={disabled || taskLocked} onClick={() => void execute()}>确认并执行 ↗</button>
                     : <button className="fd-agent-primary" disabled={disabled || state.setupNeeded || !goal.trim() || taskLocked} onClick={() => void send()}>{resumePrevious ? '继续原任务' : planFirst && planSupported ? '拟定计划' : '开始执行'} ↗</button>}
               </div>

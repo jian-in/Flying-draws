@@ -89,6 +89,37 @@ test('卡片按批次堆放节点、文字和公式，实际扩框会推开右�
   assert.equal(canvas.scene().find((el) => el.type === 'text' && el.containerId === draw.nodes[0].elementId)?.frameId, 'a')
 })
 
+test('批注扩宽卡片时，只推开错行的右邻，题卡和原笔迹留在原处', async () => {
+  const initial: SceneElement[] = [
+    frame('paper', 100, 100, 300, 180), frame('neighbor', 480, 20, 200, 300), frame('next', 760, 20, 200, 300),
+    { id: 'ink', type: 'freedraw', frameId: 'paper', x: 130, y: 145, width: 256, height: 60, points: [[0, 0], [256, 60]] },
+    child('neighbor', 504, 60), child('next', 784, 60)
+  ]
+  const canvas = fakeCanvas(initial)
+  const draw = plan([{ op: 'add_image', frame: 'id:paper', x: 410, y: 196, source: { ...imageSource, w: 220, h: 36 } }], initial)
+  assert.ok(draw.frameLayout?.affectedRefs.includes('neighbor-text'))
+  assert.ok(!draw.frameLayout?.affectedRefs.includes('ink'))
+  await canvas.run(draw)
+  assert.deepEqual([canvas.find('paper').x, canvas.find('paper').y, canvas.find('paper').width], [100, 100, 554])
+  assert.deepEqual([canvas.find('ink').x, canvas.find('ink').y], [130, 145])
+  assert.deepEqual([canvas.find('neighbor').x, canvas.find('neighbor').y, canvas.find('neighbor-text').x], [734, 20, 758])
+  assert.deepEqual([canvas.find('next').x, canvas.find('next').y, canvas.find('next-text').x], [1014, 20, 1038])
+})
+
+test('讲题向下续写时，题面和原笔迹不动，整行下邻往下让位', async () => {
+  const initial = [
+    frame('problem', 100, 100, 300, 180), frame('below', 100, 360, 300, 180), frame('aside', 480, 360, 300, 180),
+    child('problem', 124, 200), child('below', 124, 384), child('aside', 504, 384)
+  ]
+  const canvas = fakeCanvas(initial)
+  const draw = plan([{ op: 'add_image', frame: 'id:problem', source: { ...imageSource, h: 150 } }], initial)
+  assert.equal(draw.images![0].y, 239)
+  await canvas.run(draw)
+  assert.deepEqual([canvas.find('problem').x, canvas.find('problem').y, canvas.find('problem').height], [100, 100, 313])
+  assert.equal(canvas.find('problem-text').y, 200)
+  assert.deepEqual([canvas.find('below').y, canvas.find('aside').y, canvas.find('below-text').y], [493, 493, 517])
+})
+
 test('规划后有人往卡片添加成员时，页面拒绝使用过期的位置写入', async () => {
   const draft = plan([{ op: 'add_image', frame: 'F1', source: imageSource }], [frame('a')])
   const canvas = fakeCanvas([frame('a'), child('a')])

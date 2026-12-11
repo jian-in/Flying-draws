@@ -2,11 +2,15 @@
 // 桥接在发给画布前把它展开成一串 add_math，画布服务不认识这个 op。
 // 每步各是一张公式图，用户可以单独选中某一步追问；以关系符开头的续行（「= …」）
 // 前面垫一段和第一步左边等宽的 \phantom，左对齐摆放时等号就落在同一列。
+import { checkDerivation, type EqualityMismatch } from './derivationCheck.js'
 
 export const MAX_DERIVATION_STEPS = 40
 export const MAX_WHY_LENGTH = 60
 export const WHY_COLOR = '#868e96'
 const DEFAULT_STEP_GAP = 10
+// 公式的大小上限与主进程 imageOps 一致，附加标记也必须装得下。
+const MAX_MATH_LATEX_LENGTH = 4000
+export const DERIVATION_WARNING_SUFFIX = '\\qquad\\textcolor{#e03131}{\\small\\text{（验算存疑）}}'
 
 export interface DerivationStep {
   latex: string
@@ -76,6 +80,7 @@ export function whyToLatex(why: string): string {
 }
 
 type Op = { op: string } & Record<string, unknown>
+type DerivationWarning = EqualityMismatch & { step: number; key: string; chain: readonly string[] }
 
 const PLACE_KEYS = ['near', 'side', 'gap', 'x', 'y'] as const
 
@@ -83,8 +88,9 @@ const PLACE_KEYS = ['near', 'side', 'gap', 'x', 'y'] as const
  * 把 ops 里的 add_derivation 展开成 add_math。其余 op 原样保留、顺序不变。
  * 返回 error 时整批都不画。
  */
-export function expandDerivations<T extends { op: string }>(ops: readonly T[]): { ops: T[] } | { error: string } {
+export function expandDerivations<T extends { op: string }>(ops: readonly T[]): { ops: T[]; warnings: DerivationWarning[] } | { error: string } {
   const out: T[] = []
+  const warnings: DerivationWarning[] = []
   const usedIds = new Set<string>()
   for (const op of ops) {
     const id = (op as unknown as Op).id
@@ -104,6 +110,8 @@ export function expandDerivations<T extends { op: string }>(ops: readonly T[]): 
     const baseId = typeof op.id === 'string' && op.id.trim() ? op.id.trim() : `d${i + 1}`
     const align = op.align !== false
     const lhs = align ? leftOfFirstEquals(String(steps[0]?.latex ?? '').trim()) : null
+    const mismatches = checkDerivation(steps)
+    const chain: string[] = []
     let prevId = ''
     for (let k = 0; k < steps.length; k++) {
       const step = steps[k]
@@ -123,8 +131,13 @@ export function expandDerivations<T extends { op: string }>(ops: readonly T[]): 
       const stepId = typeof step.id === 'string' && step.id.trim() ? step.id.trim() : `${baseId}_${k + 1}`
       if (usedIds.has(stepId)) return { error: `ops[${i}].steps[${k}]: id "${stepId}" is already used in this call.` }
       usedIds.add(stepId)
+      chain.push(stepId)
       const aligned = k > 0 && lhs && LEADING_RELATION.test(latex) ? `\\phantom{${lhs}}${latex}` : latex
-      const math: Op = { op: 'add_math', id: stepId, latex: `${aligned}${why ? whyToLatex(why) : ''}` }
+      const formula = `${aligned}${why ? whyToLatex(why) : ''}`
+      const mismatch = mismatches.get(k)
+      const marked = mismatch && formula.length + DERIVATION_WARNING_SUFFIX.length <= MAX_MATH_LATEX_LENGTH
+      if (marked) warnings.push({ ...mismatch, step: k + 1, key: stepId, chain })
+      const math: Op = { op: 'add_math', id: stepId, latex: marked ? formula + DERIVATION_WARNING_SUFFIX : formula }
       if (op.font_size !== undefined) math.font_size = op.font_size
       if (op.color !== undefined) math.color = op.color
       // 第一步用调用方给的落点；后面每步贴在上一步正下方，左边对齐
@@ -144,5 +157,40 @@ export function expandDerivations<T extends { op: string }>(ops: readonly T[]): 
       prevId = stepId
     }
   }
-  return { ops: out }
+  return { ops: out, warnings }
+}
+
+export function formatDerivationWarnings(warnings: readonly DerivationWarning[], newImages: unknown, proposed: boolean): string {
+  if (!warnings.length) return ''
+  const images = new Map<string, { id?: string | null; ref?: string }>()
+  if (Array.isArray(newImages)) {
+    for (const img of newImages) if (typeof img?.key === 'string') images.set(img.key, img)
+  }
+  const display = (value: number): string => String(Number(value.toPrecision(7)))
+  const rows = warnings.map(({ step, key, values, left, right }) => {
+    const img = images.get(key)
+    const ids = [img?.id, img?.ref ? `element ID ${img.ref}` : ''].filter(Boolean)
+    const sample = Object.entries(values).map(([name, value]) => `${name}=${value}`).join(', ')
+    return `Step ${step} (${[key, ...ids].join(', ')}): ${sample ? `at ${sample}` : 'for these constants'}, left ≈ ${display(left)}, right ≈ ${display(right)}.`
+  })
+  const heading = `\nNumerical check flagged possible mismatches. Recheck these steps and their assumptions.\n${rows.join('\n')}`
+  if (proposed) return `${heading}\nIf a step is wrong, ask the user to reject this proposal, then propose the corrected derivation with add_derivation.`
+
+  // 每条推导从最早的错步开始重写一次，免得删过以后再用已经换号的 I 编号。
+  const firstWarnings = new Map<readonly string[], DerivationWarning>()
+  for (const warning of warnings) if (!firstWarnings.has(warning.chain)) firstWarnings.set(warning.chain, warning)
+  const repairs = [...firstWarnings.values()].map(({ step, chain }) => {
+    const affected = chain.slice(step - 1).map((key) => images.get(key))
+    const ids = affected.map((img) => img?.id ?? img?.ref)
+    const previousImage = images.get(chain[step - 2])
+    const anchor = previousImage?.ref ?? previousImage?.id
+    const targets = ids.every((id) => id !== undefined && id !== null)
+      ? ids.join(', ')
+      : 'the affected step images after identifying them with canvas_read'
+    const placement = step === 1 ? 'at the original position' :
+      anchor ? `from the last correct expression with near: ${JSON.stringify(anchor)} and side: "below"` :
+        'from the last correct expression, using its image ID as near and side: "below"'
+    return `If step ${step} is wrong, use delete_image on ${targets} in one canvas_draw with the current base_version. Then use add_derivation ${placement}. Reuse the original frame if applicable.`
+  })
+  return `${heading}\n${repairs.join('\n')}`
 }

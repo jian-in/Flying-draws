@@ -1,0 +1,372 @@
+/* 题册目录侧栏：沿用 Flying draws 的暖色纸面、墨线边框与浅/深色主题变量。 */
+
+.fd-pidx {
+  --fd-pidx-hair: color-mix(in srgb, var(--fd-border) 16%, transparent);
+  --fd-pidx-hair-strong: color-mix(in srgb, var(--fd-border) 34%, transparent);
+  --fd-pidx-tint: color-mix(in srgb, var(--fd-ink) 5%, transparent);
+  --fd-pidx-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  position: relative;
+  width: 268px;
+  flex: 0 0 268px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: var(--fd-line) solid var(--fd-border);
+  background: var(--fd-paper);
+  color: var(--fd-text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  box-sizing: border-box;
+  z-index: 5;
+  user-select: none;
+}
+.fd-pidx *, .fd-pidx *::before, .fd-pidx *::after { box-sizing: border-box; }
+
+@media (max-width: 860px) {
+  .fd-pidx {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    max-width: 85vw;
+    box-shadow: 4px 0 0 color-mix(in srgb, var(--fd-ink) 18%, transparent);
+  }
+}
+
+/* 顶部标题栏 */
+.fd-pidx-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 10px 10px 14px;
+  border-bottom: 1px solid var(--fd-pidx-hair);
+}
+.fd-pidx-title-wrap { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.fd-pidx-icon { width: 16px; height: 16px; flex: none; color: var(--fd-agent); }
+.fd-pidx-head h2 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -0.01em; }
+.fd-pidx-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--fd-pidx-hair-strong);
+  background: var(--fd-surface);
+  color: var(--fd-muted);
+  font-family: var(--fd-pidx-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.fd-pidx-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fd-muted);
+  font-size: 19px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+}
+.fd-pidx-close:hover { background: var(--fd-pidx-tint); color: var(--fd-text); }
+
+.fd-pidx-close:focus-visible,
+.fd-pidx-start:focus-visible,
+.fd-pidx-stop:focus-visible,
+.fd-pidx-row:focus-visible,
+.fd-pidx-stepper button:focus-visible,
+.fd-pidx-stepper input:focus-visible,
+.fd-pidx-notice-close:focus-visible {
+  outline: 2px solid var(--fd-agent);
+  outline-offset: 1px;
+}
+
+/* 连着讲操作卡片 */
+.fd-pidx-queue {
+  flex: none;
+  margin: 10px 10px 8px;
+  padding: 10px;
+  border: 1px solid var(--fd-pidx-hair-strong);
+  border-radius: 10px;
+  background: var(--fd-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fd-pidx-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fd-pidx-label { font-size: 12px; color: var(--fd-muted); }
+
+.fd-pidx-stepper {
+  display: inline-flex;
+  align-items: stretch;
+  height: 26px;
+  border: 1px solid var(--fd-pidx-hair-strong);
+  border-radius: 7px;
+  background: var(--fd-paper);
+  overflow: hidden;
+}
+.fd-pidx-stepper button {
+  width: 26px;
+  border: 0;
+  background: transparent;
+  color: var(--fd-text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+}
+.fd-pidx-stepper button:hover:enabled { background: var(--fd-surface-hover); }
+.fd-pidx-stepper button:disabled { opacity: 0.38; cursor: default; }
+.fd-pidx-stepper input {
+  width: 34px;
+  border: 0;
+  border-inline: 1px solid var(--fd-pidx-hair);
+  background: transparent;
+  color: var(--fd-text);
+  font-family: var(--fd-pidx-mono);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  padding: 0;
+  -moz-appearance: textfield;
+}
+.fd-pidx-stepper input::-webkit-outer-spin-button,
+.fd-pidx-stepper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+.fd-pidx-start {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: var(--fd-line) solid var(--fd-border);
+  border-radius: 7px;
+  background: var(--fd-primary);
+  color: var(--fd-on-primary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  box-shadow: 2px 2px 0 var(--fd-ink);
+  transition: transform 0.08s, box-shadow 0.08s, background-color 0.12s;
+}
+.fd-pidx-start:hover:enabled { background: var(--fd-primary-hover); }
+.fd-pidx-start:active:enabled { transform: translate(2px, 2px); box-shadow: none; }
+.fd-pidx-start:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
+
+.fd-pidx-hint { margin: 0; font-size: 11px; line-height: 1.45; color: var(--fd-muted); }
+.fd-pidx-hint-warn { color: var(--fd-warn); }
+
+/* 连讲运行态 */
+.fd-pidx-running-box { display: flex; flex-direction: column; gap: 7px; }
+.fd-pidx-running-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.fd-pidx-running-label {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--fd-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fd-pidx-pulse {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--fd-warn);
+  animation: fd-pidx-breathe 1.3s ease-in-out infinite;
+}
+@keyframes fd-pidx-breathe { 50% { opacity: 0.32; } }
+@media (prefers-reduced-motion: reduce) { .fd-pidx-pulse { animation: none; } }
+
+.fd-pidx-progress-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--fd-pidx-tint);
+  overflow: hidden;
+  border: 1px solid var(--fd-pidx-hair);
+}
+.fd-pidx-progress-fill { height: 100%; border-radius: 999px; background: var(--fd-ok); transition: width 0.25s ease; }
+.fd-pidx-running-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fd-pidx-meta { font-size: 11px; color: var(--fd-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.fd-pidx-stop {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--fd-danger);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fd-danger);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fd-pidx-stop:hover { background: var(--fd-danger-hover); }
+
+/* 停止原因 / 完成提示 */
+.fd-pidx-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--fd-pidx-hair-strong);
+  font-size: 11.5px;
+  line-height: 1.45;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.fd-pidx-notice-done {
+  border-color: color-mix(in srgb, var(--fd-ok) 55%, transparent);
+  background: color-mix(in srgb, var(--fd-ok) 12%, var(--fd-paper));
+  color: var(--fd-text);
+}
+.fd-pidx-notice-stopped {
+  border-color: color-mix(in srgb, var(--fd-warn) 60%, transparent);
+  background: color-mix(in srgb, var(--fd-warn) 12%, var(--fd-paper));
+  color: var(--fd-text);
+}
+.fd-pidx-notice-close {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fd-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+}
+.fd-pidx-notice-close:hover { background: var(--fd-pidx-tint); color: var(--fd-text); }
+
+/* 题目卡片列表 */
+.fd-pidx-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 2px 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fd-pidx-empty {
+  margin: 18px 4px;
+  padding: 16px 12px;
+  border: 1px dashed var(--fd-pidx-hair-strong);
+  border-radius: 10px;
+  text-align: center;
+}
+.fd-pidx-empty-title { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--fd-text); }
+.fd-pidx-empty-desc { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--fd-muted); }
+
+.fd-pidx-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--fd-surface);
+  color: var(--fd-text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.1s, border-color 0.1s;
+}
+.fd-pidx-row:hover { background: var(--fd-surface-hover); border-color: var(--fd-pidx-hair-strong); }
+.fd-pidx-row.is-selected {
+  border-color: var(--fd-border);
+  background: color-mix(in srgb, var(--fd-primary) 26%, var(--fd-surface));
+  box-shadow: 1.5px 1.5px 0 var(--fd-ink);
+}
+.fd-pidx-row.is-running {
+  border-color: var(--fd-warn);
+  background: color-mix(in srgb, var(--fd-warn) 15%, var(--fd-surface));
+}
+
+.fd-pidx-mark {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1.4px solid var(--fd-pidx-hair-strong);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: transparent;
+}
+.fd-pidx-row.is-explained .fd-pidx-mark {
+  border-color: var(--fd-ok);
+  background: color-mix(in srgb, var(--fd-ok) 18%, transparent);
+  color: var(--fd-ok);
+}
+.fd-pidx-row.is-running .fd-pidx-mark {
+  border-color: var(--fd-warn);
+  background: color-mix(in srgb, var(--fd-warn) 18%, transparent);
+  color: var(--fd-warn);
+  font-size: 8px;
+}
+
+.fd-pidx-ref {
+  flex: none;
+  min-width: 26px;
+  font-family: var(--fd-pidx-mono);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--fd-agent);
+}
+.fd-pidx-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.fd-pidx-row.is-explained .fd-pidx-name { color: color-mix(in srgb, var(--fd-text) 82%, var(--fd-muted)); }
+
+.fd-pidx-badge {
+  flex: none;
+  font-size: 10.5px;
+  line-height: 1.3;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--fd-muted);
+  background: var(--fd-pidx-tint);
+}
+.fd-pidx-badge.is-explained {
+  color: var(--fd-ok);
+  background: color-mix(in srgb, var(--fd-ok) 14%, transparent);
+  font-weight: 600;
+}
+.fd-pidx-badge.is-running {
+  color: var(--fd-warn);
+  background: color-mix(in srgb, var(--fd-warn) 18%, transparent);
+  font-weight: 650;
+}
+
+/* 深色模式阴影与选中对比微调 */
+:root[data-fd-theme='dark'] .fd-pidx-start { box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.55); }
+:root[data-fd-theme='dark'] .fd-pidx-row.is-selected {
+  background: color-mix(in srgb, var(--fd-primary) 18%, var(--fd-surface));
+  box-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.55);
+}

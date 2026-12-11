@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { CaptureUpdateAction, convertToExcalidrawElements, Excalidraw, loadFromBlob, MainMenu, newElementWith, serializeAsJSON, useHandleLibrary } from '@excalidraw/excalidraw'
 import { displaySizeForImage, planImageLineage, type LineageCanvasElement } from '../../shared/lineage'
@@ -6,9 +6,14 @@ import type { DrawPlan, MathRenderRequest, PendingChanges } from '../../shared/c
 import { StrokeWidthSlider } from './StrokeWidthSlider'
 import { AgentPanel } from './AgentPanel'
 import { CanvasMinimap, type CanvasMinimapHandle } from './CanvasMinimap'
+import { ProblemIndex, type ProblemIndexHandle } from './components/ProblemIndex'
+import { selectedFrameIdOf, type ProblemSceneElement } from './problemCards'
+import { IDLE_PROBLEM_QUEUE_SNAPSHOT, type ProblemQueueSnapshot } from './problemQueue'
+import type { ProblemQueueControl, ProblemQueueHost } from './useProblemQueue'
 import { Banner, BoardNameModal, ConfirmModal, MoreMenu, StatusText, type MenuItem, type SaveStatus as Status } from './components/CanvasChrome'
 import { AGENT_SEAT } from '../../shared/agent'
 import { isFormulaElement, problemTarget } from '../../shared/mathFollowUp'
+import { handwritingTarget, inkSelection } from '../../shared/handwriting'
 import { frameMemberIds } from '../../shared/canvasPlan'
 import { annotationsOn, uniqueFrameTitle, wrapInFrame } from './canvas/frameInsert'
 import { LIBRARY_CALLBACK_URL } from '../../shared/library'
@@ -50,6 +55,10 @@ const revealCanvas = (): void => {
 
 export default function App() {
   const [agentOpen, setAgentOpen] = useState(false)
+  const [problemIndexOpen, setProblemIndexOpen] = useState(false)
+  const problemIndexRef = useRef<ProblemIndexHandle>(null)
+  const problemQueueControlRef = useRef<ProblemQueueControl | null>(null)
+  const [problemQueueView, setProblemQueueView] = useState<ProblemQueueSnapshot>(IDLE_PROBLEM_QUEUE_SNAPSHOT)
   const minimapRef = useRef<CanvasMinimapHandle>(null)
   const [selectedImage, setSelectedImage] = useState<string | null>(null)
   const selectedImageRef = useRef<string | null>(null)
@@ -59,6 +68,8 @@ export default function App() {
   const selectedFormulasRef = useRef(0)
   const [selectedProblem, setSelectedProblem] = useState<ReturnType<typeof problemTarget>>(null)
   const selectedProblemKeyRef = useRef('')
+  const [selectedInk, setSelectedInk] = useState<{ strokes: number; title: string | null } | null>(null)
+  const selectedInkKeyRef = useRef('')
   const [deferredDraw, setDeferredDraw] = useState<{ agent: string | null; editingText: boolean } | null>(null)
   const prevElementsRef = useRef<unknown>(null)
   const prevSelectedIdsRef = useRef<unknown>(null)
@@ -175,6 +186,30 @@ export default function App() {
   const proposalDecisionCacheRef = useRef(new ProposalDecisionCache<Awaited<ReturnType<typeof snapshot>>>())
   const apiRef = useRef<Api | null>(null)
   apiRef.current = api
+  const problemQueueHost = useMemo<ProblemQueueHost>(
+    () => ({
+      controlRef: problemQueueControlRef,
+      onSnapshot: setProblemQueueView,
+      getElements: () => (apiRef.current?.getSceneElements() ?? []) as unknown as readonly ProblemSceneElement[],
+      getSelectedFrameId: () => {
+        const current = apiRef.current
+        if (!current) return null
+        const chosen = current.getAppState().selectedElementIds
+        return selectedFrameIdOf(
+          current.getSceneElements() as unknown as readonly ProblemSceneElement[],
+          Object.keys(chosen).filter((id) => chosen[id])
+        )
+      },
+      focusFrame: (frameId: string) => {
+        const current = apiRef.current
+        if (!current) return
+        const frame = current.getSceneElements().find((el) => !el.isDeleted && el.id === frameId)
+        if (frame) current.scrollToContent([frame], { fitToViewport: true, viewportZoomFactor: 0.82, animate: true })
+      },
+      onOpenAgent: () => setAgentOpen(true)
+    }),
+    []
+  )
   useEffect(() => {
     proposalDecisionCacheRef.current.prune(hub.pending.map((p) => p.id))
   }, [hub.pending])
@@ -298,6 +333,7 @@ export default function App() {
       }
       currentApi.history.clear()
       minimapRef.current?.scheduleDraw()
+      problemIndexRef.current?.scheduleRefresh()
       setBoardInfo({ board: res.board, title: res.title })
       if (res.boards) setBoards(res.boards)
       else void window.flyingdraws.listBoards().then((list) => setBoards(list.boards)).catch(() => undefined)
@@ -592,6 +628,13 @@ export default function App() {
           selectedProblemKeyRef.current = problemKey
           setSelectedProblem(problem)
         }
+        // 选中了自己手写的笔迹：面板据此显示「批改这几步」
+        const ink = picked.length ? inkSelection(elements, picked) : null
+        const inkKey = ink ? `${ink.strokes}|${ink.title ?? ''}` : ''
+        if (inkKey !== selectedInkKeyRef.current) {
+          selectedInkKeyRef.current = inkKey
+          setSelectedInk(ink)
+        }
       }
       if (suppressAutoSaveRef.current) return
 
@@ -616,6 +659,7 @@ export default function App() {
       }
       latest.current = [elements, appState, files]
       minimapRef.current?.scheduleDraw()
+      problemIndexRef.current?.scheduleRefresh()
       // 只换了背景色、开关了网格：元素版本不变，下面那条路径认不出来，单独排一次保存
       const prefs = scenePrefsKey(appState)
       if (lastSavedPrefs.current === null) lastSavedPrefs.current = prefs
@@ -699,8 +743,8 @@ export default function App() {
       try {
         if (!current) throw new Error('canvas is not ready')
         if (method === 'snapshot') {
-          const withImage = Boolean((params as { image?: boolean })?.image)
-          const snap = await snapshot(current, withImage, hiddenStateRef.current)
+          const options = params as { image?: boolean; imageScope?: Parameters<typeof snapshot>[5] } | null
+          const snap = await snapshot(current, Boolean(options?.image), hiddenStateRef.current, false, undefined, options?.imageScope)
           window.flyingdraws.rpcReply(id, { ...snap, board: boardIdRef.current ?? undefined })
         } else if (method === 'applyPlan') {
           const { plan, proposalId, agent, seat, color } = params as {
@@ -1079,6 +1123,7 @@ export default function App() {
               { label: '重命名', title: '重命名当前画板', disabled: switchingBoard, onSelect: () => setRenaming(true) },
               { label: '立即保存', title: '立即把当前画布写入文件', onSelect: () => void save(true) },
               { label: '导入 PDF…', title: '从 PDF 框选题目并去白底放到画布', disabled: switchingBoard || viewMode, onSelect: openPdfFile },
+              { label: '题册', title: problemIndexOpen ? '收起题册目录与连讲面板' : '打开当前画板的题册目录与连讲面板', disabled: switchingBoard, onSelect: () => setProblemIndexOpen((value) => !value) },
               {
                 label: '打开文件位置',
                 title: '在资源管理器中显示画板文件',
@@ -1149,6 +1194,17 @@ export default function App() {
         </div>
       </div>
       <div className="fd-workspace">
+      <ProblemIndex
+        ref={problemIndexRef}
+        open={problemIndexOpen}
+        board={boardInfo.board}
+        api={api}
+        queue={problemQueueView}
+        onStartQueue={(count) => problemQueueControlRef.current?.start(count)}
+        onStopQueue={() => problemQueueControlRef.current?.stop()}
+        onDismissNotice={() => problemQueueControlRef.current?.clearNotice()}
+        onClose={() => setProblemIndexOpen(false)}
+      />
       <div onDropCapture={onCanvasDropCapture} className={`fd-canvas${request || composing || hub.agentWaiting || hub.handoff || hub.inbox > 0 || deferredDraw ? ' fd-has-notice' : ''}`}>
       <Excalidraw
         excalidrawAPI={setApi}
@@ -1334,13 +1390,17 @@ export default function App() {
         selectedCount={selectedCount}
         selectedFormulas={selectedFormulas}
         selectedProblem={selectedProblem}
-        prepareProblem={async () => {
+        prepareProblem={async (targetFrameId?: string) => {
           const current = apiRef.current
           const targetBoard = boardIdRef.current
+          const targetEpoch = sceneEpoch.current
           if (!current) throw new Error('画布还没准备好')
           const chosen = current.getAppState().selectedElementIds
-          const target = problemTarget(current.getSceneElements(), Object.keys(chosen).filter((id) => chosen[id]))
-          if (!target) throw new Error('先在画布上选中一张题图，或一张放着题图的卡片')
+          const pickedIds = targetFrameId ? [targetFrameId] : Object.keys(chosen).filter((id) => chosen[id])
+          const target = problemTarget(current.getSceneElements(), pickedIds)
+          if (!target) {
+            throw new Error(targetFrameId ? '题目卡片已被删除或已无题图' : '先在画布上选中一张题图，或一张放着题图的卡片')
+          }
           // 题图还没在卡片里就原地包一张，压在题图上的圈和批注一起进卡片。代理按卡片的元素 ID 找它，不靠标题
           let { frameId } = target
           let title = target.title?.trim() || '未命名卡片'
@@ -1352,16 +1412,37 @@ export default function App() {
             current.updateScene({ elements: wrapInFrame(all, members, frameId, title), captureUpdate: CaptureUpdateAction.IMMEDIATELY })
           }
           current.updateScene({ appState: { selectedElementIds: { [frameId]: true } }, captureUpdate: CaptureUpdateAction.NEVER })
-          if (apiRef.current !== current || boardIdRef.current !== targetBoard) throw new Error('画板已切换，请重新选择题目')
+          if (apiRef.current !== current || boardIdRef.current !== targetBoard || sceneEpoch.current !== targetEpoch) throw new Error('画板已切换，请重新选择题目')
           const live = current.getSceneElements()
           const members = frameMemberIds(live, frameId)
           // 卡片里有好几张题图、用户点的是其中一张：告诉代理是哪张（canvas_read 按左上角坐标列图片）
           const problemImages = live.filter((el) => el.frameId === frameId && el.type === 'image' && !isFormulaElement(el))
           const picked = target.pickedImage && problemImages.length > 1 ? live.find((el) => el.id === target.imageId) : undefined
           const snap = await snapshot(current, true, hiddenStateRef.current, true, new Set([frameId, ...members]))
+          if (apiRef.current !== current || boardIdRef.current !== targetBoard || sceneEpoch.current !== targetEpoch) throw new Error('画板已切换，请重新选择题目')
           return {
             frameRef: frameId, title, focus: picked ? { id: picked.id, x: picked.x, y: picked.y } : null,
             capture: { sceneJson: snap.sceneJson, pngBase64: snap.pngBase64, selectedIds: picked ? [frameId, picked.id] : [frameId] }
+          }
+        }}
+        problemQueue={problemQueueHost}
+        selectedInk={selectedInk}
+        prepareGrading={async () => {
+          const current = apiRef.current
+          const targetBoard = boardIdRef.current
+          const targetEpoch = sceneEpoch.current
+          if (!current) throw new Error('画布还没准备好')
+          const chosen = current.getAppState().selectedElementIds
+          const target = handwritingTarget(current.getSceneElements(), Object.keys(chosen).filter((id) => chosen[id]))
+          if (!target) throw new Error('先在画布上选中自己手写的解答')
+          // 截图和画布上下文只带要批改的笔迹：在卡片里时是整张卡片去掉没选中的手写，不在卡片里时是笔迹和压在底下的图片
+          const snap = await snapshot(current, true, hiddenStateRef.current, true, new Set(target.contextIds))
+          if (apiRef.current !== current || boardIdRef.current !== targetBoard || sceneEpoch.current !== targetEpoch) {
+            throw new Error('画板已切换，请重新选择笔迹')
+          }
+          return {
+            target,
+            capture: { sceneJson: snap.sceneJson, pngBase64: snap.pngBase64, selectedIds: target.frameId ? [target.frameId] : target.ids }
           }
         }}
         placedImageIds={placedResultIds}

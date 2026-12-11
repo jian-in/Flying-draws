@@ -1,0 +1,97 @@
+/* AgentPanel 顶部一行连讲进度 / 停止提示条：复用 --fd-* 浅/深色主题变量。 */
+
+.fd-agent-queue-bar {
+  flex: none;
+  margin: 0 12px 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--fd-hair-strong, var(--fd-border));
+  background: var(--fd-surface);
+  color: var(--fd-text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.fd-agent-queue-active {
+  border-color: var(--fd-warn);
+  background: color-mix(in srgb, var(--fd-warn) 13%, var(--fd-surface));
+}
+
+.fd-agent-queue-done {
+  border-color: color-mix(in srgb, var(--fd-ok) 55%, transparent);
+  background: color-mix(in srgb, var(--fd-ok) 11%, var(--fd-surface));
+}
+
+.fd-agent-queue-stopped {
+  border-color: color-mix(in srgb, var(--fd-warn) 60%, transparent);
+  background: color-mix(in srgb, var(--fd-warn) 11%, var(--fd-surface));
+}
+
+.fd-agent-queue-pulse {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--fd-warn);
+  animation: fd-agent-queue-breathe 1.3s ease-in-out infinite;
+}
+
+@keyframes fd-agent-queue-breathe {
+  50% { opacity: 0.32; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-agent-queue-pulse { animation: none; }
+}
+
+.fd-agent-queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fd-agent-queue-active .fd-agent-queue-text {
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.fd-agent .fd-agent-queue-stop {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 20px;
+  border: 1px solid var(--fd-danger);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fd-danger);
+  font-weight: 600;
+}
+
+.fd-agent .fd-agent-queue-stop:hover:enabled {
+  background: var(--fd-danger-hover);
+  outline: none;
+}
+
+.fd-agent .fd-agent-queue-dismiss {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fd-muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.fd-agent .fd-agent-queue-dismiss:hover:enabled {
+  background: var(--fd-tint);
+  color: var(--fd-text);
+  outline: none;
+}

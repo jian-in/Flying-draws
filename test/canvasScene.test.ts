@@ -1,4 +1,4 @@
-import { beforeEach, test } from 'node:test'
+import { beforeEach, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { getExcalidrawStub, resetExcalidrawStub } from './helpers/excalidrawStub.ts'
 import type { Api, HiddenMap, SceneEl } from '../src/renderer/src/canvas/types.ts'
@@ -87,7 +87,7 @@ test('visibleArea / elementBox / boxesOverlap: 处理负宽高、points 折线�
   assert.equal(boxesOverlap({ x: 0, y: 0, w: 10, h: 10 }, { x: 12, y: 0, w: 10, h: 10 }, 5), true)
 })
 
-test('snapshot: selectionOnly 自动带上绑定端点与压在底下的底图，并支持 PNG 自适应重试', async (t) => {
+function mockFileReader(t: TestContext): void {
   const prevFileReader = (globalThis as { FileReader?: unknown }).FileReader
   class MockFileReader {
     result: string | null = null
@@ -104,7 +104,10 @@ test('snapshot: selectionOnly 自动带上绑定端点与压在底下的底图�
   t.after(() => {
     ;(globalThis as { FileReader?: unknown }).FileReader = prevFileReader
   })
+}
 
+test('snapshot: selectionOnly 自动带上绑定端点与压在底下的底图，并支持 PNG 自适应重试', async (t) => {
+  mockFileReader(t)
   const stub = getExcalidrawStub()
   const exportSizes: number[] = []
   let exportAttempt = 0
@@ -160,6 +163,66 @@ test('snapshot: selectionOnly 自动带上绑定端点与压在底下的底图�
   const onlyIds = (JSON.parse(onlySnap.sceneJson) as { elements: SceneEl[] }).elements.map((e) => e.id)
   assert.deepEqual(onlyIds, ['nA'])
   assert.equal(onlySnap.pngBase64, null)
+})
+
+test('snapshot: 按卡片读取时 PNG 只用该卡成员，序列化与编号仍用整板', async (t) => {
+  mockFileReader(t)
+  const elements = [
+    makeEl('F2', { type: 'frame', name: '左卡', width: 300, height: 200 }),
+    makeEl('right', { type: 'frame', name: '右卡', x: 400, width: 300, height: 200 }),
+    makeEl('ink', { type: 'freedraw', frameId: 'F2', opacity: 0, locked: true }),
+    makeEl('arrow', { type: 'arrow', frameId: 'F2', endBinding: { elementId: 'right-note' } }),
+    makeEl('arrow-label', { type: 'text', containerId: 'arrow' }),
+    makeEl('right-note', { frameId: 'right', x: 420, opacity: 0, locked: true }),
+    makeEl('loose', { x: 30, y: 30 })
+  ]
+  const hidden: HiddenMap = new Map([
+    ['ink', { opacity: 80, locked: false }], ['right-note', { opacity: 90, locked: false }]
+  ])
+  const api = {
+    getSceneElements: () => elements,
+    getAppState: () => ({ selectedElementIds: {}, width: 1200, height: 800, exportEmbedScene: true }),
+    getFiles: () => ({})
+  } as unknown as Api
+  const exports: { elements: SceneEl[]; exportingFrame?: SceneEl; embed?: boolean }[] = []
+  getExcalidrawStub().exportToBlob = async (opts) => {
+    exports.push({
+      elements: opts?.elements as SceneEl[],
+      exportingFrame: opts?.exportingFrame as SceneEl | undefined,
+      embed: (opts?.appState as { exportEmbedScene: boolean }).exportEmbedScene
+    })
+    return new Blob(['png'], { type: 'image/png' })
+  }
+
+  const left = await snapshot(api, true, hidden, false, undefined, { frame: 'id:F2' })
+  const fullScene = JSON.parse(left.sceneJson) as { elements: SceneEl[] }
+  assert.deepEqual(fullScene.elements.map(el => el.id), elements.map(el => el.id))
+  assert.equal(fullScene.elements[2].frameId, 'F2')
+  assert.deepEqual(exports[0].elements.map(el => el.id), ['F2', 'ink', 'arrow', 'arrow-label'])
+  assert.equal(exports[0].elements[1].opacity, 80)
+  assert.equal(exports[0].elements[1].locked, false)
+  assert.equal(exports[0].exportingFrame?.id, 'F2')
+  assert.equal(exports[0].embed, false)
+  assert.ok(left.pngBase64)
+  assert.equal(elements[2].opacity, 0)
+
+  await snapshot(api, true, hidden, false, undefined, { frame: 'F2' })
+  assert.deepEqual(exports[1].elements.map(el => el.id), ['right', 'right-note'])
+  const crop = { x: 220, y: 40, w: 240, h: 120 }
+  await snapshot(api, true, hidden, false, undefined, { region: crop })
+  assert.deepEqual(elementBox(exports[2].exportingFrame!), crop)
+  assert.equal(exports[2].embed, false)
+  await snapshot(api, true, hidden, false, undefined, { frame: '左卡', region: crop })
+  assert.deepEqual(elementBox(exports[3].exportingFrame!), { ...crop, w: 80 })
+  assert.deepEqual(exports[3].elements.map(el => el.id), ['F2', 'ink', 'arrow', 'arrow-label'])
+
+  const outside = await snapshot(api, true, hidden, false, undefined, { frame: '左卡', region: { ...crop, x: 400 } })
+  assert.equal(outside.pngBase64, null)
+  await assert.rejects(snapshot(api, true, hidden, false, undefined, { frame: 'id:missing' }), /找不到题目卡片/)
+  await snapshot(api, true, hidden)
+  assert.deepEqual(exports[4].elements.map(el => el.id), elements.map(el => el.id))
+  assert.equal(exports[4].exportingFrame, undefined)
+  assert.equal(exports[4].embed, true)
 })
 
 test('userIsBusy: 检测绘制、拖拽、缩放、文字编辑、指针按下与裁剪状态', () => {
