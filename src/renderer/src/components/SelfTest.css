@@ -1,0 +1,107 @@
+/* 自测模式：画布上的占位虚线框和顶部进度条。复用 --fd-* 浅/深色主题变量。 */
+
+.fd-selftest-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.fd-selftest-slot {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px dashed color-mix(in srgb, #1971c2 45%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, #1971c2 4%, transparent);
+}
+
+.fd-selftest-slot.is-next {
+  border-color: #1971c2;
+  background: color-mix(in srgb, #1971c2 9%, transparent);
+}
+
+.fd-selftest-peek {
+  position: absolute;
+  top: 50%;
+  left: 8px;
+  transform: translateY(-50%);
+  pointer-events: auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid #1971c2;
+  background: var(--fd-surface);
+  color: #1971c2;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fd-selftest-peek:hover {
+  background: color-mix(in srgb, #1971c2 12%, var(--fd-surface));
+}
+
+/* 放在底部筛选栏上方：顶部有工具栏、小地图和等待提示，题册展开后画布变窄会挤在一起 */
+.fd-selftest-bar {
+  position: absolute;
+  bottom: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9;
+  max-width: calc(100% - 32px);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  border-radius: 999px;
+  background: var(--fd-surface);
+  border: var(--fd-line) solid var(--fd-border);
+  box-shadow: var(--fd-shadow);
+  font-size: 12px;
+  color: var(--fd-text);
+  white-space: nowrap;
+}
+
+/* 自测中弹出的提示条让到自测栏上面 */
+.fd-selftest-bar ~ .fd-toast {
+  bottom: 116px;
+}
+
+.fd-selftest-label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fd-selftest-progress {
+  color: var(--fd-muted);
+}
+
+.fd-selftest-bar button {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--fd-hair-strong, var(--fd-border));
+  background: transparent;
+  color: var(--fd-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.fd-selftest-bar button:hover {
+  background: color-mix(in srgb, var(--fd-text) 7%, transparent);
+}
+
+.fd-selftest-bar .fd-selftest-primary {
+  border-color: #1971c2;
+  background: #1971c2;
+  color: #fff;
+}
+
+.fd-selftest-bar .fd-selftest-primary:hover {
+  background: #1864ab;
+}

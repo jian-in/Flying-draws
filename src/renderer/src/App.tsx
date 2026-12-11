@@ -7,6 +7,8 @@ import { StrokeWidthSlider } from './StrokeWidthSlider'
 import { AgentPanel } from './AgentPanel'
 import { CanvasMinimap, type CanvasMinimapHandle } from './CanvasMinimap'
 import { ProblemIndex, type ProblemIndexHandle } from './components/ProblemIndex'
+import { SelfTestBar, SelfTestOverlay, type SelfTestOverlayHandle } from './components/SelfTest'
+import { useSelfTest, type SelfTestControl } from './useSelfTest'
 import { selectedFrameIdOf, type ProblemSceneElement } from './problemCards'
 import { IDLE_PROBLEM_QUEUE_SNAPSHOT, type ProblemQueueSnapshot } from './problemQueue'
 import type { ProblemQueueControl, ProblemQueueHost } from './useProblemQueue'
@@ -21,7 +23,7 @@ import { hasUnsafeCustomData, sanitizeElement, sanitizeScene } from '../../share
 import { scenePrefsKey } from '../../shared/scenePrefs'
 import type { OnChange, SceneArgs, Api, HiddenMap, AuthorFilter, SeatEntry, SkeletonList, SceneEl, Loose } from './canvas/types'
 import { SAVE_DELAY_MS, elementsVersion, extractPlacedResults, unmaskElements, visibleArea, snapshot, PAPER_COLOR, boardBackground, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, originalImage, userIsBusy, showElements, AGENT_COLOR } from './canvas/scene'
-import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter, reconcileHiddenState } from './canvas/filters'
+import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter, reconcileHiddenState, masking } from './canvas/filters'
 import { applyPlan } from './canvas/applyPlan'
 import { renderMathImages } from './canvas/mathImage'
 import { prepareFormulaFiles } from './canvas/mathImageFiles'
@@ -95,7 +97,9 @@ export default function App() {
   const [seatInfo, setSeatInfo] = useState<{ seats: SeatEntry[]; hasAnonAgent: boolean }>({ seats: [], hasAnonAgent: false })
   const [placedResultIds, setPlacedResultIds] = useState<ReadonlySet<string>>(() => new Set())
   const filterRef = useRef<AuthorFilter>('all')
-  const hiddenStateRef = useRef<HiddenMap>(new Map())
+  const hiddenStateRef = useRef<HiddenMap>(Object.assign(new Map(), { pinned: new Set<string>() }))
+  const selfTestRef = useRef<SelfTestControl | null>(null)
+  const selfTestOverlayRef = useRef<SelfTestOverlayHandle>(null)
   const primaryAgentRef = useRef<string | null>(null)
   const lastSeatsKeyRef = useRef<string>('')
   const lastPlacedKeyRef = useRef<string>('')
@@ -296,6 +300,7 @@ export default function App() {
       const nextElements = parsed?.elements ?? []
       boardIdRef.current = res.board
       sceneEpoch.current += 1
+      selfTestRef.current?.reset()
       hiddenStateRef.current.clear()
       filterRef.current = 'all'
       setFilter('all')
@@ -404,6 +409,7 @@ export default function App() {
       // loadFromBlob 会丢掉顶层的 flyingdraws：自己读一下背景色标记，导入本应用存的画板文件时背景色原样恢复
       const meta = await readBoardMeta(file)
       sceneEpoch.current += 1
+      selfTestRef.current?.reset()
       if (hiddenStateRef.current.size > 0) {
         const unmasked = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
         hiddenStateRef.current.clear()
@@ -441,6 +447,7 @@ export default function App() {
     if (state.viewModeEnabled || state.openDialog?.name === 'elementLinkSelector') return
     if (!window.confirm('重置画布会清空所有内容，背景回到默认的纸色（可以撤销）。继续吗？')) return
     sceneEpoch.current += 1
+    selfTestRef.current?.reset()
     if (hiddenStateRef.current.size > 0) {
       const unmasked = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
       hiddenStateRef.current.clear()
@@ -660,6 +667,8 @@ export default function App() {
       latest.current = [elements, appState, files]
       minimapRef.current?.scheduleDraw()
       problemIndexRef.current?.scheduleRefresh()
+      selfTestOverlayRef.current?.scheduleDraw()
+      if (elementsChanged && selfTestRef.current?.view) queueMicrotask(() => selfTestRef.current?.sync())
       // 只换了背景色、开关了网格：元素版本不变，下面那条路径认不出来，单独排一次保存
       const prefs = scenePrefsKey(appState)
       if (lastSavedPrefs.current === null) lastSavedPrefs.current = prefs
@@ -678,10 +687,10 @@ export default function App() {
         )
         if (needsReapply) pendingFilterSyncRef.current = true
       }
-      if (pendingFilterSyncRef.current && filterRef.current !== 'all' && !busy && current) {
+      if (pendingFilterSyncRef.current && masking(filterRef.current, hiddenStateRef.current) && !busy && current) {
         pendingFilterSyncRef.current = false
         queueMicrotask(() => {
-          if (suppressAutoSaveRef.current || filterRef.current === 'all') return
+          if (suppressAutoSaveRef.current || !masking(filterRef.current, hiddenStateRef.current)) return
           if (userIsBusy(current)) {
             pendingFilterSyncRef.current = true
             return
@@ -998,7 +1007,7 @@ export default function App() {
           current.updateScene({ elements: unmasked, captureUpdate: CaptureUpdateAction.NEVER })
         })
       }
-      if (filterRef.current !== 'all') {
+      if (masking(filterRef.current, hiddenStateRef.current)) {
         flushSync(() => {
           skipped = resolveProposal(current, proposalId, accept, (pending as PendingChanges | null | undefined) ?? null, hiddenStateRef.current)
         })
@@ -1024,6 +1033,18 @@ export default function App() {
       applyAuthorFilter(apiRef.current, target, hiddenStateRef.current, primaryAgentRef.current, isDynamicSeats(seatInfoRef.current))
     }
   }, [])
+
+  // 自测：遮住一张卡片里的讲解，一步步揭开。遮法和作者筛选共用 hiddenStateRef
+  const reapplyMask = useCallback(() => {
+    const current = apiRef.current
+    if (!current) return
+    applyAuthorFilter(current, filterRef.current, hiddenStateRef.current, primaryAgentRef.current, isDynamicSeats(extractSeats(current.getSceneElementsIncludingDeleted())))
+  }, [])
+  const showAllAuthors = useCallback(() => {
+    if (filterRef.current !== 'all') selectFilter('all')
+  }, [selectFilter])
+  const selfTest = useSelfTest({ api, hiddenRef: hiddenStateRef, reapply: reapplyMask, showAllAuthors, notify: setToast })
+  selfTestRef.current = selfTest
 
   // Ctrl+Shift+Enter：打开「发给 agent」；已经打开就直接发出去。
   // agent 的请求或提议正挂着时不替用户表态，只把光标放进那个横幅的附言框。
@@ -1204,6 +1225,9 @@ export default function App() {
         onStopQueue={() => problemQueueControlRef.current?.stop()}
         onDismissNotice={() => problemQueueControlRef.current?.clearNotice()}
         onClose={() => setProblemIndexOpen(false)}
+        selfTest={selfTest.view}
+        onStartSelfTest={selfTest.start}
+        onStopSelfTest={selfTest.stop}
       />
       <div onDropCapture={onCanvasDropCapture} className={`fd-canvas${request || composing || hub.agentWaiting || hub.handoff || hub.inbox > 0 || deferredDraw ? ' fd-has-notice' : ''}`}>
       <Excalidraw
@@ -1236,6 +1260,8 @@ export default function App() {
           <MainMenu.DefaultItems.ChangeCanvasBackground />
         </MainMenu>
       </Excalidraw>
+      <SelfTestOverlay ref={selfTestOverlayRef} api={api} view={selfTest.view} onNext={selfTest.next} />
+      <SelfTestBar view={selfTest.view} onNext={selfTest.next} onRevealAll={selfTest.revealAll} onRemask={selfTest.remask} onStop={selfTest.stop} />
       {request && request.kind === 'proposal' && request.proposalId ? (
         <Banner
           key={request.id}
@@ -1650,7 +1676,7 @@ export default function App() {
                 current.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER })
               })
             }
-            if (filterRef.current !== 'all') {
+            if (masking(filterRef.current, hiddenStateRef.current)) {
               flushSync(() => {
                 current.updateScene({ elements: nextAll, captureUpdate: CaptureUpdateAction.IMMEDIATELY })
               })
@@ -1660,7 +1686,7 @@ export default function App() {
             const nextPlaced = extractPlacedResults(nextAll)
             lastPlacedKeyRef.current = nextPlaced.join('|')
             setPlacedResultIds(new Set(nextPlaced))
-            if (filterRef.current !== 'all') {
+            if (masking(filterRef.current, hiddenStateRef.current)) {
               applyAuthorFilter(current, filterRef.current, hiddenStateRef.current, primaryAgentRef.current, isDynamicSeats(extractSeats(nextAll)))
             }
             const addedIds = new Set(added.map((a) => a.id))

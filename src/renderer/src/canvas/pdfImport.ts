@@ -6,7 +6,7 @@ import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { ImageSourceMeta } from '../../../shared/agent'
-import { applyAuthorFilter, extractSeats, isDynamicSeats } from './filters'
+import { applyAuthorFilter, extractSeats, isDynamicSeats, masking } from './filters'
 import { FRAME_PAD, FRAMES_PER_ROW, frameSizeFor, makeFrameElement, planNewFrames, uniqueFrameTitle } from './frameInsert'
 import { showElements, unmaskElements, visibleArea } from './scene'
 import type { Api, AuthorFilter, HiddenMap, SceneEl, SkeletonList } from './types'
@@ -588,7 +588,7 @@ export function insertPdfImagesToCanvas(
       api.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER })
     })
   }
-  if (opts.filter !== 'all') {
+  if (masking(opts.filter, opts.hiddenState)) {
     flushSync(() => {
       api.updateScene({
         elements: nextAll,

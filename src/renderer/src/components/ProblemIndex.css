@@ -163,6 +163,39 @@
 .fd-pidx-hint { margin: 0; font-size: 11px; line-height: 1.45; color: var(--fd-muted); }
 .fd-pidx-hint-warn { color: var(--fd-warn); }
 
+/* 自测入口 */
+.fd-pidx-selftest {
+  flex: none;
+  margin: 0 10px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.fd-pidx-selftest-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--fd-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fd-pidx-selftest-btn {
+  flex: none;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--fd-pidx-hair-strong);
+  border-radius: 7px;
+  background: var(--fd-surface);
+  color: var(--fd-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fd-pidx-selftest-btn:hover { background: color-mix(in srgb, var(--fd-text) 6%, var(--fd-surface)); }
+.fd-pidx-selftest-go { flex: 1; border-color: #1971c2; color: #1971c2; }
+
 /* 连讲运行态 */
 .fd-pidx-running-box { display: flex; flex-direction: column; gap: 7px; }
 .fd-pidx-running-head { display: flex; align-items: center; gap: 7px; min-width: 0; }

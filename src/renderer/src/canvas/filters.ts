@@ -60,18 +60,24 @@ export function matchesFilter(
   return bucket === filter
 }
 
+/** 画面上有没有要遮的东西：选了作者筛选，或者有自测时还没揭开的讲解。 */
+export function masking(filter: AuthorFilter, hidden: HiddenMap): boolean {
+  return filter !== 'all' || (hidden.pinned?.size ?? 0) > 0
+}
+
 export function applyAuthorFilter(api: Api, nextFilter: AuthorFilter, hidden: HiddenMap, preferredAgent: string | null, dynamicSeats: boolean): void {
   const raw = api.getSceneElementsIncludingDeleted()
   const restored = unmaskElements(raw, hidden)
   hidden.clear()
 
+  const pinned = hidden.pinned
   let finalElements = restored
-  if (nextFilter !== 'all') {
+  if (masking(nextFilter, hidden)) {
     const byId = new Map(restored.map((el) => [el.id, el]))
     const primary = primaryAgentOf(restored, preferredAgent)
     finalElements = restored.map((el) => {
       if (el.isDeleted) return el
-      if (matchesFilter(el, byId, nextFilter, primary, dynamicSeats)) return el
+      if (!pinned?.has(el.id) && matchesFilter(el, byId, nextFilter, primary, dynamicSeats)) return el
       hidden.set(el.id, { opacity: el.opacity ?? 100, locked: Boolean(el.locked) })
       // 不改 el.version：筛选显示不触发自动保存和版本号变化
       // 题目卡片只上锁不隐藏：Excalidraw 把卡片透明度乘到成员上，隐藏卡片会连带藏起筛选要看的成员；
@@ -99,7 +105,8 @@ export function reconcileHiddenState(
   filter: AuthorFilter,
   preferredAgent: string | null = null
 ): { changed: boolean; needsReapply: boolean } {
-  if (filter === 'all') {
+  const pinned = hidden.pinned
+  if (!masking(filter, hidden)) {
     if (hidden.size > 0) {
       hidden.clear()
       return { changed: true, needsReapply: false }
@@ -140,7 +147,7 @@ export function reconcileHiddenState(
           dynamicSeats = isDynamicSeats(extractSeats(elements))
           primary = primaryAgentOf(elements, preferredAgent)
         }
-        if (!matchesFilter(el, byId, filter, primary, dynamicSeats)) {
+        if (pinned?.has(el.id) || !matchesFilter(el, byId, filter, primary, dynamicSeats)) {
           needsReapply = true
           break
         }
