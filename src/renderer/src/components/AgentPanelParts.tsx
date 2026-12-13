@@ -67,6 +67,45 @@ export function FuxiMark() {
   )
 }
 
+const ICON_PATHS = {
+  plus: 'M10 4.5V15.5M4.5 10H15.5',
+  close: 'M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5',
+  back: 'M12 5L7 10L12 15',
+  chevron: 'M6 12L10 8L14 12',
+  sliders: 'M4 6.5H8M12 6.5H16M4 13.5H9M13 13.5H16M10 4.5V8.5M11 11.5V15.5',
+  folder: 'M3.5 6C3.5 5.2 4 4.7 4.8 4.7H7.8L9.4 6.5H15.2C16 6.5 16.5 7 16.5 7.8V14C16.5 14.8 16 15.3 15.2 15.3H4.8C4 15.3 3.5 14.8 3.5 14V6Z',
+  info: 'M10 9.2V13.6M10 6.4V6.5M10 17A7 7 0 1 0 10 3A7 7 0 0 0 10 17Z',
+  board: 'M3.5 5.3C7.8 4.8 12.2 4.8 16.5 5.2C16.8 8.4 16.8 11.6 16.4 14.8C12.1 15.2 7.8 15.2 3.6 14.7C3.2 11.6 3.2 8.4 3.5 5.3Z',
+  lasso: 'M4 7.5V4H7.5M12.5 4H16V7.5M16 12.5V16H12.5M7.5 16H4V12.5'
+} as const
+
+/** 面板里的小图标：圆头线条，颜色跟着文字走。 */
+export function PanelIcon({ name }: { name: keyof typeof ICON_PATHS }) {
+  return (
+    <svg className={`fd-agent-glyph fd-agent-glyph-${name}`} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path d={ICON_PATHS[name]} stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+/** 空白页的手绘小图：圈出画布上的一块，箭头连到画好的结果。 */
+export function EmptySketch() {
+  return (
+    <svg className="fd-agent-sketch" viewBox="0 0 236 92" fill="none" aria-hidden="true">
+      <g stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M9 17C31 14.5 62 14 88 16.5C90 34 90.5 55 88 75.5C61 78 34 78 10 75C7.5 55 7 36 9 17Z" fill="var(--fd-surface)" />
+        <path d="M20 30C29 29 38 29.5 47 29M20 39.5C26 39 31 39.5 37 39" opacity=".5" />
+        <path d="M151 15.5C176 13 203 13.5 227 16C229.5 35 229 56 227 76C202 78.5 175 78 152 75.5C149.500 55 149 35 151 15.5Z" fill="var(--fd-surface)" />
+        <path d="M163 29.500C171 28.500 180 28.500 188 29.200C189 34 188.800 39 188 43.500C180 44.200 171 44.200 163.300 43.300C162.300 39 162.300 34 163 29.500Z" fill="var(--fd-primary)" />
+        <path d="M188.500 36.500C197 36.500 203 40 204.500 48M200.800 45.200L204.700 49L208 44.500" />
+        <path d="M190 52.500C199 51.500 209 51.500 217.500 52.300C218.500 57 218.300 62 217.500 66.300C209 67 199 67 190.300 66.200C189.200 62 189.200 57 190 52.500Z" />
+      </g>
+      <path d="M73.500 44C63 39.500 46 42.500 43.500 53C41.500 63 55 69.500 67 67C79 64.500 83.500 53.500 74.500 46.500C71 43.800 65 42.800 60 43.500" stroke="var(--fd-accent)" strokeWidth="2.4" strokeLinecap="round" />
+      <path d="M99 52C110 42.500 126 40.500 139 45.500M132.500 38.500L140 46L130.500 50.500" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
 /** Folded reasoning: "思考中…" while it streams, "思考过程" afterwards; open on click. */
 export function Thinking({ run }: { run: AgentRun }) {
   const live = run.status === 'running' && Boolean(run.thinkingDraft)
@@ -75,7 +114,7 @@ export function Thinking({ run }: { run: AgentRun }) {
   if (!text && !waiting) return null
   if (!text) return <div className="fd-agent-thinking fd-agent-thinking-idle"><span className="fd-agent-thinking-dot" />思考中…</div>
   return <details className="fd-agent-thinking">
-    <summary>{live ? <><span className="fd-agent-thinking-dot" />思考中…</> : '思考过程'}<span className="fd-agent-small">{text.length.toLocaleString()} 字</span></summary>
+    <summary>{live ? <><span className="fd-agent-thinking-dot" />思考中…</> : '思考过程'}<span className="fd-agent-step-count">{text.length.toLocaleString()} 字</span></summary>
     <pre>{text}</pre>
   </details>
 }
@@ -93,7 +132,9 @@ export function RoundChangesView({ run }: { run: AgentRun }) {
     return run.roundChangesNote && run.status !== 'running' && run.changedFiles?.length ? <p className="fd-agent-small">{run.roundChangesNote}</p> : null
   }
   return <details className="fd-agent-tools fd-agent-changes">
-    <summary>本轮改动 · {changes.total ? `${changes.total} 个文件 · +${changes.additions} −${changes.deletions}` : '没有改动文件'}</summary>
+    <summary>本轮改动{changes.total
+      ? <><span className="fd-agent-step-note">{changes.total} 个文件</span><span className="fd-agent-step-count"><span className="fd-diff-add">+{changes.additions}</span> <span className="fd-diff-del">−{changes.deletions}</span></span></>
+      : <span className="fd-agent-step-note">没有改动文件</span>}</summary>
     {changes.preexisting ? <p className="fd-agent-small">开始前工作区已有 {changes.preexisting} 个文件没提交的改动，没算在本轮里。</p> : null}
     {changes.mode === 'plain' ? <p className="fd-agent-small">工作目录不是 git 仓库，按普通文件夹比对；依赖、构建产物、虚拟环境等目录不计入。</p> : null}
     {changes.skippedLarge ? <p className="fd-agent-small">有 {changes.skippedLarge} 个超过 50 MB 的未跟踪文件没进快照，它们的变化这里看不到。</p> : null}
@@ -194,29 +235,24 @@ export function TelemetryBar({ telemetry }: { telemetry: AgentTelemetry }) {
 
   return (
     <div className="fd-agent-telemetry" aria-label="上下文与用量">
-      <div className="fd-agent-telemetry-row">
-        <span
-          className={level || undefined}
-          title={hasLimit ? `当前上下文 ${ctx.toLocaleString()} / ${limit.toLocaleString()} tokens` : ctx > 0 ? `当前上下文 ${ctx.toLocaleString()} tokens` : '尚未收到上下文统计'}
-        >
-          {hasLimit ? `上下文 ${formatTokens(ctx)} / ${formatTokens(limit)} (${pct}%)` : ctx > 0 ? `上下文 ${formatTokens(ctx)}` : '上下文 —'}
+      <span
+        className={`fd-agent-telemetry-context${level ? ` ${level}` : ''}`}
+        title={hasLimit ? `当前上下文 ${ctx.toLocaleString()} / ${limit.toLocaleString()} tokens` : ctx > 0 ? `当前上下文 ${ctx.toLocaleString()} tokens` : '尚未收到上下文统计'}
+      >
+        上下文
+        {hasLimit ? <span className="fd-agent-telemetry-bar" aria-hidden="true"><span className="fd-agent-telemetry-fill" style={{ width: `${fillPct}%` }} /></span> : null}
+        {hasLimit ? `${formatTokens(ctx)} / ${formatTokens(limit)}（${pct}%）` : ctx > 0 ? formatTokens(ctx) : '—'}
+      </span>
+      <span className="fd-agent-telemetry-items">
+        <span title={hasCache ? `提示词缓存命中率（已观测 ${obs} 次请求）` : `已观测 ${obs} 次请求`}>
+          {hasCache ? `缓存 ${Math.round(hit * 100)}%` : '缓存未上报'}
         </span>
-        <div className="fd-agent-telemetry-items">
-          <span title={hasCache ? `提示词缓存命中率（已观测 ${obs} 次请求）` : `已观测 ${obs} 次请求`}>
-            {hasCache ? `缓存命中 ${Math.round(hit * 100)}%` : '缓存未上报'}
+        {spent > 0 ? (
+          <span title={reqs > 0 ? `本轮消耗 ${spent.toLocaleString()} tokens（${reqs} 次调用）` : `本轮消耗 ${spent.toLocaleString()} tokens`}>
+            消耗 {formatTokens(spent)}
           </span>
-          {spent > 0 ? (
-            <span title={reqs > 0 ? `本轮消耗 ${spent.toLocaleString()} tokens（${reqs} 次调用）` : `本轮消耗 ${spent.toLocaleString()} tokens`}>
-              消耗 {formatTokens(spent)}
-            </span>
-          ) : null}
-        </div>
-      </div>
-      {hasLimit ? (
-        <div className="fd-agent-telemetry-bar" aria-hidden="true">
-          <div className={`fd-agent-telemetry-fill${level ? ` ${level}` : ''}`} style={{ width: `${fillPct}%` }} />
-        </div>
-      ) : null}
+        ) : null}
+      </span>
     </div>
   )
 }

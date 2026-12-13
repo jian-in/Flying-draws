@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { AgentMarkdown } from './AgentMarkdown'
-import { AcpAgentMark, FuxiMark, ResultImage, ReviewBox, RoundChangesView, TelemetryBar, Thinking } from './components/AgentPanelParts'
+import { AcpAgentMark, EmptySketch, FuxiMark, PanelIcon, ResultImage, ReviewBox, RoundChangesView, TelemetryBar, Thinking } from './components/AgentPanelParts'
 import { ProblemQueueBanner } from './components/ProblemQueueBanner'
 import { useProblemQueue, type ProblemQueueHost } from './useProblemQueue'
 import { planDisplay } from './planView'
@@ -96,7 +96,7 @@ const ACP_VALUE_LABELS: Record<string, string> = {
   on: '开启',
   off: '关闭'
 }
-const ACP_STARTERS = [
+const STARTERS = [
   '读一下当前画板内容，帮我梳理一下重点',
   '把画布上选中的区域整理成更清晰的图示',
   '接着当前画板上的笔记往下讲，并在画布上补充图解'
@@ -186,6 +186,7 @@ export function AgentPanel({
   const lightboxPrevFocusRef = useRef<HTMLElement | null>(null)
   const resultImageCacheRef = useRef(new BoundedImageCache())
   const [confirmYolo, setConfirmYolo] = useState(false)
+  const [storageNoteOpen, setStorageNoteOpen] = useState(false)
   const yolo = state.approvalMode === 'full-access'
   const engine: AgentEngine = state.engine === 'acp' ? 'acp' : 'fuxi'
   const isAcp = engine === 'acp'
@@ -442,7 +443,8 @@ export function AgentPanel({
     })
   }, [state.acpConfig?.preset, state.acpConfig?.command, state.acpConfig?.seat, state.acpConfig?.label, state.acpConfig?.args?.join('\n')])
   useEffect(() => {
-    if (open && follow.current && !pointerDownRef.current) scrollToBottom()
+    // 空白页不跟随到底，否则面板矮时一打开就看不到开头
+    if (open && active?.runs.length && follow.current && !pointerDownRef.current) scrollToBottom()
   }, [state, open])
 
   function draftForAcpPreset(presetId: AcpPresetId) {
@@ -729,16 +731,24 @@ export function AgentPanel({
         }}
       />
       <header className="fd-agent-heading">
-        <div className="fd-agent-brand">
-          <span className="fd-agent-avatar" aria-hidden="true">{isAcp ? <AcpAgentMark preset={acpPreset} /> : <FuxiMark />}</span>
-          <div className="fd-agent-title-group">
-            <h2>{isAcp ? acpBrand : 'Fuxi 内置 Agent'}</h2>
-            <div className="fd-acp-badges">
-              {isAcp && state.acp?.tier ? <span className="fd-acp-badge fd-acp-badge-tier">✦ {state.acp.tier}</span> : null}
-              <span className="fd-acp-badge" title="在画布上落笔和提议时使用的席位名">@{seatName}</span>
-              {isAcp && state.acp?.version ? <span className="fd-acp-badge fd-acp-badge-muted">v{state.acp.version}</span> : null}
-              {!isAcp && state.model ? <span className="fd-acp-badge fd-acp-badge-muted" title={state.provider}>{state.model}</span> : null}
-            </div>
+        <span className="fd-agent-avatar" aria-hidden="true">{isAcp ? <AcpAgentMark preset={acpPreset} /> : <FuxiMark />}</span>
+        <div className="fd-agent-title-group">
+          <div className="fd-agent-title-row">
+            <h2 title={isAcp && state.acp?.version ? `${acpBrand} v${state.acp.version}` : undefined}>{isAcp ? acpBrand : 'Fuxi 内置 Agent'}</h2>
+            {isAcp && state.acp?.tier ? <span className="fd-acp-badge">{state.acp.tier}</span> : null}
+          </div>
+          <div className="fd-agent-status">
+            <span className={`fd-agent-dot fd-agent-dot-${state.busy ? 'working' : state.connection}`} />
+            <span role="status">
+              {state.busy
+                ? (approvals.length ? '等你确认操作' : isAcp ? '正在思考与执行' : '正在工作')
+                : state.connection === 'starting'
+                  ? (isAcp ? '正在连接 ACP…' : '连接内核中…')
+                  : state.connection === 'ready'
+                    ? (state.setupNeeded ? '请设置模型' : '准备好了')
+                    : (isAcp ? 'ACP 未连接' : '内核未连接')}
+            </span>
+            <span className="fd-agent-seat" title="在画布上落笔和提议时使用的席位名">@{seatName}</span>
           </div>
         </div>
         <div className="fd-engine-switch" role="tablist" aria-label="切换 Agent 引擎">
@@ -767,7 +777,7 @@ export function AgentPanel({
             <span>ACP</span>
           </button>
         </div>
-        <button className="fd-agent-icon" onClick={onClose} title="收起 Agent" aria-label="收起 Agent">×</button>
+        <button className="fd-agent-icon" onClick={onClose} title="收起 Agent" aria-label="收起 Agent"><PanelIcon name="close" /></button>
       </header>
       {isAcp ? (
         <div className="fd-acp-roster" role="tablist" aria-label="切换 ACP Agent">
@@ -794,16 +804,8 @@ export function AgentPanel({
         </div>
       ) : null}
       <div className="fd-agent-toolbar">
-        <span className={`fd-agent-dot fd-agent-dot-${state.busy ? 'working' : state.connection}`} />
-        <span role="status">
-          {state.busy
-            ? (approvals.length ? '等你确认操作' : isAcp ? `${acpBrand} 正在思考与执行` : '正在工作')
-            : state.connection === 'starting'
-              ? (isAcp ? `正在连接 ${acpBrand}（ACP）…` : '连接内核中…')
-              : state.connection === 'ready'
-                ? (state.setupNeeded ? '请设置模型' : isAcp ? `${acpBrand} 已就绪` : '准备好了')
-                : (isAcp ? 'ACP 未连接' : '内核未连接')}
-        </span>
+        <button className="fd-agent-new" onClick={() => { setSettings(false); void act(() => api.newTask(board)) }} disabled={disabled} title="在当前画板开始一项新任务"><PanelIcon name="plus" />新任务</button>
+        <span className="fd-agent-toolbar-gap" />
         <button
           className={yolo ? 'fd-agent-yolo fd-agent-yolo-on' : 'fd-agent-yolo'}
           aria-pressed={yolo}
@@ -812,7 +814,7 @@ export function AgentPanel({
           onClick={() => { if (yolo) void act(() => api.setApprovalMode('auto-safe')); else setConfirmYolo(true) }}
         >YOLO{yolo ? ' · 开' : ''}</button>
         <button onClick={() => openSettingsPanel(!settings)} disabled={state.busy}>
-          {settings ? '返回任务' : isAcp ? 'ACP 设置' : '模型设置'}
+          <PanelIcon name={settings ? 'back' : 'sliders'} />{settings ? '返回任务' : isAcp ? 'ACP 设置' : '模型设置'}
         </button>
         <div className="fd-agent-fontsize" role="group" aria-label="回复字号">
           <button type="button" className="fd-agent-fontsize-down" disabled={replyFont <= REPLY_FONT_MIN}
@@ -1011,11 +1013,12 @@ export function AgentPanel({
         <>
           {contextCollapsed && !state.setupNeeded ? <div className="fd-agent-context fd-agent-context-collapsed">
             <button className="fd-agent-context-summary" title="展开模型、工作目录和任务设置" aria-expanded={false} onClick={() => toggleContext(false)}>
-              <span>{currentModelLabel} · {workspaceLabel} · {active?.title || '新任务'}</span><span>展开 ▾</span>
+              <span>{currentModelLabel} · {workspaceLabel} · {active?.title || '新任务'}</span><span>展开<PanelIcon name="chevron" /></span>
             </button>
             {state.workspaceWarning ? <p className="fd-agent-small" role="status">{state.workspaceWarning}</p> : null}
           </div> : <div className="fd-agent-context">
             <div className="fd-agent-model-row">
+              <span className="fd-agent-row-label">模型</span>
               <select aria-label="当前模型" disabled={disabled || taskLocked} value={JSON.stringify([state.provider, state.model])} onChange={e => {
                 const [provider, model] = JSON.parse(e.target.value) as string[]
                 void act(() => api.selectModel(provider, model))
@@ -1027,8 +1030,7 @@ export function AgentPanel({
                   </option>
                 ))}
               </select>
-              <button onClick={() => void act(() => api.newTask(board))} disabled={disabled} title="在当前画板开始一项新任务">＋ 新任务</button>
-              {!state.setupNeeded ? <button className="fd-agent-context-toggle" aria-expanded={true} title="收起这块设置，给对话留出更多空间" onClick={() => toggleContext(true)}>收起 ▴</button> : null}
+              {!state.setupNeeded ? <button className="fd-agent-context-toggle" aria-expanded={true} title="收起这块设置，给对话留出更多空间" onClick={() => toggleContext(true)}>收起<PanelIcon name="chevron" /></button> : null}
             </div>
             {isAcp && acpQuickOptions.length ? (
               <div className="fd-acp-controls" aria-label={`${acpBrand} 会话选项`}>
@@ -1076,12 +1078,16 @@ export function AgentPanel({
                 ))}
               </div>
             ) : null}
-            <button className="fd-agent-workspace" disabled={disabled} onClick={() => void act(() => api.chooseWorkspace(board))} title={state.workspace || '选择项目文件夹'}>
-              <span>工作目录</span><span>{workspaceLabel}</span><span>↗</span>
-            </button>
+            <div className="fd-agent-workspace-row">
+              <button className="fd-agent-workspace" disabled={disabled} onClick={() => void act(() => api.chooseWorkspace(board))} title={state.workspace || '选择项目文件夹'}>
+                <span className="fd-agent-row-label">工作目录</span><span>{workspaceLabel}</span><PanelIcon name="folder" />
+              </button>
+              {state.toolStorage?.mode === 'host' ? <button type="button" className="fd-agent-note-toggle" aria-expanded={storageNoteOpen} aria-label="文件存放和免确认规则" title="文件存放和免确认规则" onClick={() => setStorageNoteOpen(v => !v)}><PanelIcon name="info" /></button> : null}
+            </div>
             {state.workspaceWarning ? <p className="fd-agent-small" role="status">{state.workspaceWarning}</p> : null}
-            {state.toolStorage?.mode === 'host' ? <p className="fd-agent-small" title={state.toolStorage.artifactsDir}>截图和运行日志存在应用数据目录，不写进项目。只读命令、本轮自己起的服务的预览和关闭不再逐次确认。</p> : null}
+            {state.toolStorage?.mode === 'host' && storageNoteOpen ? <p className="fd-agent-small fd-agent-note" title={state.toolStorage.artifactsDir}>截图和运行日志存在应用数据目录，不写进项目。只读命令、本轮自己起的服务的预览和关闭不再逐次确认。</p> : null}
             {items.length ? <div className="fd-agent-history-row">
+              <span className="fd-agent-row-label">任务</span>
               {/* 历史记录在本机：代理或内核没连上时也能选中查看，发送和执行仍受连接状态约束 */}
               <select className="fd-agent-history" aria-label="任务历史" value={active?.id ?? ''} disabled={working || state.busy} onChange={e => {
                 if (e.target.value) void act(() => api.openTask(e.target.value))
@@ -1094,6 +1100,7 @@ export function AgentPanel({
                 className="fd-agent-history-delete"
                 disabled={disabled || !active}
                 title="删除当前任务的聊天记录（画布内容不受影响）"
+                aria-label="删除当前任务的聊天记录"
                 onClick={() => {
                   if (!active) return
                   if (!window.confirm(`确定删除任务「${active.title || '未命名任务'}」的聊天记录吗？画布内容不受影响。`)) return
@@ -1168,50 +1175,41 @@ export function AgentPanel({
             }}
           >
             {state.busy && active && active.board !== board ? <p className="fd-agent-alert fd-agent-small">正在处理画板「{active.board}」的任务；本轮结束后可在当前画板发起任务。</p> : null}
-            {!active?.runs.length ? (isAcp ? (
-              <div className="fd-agent-empty fd-acp-empty">
-                <div className="fd-agent-sketch fd-acp-sketch" aria-hidden="true">
-                  <span>画布</span>
-                  <i>⇄</i>
-                  <span className="fd-acp-sketch-pill"><AcpAgentMark preset={acpPreset} />{acpBrand}</span>
-                </div>
-                <h3>直接在这里聊与画</h3>
-                <p>通过本地 ACP 直连 {acpBrand}，当前画板的图文和选区会自动带上，画布 MCP 工具也已同步挂载。</p>
-                <p className="fd-agent-small">选中元素时只发送选区；未选择时发送整块画板。落笔将以「@{seatName}」席位署名。</p>
-                <div className="fd-acp-starters" aria-label="快捷开场示例">
-                  {ACP_STARTERS.map(sample => (
-                    <button
-                      key={sample}
-                      type="button"
-                      className="fd-acp-starter"
-                      disabled={disabled}
-                      onClick={() => {
-                        setGoal(sample)
-                        composerRef.current?.focus()
-                      }}
-                    >
-                      <span>✦</span>{sample}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
+            {!active?.runs.length ? (
               <div className="fd-agent-empty">
-                <div className="fd-agent-sketch" aria-hidden="true"><span>想法</span><i>→</i><span>行动</span></div>
-                <h3>从这一笔开始</h3>
-                <p>画草图、圈出问题，或直接写下目标。Agent 会带着画布上下文开始工作。</p>
-                <p className="fd-agent-small">选中元素时只发送选区；未选择时发送当前画板。需要操作文件时，请先选择项目目录。</p>
-                {state.setupNeeded ? <button className="fd-agent-primary" onClick={() => openSettingsPanel(true)}>先连接模型</button> : null}
+                <EmptySketch />
+                <h3>{isAcp ? '直接在这里聊与画' : '从这一笔开始'}</h3>
+                <p>{isAcp
+                  ? `${acpBrand} 能看到当前画板的图文和选区，也能直接在画布上动笔，落笔署名「@${seatName}」。`
+                  : '画草图、圈出问题，或直接写下目标。Agent 会带着画布上下文开始工作。'}</p>
+                {state.setupNeeded ? <button className="fd-agent-primary" onClick={() => openSettingsPanel(true)}>先连接模型</button> : (
+                  <div className="fd-agent-starters" role="group" aria-label="快捷开场示例">
+                    {STARTERS.map(sample => (
+                      <button
+                        key={sample}
+                        type="button"
+                        className="fd-agent-starter"
+                        disabled={disabled}
+                        onClick={() => {
+                          setGoal(sample)
+                          composerRef.current?.focus()
+                        }}
+                      >{sample}</button>
+                    ))}
+                  </div>
+                )}
+                <p className="fd-agent-small">选中元素时只发送选区，没选时发送整块画板。{isAcp ? '' : '要改文件的话，先选好工作目录。'}</p>
               </div>
-            )) : active.runs.map((run, index) => {
+            ) : active.runs.map((run, index) => {
               const usageText = run.status !== 'running' ? formatRunUsage(run.usage) : ''
               const plan = planDisplay(run, active.engine === 'acp')
+              const runningTool = run.status === 'running' ? run.tools.filter(tool => tool.status === 'running').at(-1) : undefined
               return <article className="fd-agent-run" key={run.id}>
-              <div className="fd-agent-run-meta"><span>第 {index + 1} 轮 · {run.mode === 'plan' ? '规划' : run.mode === 'execute' ? '执行' : run.mode === 'resume' ? '续接' : '任务'}</span><span className={`fd-agent-run-status fd-agent-run-${run.status}`}>{LABEL[run.status]}</span></div>
+              <div className="fd-agent-run-meta"><span>第 {index + 1} 轮</span>{run.mode === 'direct' ? null : <span>{run.mode === 'plan' ? '规划' : run.mode === 'execute' ? '执行' : '续接'}</span>}{run.status === 'running' ? <span className="fd-agent-run-status fd-agent-run-running">{LABEL.running}</span> : null}</div>
               <p className="fd-agent-goal">{run.goal}</p>
               <Thinking run={run} />
-              {run.tools.length ? <details className="fd-agent-tools"><summary>工具记录 · {run.tools.length} 项{run.tools.some(t => t.status === 'running') && run.status === 'running' ? ' · 正在执行' : ''}</summary>
-                {run.tools.map((tool, toolIndex) => <details key={`${tool.id}/${toolIndex}`}><summary><span>{tool.status === 'completed' ? '✓' : tool.status === 'failed' ? '×' : '·'}</span> {toolDisplayName(tool.name, state.toolLabels)}{tool.autoApproved ? <span className="fd-agent-small" title="按规则自动放行，没有弹窗确认"> · 自动放行（{AUTO_APPROVED[tool.autoApproved] ?? tool.autoApproved}）</span> : null}</summary><pre>{tool.input}{tool.result ? `\n\n${tool.result}` : ''}</pre></details>)}
+              {run.tools.length ? <details className="fd-agent-tools"><summary>工具记录<span className="fd-agent-step-note">{runningTool ? `正在执行 · ${toolDisplayName(runningTool.name, state.toolLabels)}` : [...new Set(run.tools.map(tool => toolDisplayName(tool.name, state.toolLabels)))].join('、')}</span><span className="fd-agent-step-count">{run.tools.length} 项</span></summary>
+                {run.tools.map((tool, toolIndex) => <details key={`${tool.id}/${toolIndex}`}><summary><span className={`fd-agent-tool-mark fd-agent-tool-${tool.status}`}>{tool.status === 'completed' ? '✓' : tool.status === 'failed' ? '×' : '·'}</span>{toolDisplayName(tool.name, state.toolLabels)}{tool.autoApproved ? <span className="fd-agent-small" title="按规则自动放行，没有弹窗确认">自动放行（{AUTO_APPROVED[tool.autoApproved] ?? tool.autoApproved}）</span> : null}</summary><pre>{tool.input}{tool.result ? `\n\n${tool.result}` : ''}</pre></details>)}
               </details> : null}
               <RoundChangesView run={run} />
               {run.images?.map(image => <ResultImage key={image.id} image={image} panelOpen={open} scrollRootRef={scroll} imageCache={resultImageCacheRef.current} placed={Boolean(placedImageIds?.has(image.id))} disabled={working || state.busy || active?.board !== board} onPreview={(src, alt) => setPreviewSrc({ src, alt })} onInsert={dataURL => act(() => insertImage(image, dataURL, { annotations: run.annotations, seat: seatName }))} onLoaded={() => { if (follow.current && !pointerDownRef.current) scrollToBottom() }} />)}
@@ -1291,7 +1289,6 @@ export function AgentPanel({
             </div>
           </div> : null}
           {alertError ? <div className="fd-agent-error fd-agent-alert" role="alert">{alertError}</div> : null}
-          {state.connection === 'ready' && telemetry ? <TelemetryBar telemetry={telemetry} /> : null}
           <div className="fd-agent-composer">
             {state.connection !== 'ready' ? (
               <div className="fd-agent-offline-actions">
@@ -1308,10 +1305,6 @@ export function AgentPanel({
               </select> : null}
               {!state.vision && !state.setupNeeded ? <div className="fd-agent-small">当前模型未启用图片，本轮只发送画布结构。</div> : null}
               {quietText ? <p className="fd-agent-alert fd-agent-small fd-agent-quiet" role="status">{quietText}</p> : null}
-              {!state.setupNeeded ? <div className="fd-agent-scope">
-                <span>发送范围：{selectedCount > 0 ? `已选 ${selectedCount} 项（自动带上重叠底图）` : '整块画板'}</span>
-                {selectedCount > 0 && onClearSelection ? <button type="button" disabled={state.busy} onClick={onClearSelection}>取消选区</button> : null}
-              </div> : null}
               {(selectedImage || selectedProblem) && selectedFormulas === 0 && !state.setupNeeded ? <div className="fd-agent-trace">
                 <span>{selectedProblem?.title ? `已选中题目卡片「${selectedProblem.title}」` : selectedProblem ? '已选中一张题图' : '已选中一张图片'}{state.vision ? (selectedProblem && goal.trim() ? '，输入框里的话会作为补充要求' : '') : '（当前模型不支持看图）'}</span>
                 {selectedProblem && prepareProblem ? <button disabled={disabled || !state.vision || taskLocked} title={`让 ${seatName} 在卡片里、题图下方一步步写解答（题图不在卡片里时先包一张卡片）`} onClick={() => void explainSelectedProblem()}>讲这道题 ↗</button> : null}
@@ -1326,17 +1319,24 @@ export function AgentPanel({
                 {prepareGrading ? <button disabled={disabled || !state.vision || taskLocked} title={`让 ${seatName} 逐步判断对错，在右侧标 ✓ / ✗，第一处错误在下方写出正确做法；不改动你的笔迹`} onClick={() => void gradeSelectedInk()}>批改这几步 ↗</button> : null}
               </div> : null}
               <div className="fd-agent-inputbox">
-              <textarea ref={composerRef} aria-label="任务目标" placeholder={readOnlyTask ? '原工作目录已不存在，记录只能查看：请先点上方「开始新任务」' : resumeFailure ? (resumeFailure.reason === 'error' ? '原会话未恢复：请先点上方「重试恢复」或「开始新任务」' : '原会话只能查看：请先点上方「开始新任务」') : last?.status === 'planned' ? '可补充调整，Enter 确认执行，Shift+Enter 换行' : isAcp ? `对 ${acpBrand} 说点什么，或圈出画布再发…（Enter 发送，Shift+Enter 换行）` : '想让 Agent 做什么？（Enter 发送，Shift+Enter 换行）'} value={goal} disabled={state.busy || state.setupNeeded || taskLocked} onChange={e => setGoal(e.target.value)} onKeyDown={e => {
+              {!state.setupNeeded ? <div className="fd-agent-scope">
+                <span className={selectedCount > 0 ? 'fd-agent-scope-chip fd-agent-scope-picked' : 'fd-agent-scope-chip'} title={selectedCount > 0 ? '只发送选中的内容，自动带上重叠的底图' : '没选元素时发送整块画板'}>
+                  <PanelIcon name={selectedCount > 0 ? 'lasso' : 'board'} />{selectedCount > 0 ? `发送选中的 ${selectedCount} 项` : '发送整块画板'}
+                </span>
+                {selectedCount > 0 && onClearSelection ? <button type="button" disabled={state.busy} onClick={onClearSelection}>取消选区</button> : null}
+              </div> : null}
+              <textarea ref={composerRef} aria-label="任务目标" placeholder={readOnlyTask ? '原工作目录已不存在，记录只能查看：请先点上方「开始新任务」' : resumeFailure ? (resumeFailure.reason === 'error' ? '原会话未恢复：请先点上方「重试恢复」或「开始新任务」' : '原会话只能查看：请先点上方「开始新任务」') : last?.status === 'planned' ? '可补充调整，Enter 确认执行，Shift+Enter 换行' : isAcp ? `对 ${acpBrand} 说点什么，或圈出画布再发\nEnter 发送，Shift+Enter 换行` : '想让 Agent 做什么？\nEnter 发送，Shift+Enter 换行'} value={goal} disabled={state.busy || state.setupNeeded || taskLocked} onChange={e => setGoal(e.target.value)} onKeyDown={e => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return
                 if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); if (taskLocked) return; if (last?.status === 'planned') void execute(); else void send() }
               }} rows={3} />
               <div className="fd-agent-actions">
                 {resumePrevious ? <span className="fd-agent-small">沿用原任务的目标与预算</span> : <label className="fd-agent-check" title={planSupported ? undefined : `${acpBrand} 没有提供规划模式，只能直接执行`}><input type="checkbox" checked={planFirst && planSupported} disabled={disabled || !planSupported} onChange={e => setPlanFirst(e.target.checked)} />先拟计划</label>}
-                {state.busy ? <button className="fd-agent-stop" disabled={working} onClick={() => { queue.notifyUserCancel(); void act(() => api.cancel()) }}>停止</button>
-                  : last?.status === 'planned' ? <button className="fd-agent-primary" disabled={disabled || taskLocked} onClick={() => void execute()}>确认并执行 ↗</button>
-                    : <button className="fd-agent-primary" disabled={disabled || state.setupNeeded || !goal.trim() || taskLocked} onClick={() => void send()}>{resumePrevious ? '继续原任务' : planFirst && planSupported ? '拟定计划' : '开始执行'} ↗</button>}
+                {state.busy ? <button key="stop" className="fd-agent-stop" disabled={working} onClick={() => { queue.notifyUserCancel(); void act(() => api.cancel()) }}>停止</button>
+                  : last?.status === 'planned' ? <button key="execute" className="fd-agent-primary" disabled={disabled || taskLocked} onClick={() => void execute()}>确认并执行 ↗</button>
+                    : <button key="send" className="fd-agent-primary" disabled={disabled || state.setupNeeded || !goal.trim() || taskLocked} onClick={() => void send()}>{resumePrevious ? '继续原任务' : planFirst && planSupported ? '拟定计划' : '开始执行'} ↗</button>}
               </div>
               </div>
+              {telemetry ? <TelemetryBar telemetry={telemetry} /> : null}
             </>}
           </div>
         </>
