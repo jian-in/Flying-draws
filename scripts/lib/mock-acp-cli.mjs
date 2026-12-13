@@ -552,7 +552,7 @@ function runMockServer() {
           method: 'session/update',
           params: { sessionId: sid, update: { sessionUpdate: 'usage_update', used: 2400, size: 1048576 } }
         })
-        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { totalTokens: 320 } } })
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { totalTokens: 320, inputTokens: 40, outputTokens: 20, cachedReadTokens: 195, cachedWriteTokens: 65 } } })
       })().catch(err => {
         send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: String(err?.message || err) } })
       })

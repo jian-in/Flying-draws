@@ -1336,7 +1336,7 @@ export function AgentPanel({
                     : <button key="send" className="fd-agent-primary" disabled={disabled || state.setupNeeded || !goal.trim() || taskLocked} onClick={() => void send()}>{resumePrevious ? '继续原任务' : planFirst && planSupported ? '拟定计划' : '开始执行'} ↗</button>}
               </div>
               </div>
-              {telemetry ? <TelemetryBar telemetry={telemetry} /> : null}
+              {telemetry ? <TelemetryBar telemetry={telemetry} busy={state.busy} /> : null}
             </>}
           </div>
         </>

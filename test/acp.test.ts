@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AcpClient, detectAcpPresetBinary, detectAllAcpPresets, detectAntigravityBinary, resolveAcpCommand, toAcpMcpServers, windowsBatchLaunch } from '../src/main/acpClient.ts'
+import { AcpClient, acpCacheHitRate, detectAcpPresetBinary, detectAllAcpPresets, detectAntigravityBinary, resolveAcpCommand, toAcpMcpServers, windowsBatchLaunch } from '../src/main/acpClient.ts'
 import { AgentService, type AcpLaunchReview } from '../src/main/agent.ts'
 import { acpPlanTarget, type AcpPresetId, type AgentState, type AgentWorkItem } from '../src/shared/agent.ts'
 
@@ -136,7 +136,7 @@ rl.on('line', line => {
       }
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP回复：mode=' + mode + ',image=' + hasImage + ',model=' + model } } } })
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'usage_update', used: 2400, size: 1048576 } } })
-      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { totalTokens: 320 } } })
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: text.includes('NO_CACHE') ? { totalTokens: 90 } : { totalTokens: 320, inputTokens: 40, outputTokens: 20, cachedReadTokens: 195, cachedWriteTokens: 65 } } })
     })()
   }
 })
@@ -220,6 +220,18 @@ test('自动探测本地 agy 与自定义路径解析', async t => {
   assert.deepEqual(all, { antigravity: agyBin, claude: claudeBin, codex: codexBin, opencode: opencodeBin })
 })
 
+test('acpCacheHitRate：两种 inputTokens 口径都算对，没报缓存时不编数字', () => {
+  // Claude / Codex 适配器：inputTokens 不含缓存，总数是各项相加（Codex 的思考已含在输出里）
+  assert.equal(acpCacheHitRate({ totalTokens: 1100, inputTokens: 100, outputTokens: 100, cachedReadTokens: 800, cachedWriteTokens: 100 }), 0.8)
+  assert.equal(acpCacheHitRate({ totalTokens: 1100, inputTokens: 100, outputTokens: 100, cachedReadTokens: 800, cachedWriteTokens: 100, thoughtTokens: 60 }), 0.8)
+  // 缓存已算在 inputTokens 里
+  assert.equal(acpCacheHitRate({ totalTokens: 1100, inputTokens: 1000, outputTokens: 100, cachedReadTokens: 800 }), 0.8)
+  assert.equal(acpCacheHitRate({ totalTokens: 1150, inputTokens: 1000, outputTokens: 100, thoughtTokens: 50, cachedReadTokens: 800 }), 0.8)
+  assert.equal(acpCacheHitRate({ totalTokens: 1100, inputTokens: 1000, outputTokens: 100, cachedReadTokens: 0 }), 0)
+  assert.equal(acpCacheHitRate({ totalTokens: 1100, inputTokens: 1000, outputTokens: 100 }), null)
+  assert.equal(acpCacheHitRate({ cachedReadTokens: 0 }), null)
+})
+
 test('toAcpMcpServers 正确转换 MCP 配置并按 ACP 席位覆盖 FLYINGDRAWS_SEAT', () => {
   const list = toAcpMcpServers({
     flying_draws: {
@@ -291,6 +303,8 @@ test('AgentService 切到 ACP 后端：握手、选模型/思考深度、带图�
   assert.equal(doneRun.tools.length, 2)
   assert.equal(doneRun.tools[1].autoApproved, 'task_rule')
   assert.equal(doneRun.usage?.spentTokens, 320)
+  assert.equal(doneRun.usage?.cacheHitRate, 0.65)
+  assert.equal(service.snapshot().telemetry?.cacheHitRate, 0.65)
   assert.equal(service.snapshot().telemetry?.contextTokens, 2400)
   assert.equal(service.snapshot().telemetry?.contextLimit, 1048576)
 
@@ -309,7 +323,7 @@ test('AgentService 切到 ACP 后端：握手、选模型/思考深度、带图�
   assert.equal(planned.status, 'planned')
   assert.match(planned.reply, /mode=plan/)
 
-  await service.execute('按这个来')
+  await service.execute('按这个来 NO_CACHE')
   const executed = await waitFor(() => {
     const s = service.snapshot()
     const r = s.items[0]?.runs.at(-1)
@@ -317,6 +331,9 @@ test('AgentService 切到 ACP 后端：握手、选模型/思考深度、带图�
   })
   assert.equal(executed.status, 'completed')
   assert.match(executed.reply, /mode=default/)
+  // 这一轮没报缓存：不能沿用上一轮的命中率
+  assert.equal(executed.usage?.spentTokens, 90)
+  assert.equal(executed.usage?.cacheHitRate, null)
 
   // 取消运行中的 ACP 任务
   await service.submit({

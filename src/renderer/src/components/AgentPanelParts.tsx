@@ -219,7 +219,7 @@ export function ReviewBox({ run, disabled, onShow, onDecide }: {
   </div>
 }
 
-export function TelemetryBar({ telemetry }: { telemetry: AgentTelemetry }) {
+export function TelemetryBar({ telemetry, busy }: { telemetry: AgentTelemetry; busy: boolean }) {
   const ctx = telemetry.contextTokens ?? 0
   const limit = telemetry.contextLimit ?? 0
   const hasLimit = limit > 0
@@ -244,8 +244,8 @@ export function TelemetryBar({ telemetry }: { telemetry: AgentTelemetry }) {
         {hasLimit ? `${formatTokens(ctx)} / ${formatTokens(limit)}（${pct}%）` : ctx > 0 ? formatTokens(ctx) : '—'}
       </span>
       <span className="fd-agent-telemetry-items">
-        <span title={hasCache ? `提示词缓存命中率（已观测 ${obs} 次请求）` : `已观测 ${obs} 次请求`}>
-          {hasCache ? `缓存 ${Math.round(hit * 100)}%` : '缓存未上报'}
+        <span title={hasCache ? `提示词缓存命中率（${reqs > 0 ? `已观测 ${obs} 次请求` : '本轮合计'}）` : busy ? '收到缓存数据后显示；外部代理在一轮结束时才上报' : '没有收到缓存数据'}>
+          {hasCache ? `缓存 ${Math.round(hit * 100)}%` : busy ? '缓存 —' : '缓存未上报'}
         </span>
         {spent > 0 ? (
           <span title={reqs > 0 ? `本轮消耗 ${spent.toLocaleString()} tokens（${reqs} 次调用）` : `本轮消耗 ${spent.toLocaleString()} tokens`}>

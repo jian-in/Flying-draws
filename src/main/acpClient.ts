@@ -282,6 +282,28 @@ export interface AcpPromptResult {
   usage?: Record<string, unknown>
 }
 
+/**
+ * 一轮的提示词缓存命中率；代理没报缓存字段时返回 null。
+ * Claude、Codex 的适配器报的 inputTokens 不含缓存部分，总数是各项相加；
+ * 总数只等于输入加输出（或再加思考）时，说明缓存已经算在 inputTokens 里，不重复加。
+ */
+export function acpCacheHitRate(usage: Record<string, unknown>): number | null {
+  const count = (key: string): number | undefined => {
+    const value = usage[key]
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+  }
+  const read = count('cachedReadTokens')
+  if (read === undefined) return null
+  const input = count('inputTokens') ?? 0
+  const cached = read + (count('cachedWriteTokens') ?? 0)
+  const output = count('outputTokens') ?? 0
+  const total = count('totalTokens')
+  const inclusive = total !== undefined && input >= cached && total !== input + output + cached
+    && (total === input + output || total === input + output + (count('thoughtTokens') ?? 0))
+  const prompt = inclusive ? input : input + cached
+  return prompt > 0 ? read / prompt : null
+}
+
 export interface AcpPermissionOption {
   optionId: string
   name: string

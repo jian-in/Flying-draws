@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { AgentClient, type HostEvent } from './agentClient.ts'
 import {
   AcpClient,
+  acpCacheHitRate,
   detectAllAcpPresets,
   resolveAcpCommand,
   toAcpMcpServers,
@@ -720,7 +721,9 @@ export class AgentService extends EventEmitter {
           if (this.acpTrusted.length !== wasTrusted) await this.persistHostSettings().catch(error => this.report(error))
           this.acpCommandPath = command
           const loginHint = acpPresetSpec(this.acpConfig.preset)?.loginHint
-          const client = new AcpClient({ command, args: [...this.acpConfig.args], ...(loginHint ? { loginHint } : {}) })
+          // 不继承应用自己的工作目录：那是安装目录，代理拉起的 MCP 子进程没退干净时会占住它，旧包没法改名
+          await mkdir(this.root, { recursive: true })
+          const client = new AcpClient({ command, args: [...this.acpConfig.args], cwd: this.root, ...(loginHint ? { loginHint } : {}) })
           this.acpClient = client
           // 被宿主放弃的旧连接在退出前可能还有输出：只处理当前连接的事件
           client.on('update', (update: AcpSessionUpdate) => { if (this.acpClient === client) this.onAcpUpdate(update) })
@@ -1383,7 +1386,9 @@ export class AgentService extends EventEmitter {
         ...this.state.telemetry,
         requestsUsed: undefined,
         spentTokens: undefined,
-        estimatedCost: undefined
+        estimatedCost: undefined,
+        // Fuxi 报的是整个会话的命中率，可以沿用；ACP 每轮结束才报一次，上一轮的不能算到这一轮头上
+        ...(item.engine === 'acp' ? { cacheHitRate: null, cacheObservations: 0 } : {})
       }
     }
     this.state.busy = true
@@ -1644,6 +1649,8 @@ export class AgentService extends EventEmitter {
           const spent = typeof u.totalTokens === 'number'
             ? u.totalTokens
             : (typeof u.inputTokens === 'number' ? u.inputTokens : 0) + (typeof u.outputTokens === 'number' ? u.outputTokens : 0)
+          const cacheHitRate = acpCacheHitRate(u)
+          if (cacheHitRate !== null) Object.assign(this.ensureTelemetry(), { cacheHitRate, cacheObservations: 1 })
           if (spent > 0 || this.state.telemetry) this.syncFinishedUsage(run, spent > 0 ? spent : undefined)
         }
         const rawStop = typeof result?.stopReason === 'string' && result.stopReason ? result.stopReason : 'end_turn'

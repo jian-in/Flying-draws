@@ -163,6 +163,9 @@ export async function runAcpE2e({ home, debugPort, onCheck } = {}) {
     const hasThoughtAndReply = Boolean(runPerm.thinking?.includes('正在分析画布结构与工具需求')) && Boolean(runPerm.reply?.includes('thought=xhigh'))
     await page.click('清空')
     await page.until(() => page.js('!document.querySelector(".fd-agent-allowed")'), '清空已记住规则')
+    const usageText = await page.js(`document.querySelector('.fd-agent-telemetry')?.textContent ?? ''`)
+    recordCheck('ACP-USAGE', usageText.includes('缓存 65%') && runPerm.usage?.cacheHitRate === 0.65,
+      `ACP 上报的缓存命中率显示在用量条上（${usageText.replace(/\s+/g, ' ').trim()}）`)
     recordCheck('ACP-STREAM-PERM-RULE', runPerm.status === 'completed' && secondAutoApproved && hasThoughtAndReply && allowedText.includes('1'),
       'ACP 流式思考、单次允许记忆自动放行第二条相同调用及清空规则')
 
