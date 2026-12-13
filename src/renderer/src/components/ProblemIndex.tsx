@@ -16,11 +16,20 @@ import {
 } from '../problemCards'
 import type { ProblemQueueSnapshot } from '../problemQueue'
 import type { SelfTestView } from '../useSelfTest'
+import type { MockExamCard, MockExamView } from '../useMockExam'
+import { dueLabel, isDue } from '../../../shared/study.ts'
 import './ProblemIndex.css'
 
 const REFRESH_IDLE_MS = 180
 const REFRESH_BUSY_MS = 450
 const COUNT_STORAGE_KEY = 'fd:problem-queue-count'
+const EXAM_COUNT_KEY = 'fd:mock-exam-count'
+const EXAM_MAX = 20
+
+type CardFilter = { kind: 'all' } | { kind: 'due' } | { kind: 'wrong' } | { kind: 'topic'; topic: string }
+
+/** 错题：批改里有判错的批注，或自评过「不会」 */
+const isWrong = (c: ProblemCardItem): boolean => c.wrongMarks > 0 || (c.review?.lapses ?? 0) > 0
 
 export interface ProblemIndexHandle {
   scheduleRefresh(): void
@@ -36,7 +45,7 @@ function readSavedCount(): number {
 }
 
 function cardsDigest(cards: readonly ProblemCardItem[]): string {
-  return cards.map((c) => `${c.id}\t${c.ref}\t${c.title}\t${c.explained ? 1 : 0}\t${c.imageCount}\t${c.formulaCount}`).join('\n')
+  return cards.map((c) => `${c.id}\t${c.ref}\t${c.title}\t${c.explained ? 1 : 0}\t${c.imageCount}\t${c.formulaCount}\t${c.wrongMarks}\t${c.review?.due ?? ''}\t${c.review?.lapses ?? ''}`).join('\n')
 }
 
 function BookIcon() {
@@ -63,14 +72,27 @@ export const ProblemIndex = forwardRef<
     selfTest: SelfTestView | null
     onStartSelfTest(frameId: string): void
     onStopSelfTest(): void
+    /** 今日复习：按到期先后依次自测这些卡片 */
+    onStartReview(frameIds: string[]): void
+    exam: MockExamView | null
+    onStartExam(cards: MockExamCard[]): void
   }
 >(function ProblemIndex(
-  { open, board, api, queue, onStartQueue, onStopQueue, onDismissNotice, onClose, selfTest, onStartSelfTest, onStopSelfTest },
+  { open, board, api, queue, onStartQueue, onStopQueue, onDismissNotice, onClose, selfTest, onStartSelfTest, onStopSelfTest, onStartReview, exam, onStartExam },
   ref
 ) {
   const [cards, setCards] = useState<ProblemCardItem[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [count, setCount] = useState<number>(readSavedCount)
+  const [filter, setFilter] = useState<CardFilter>({ kind: 'all' })
+  const [examCount, setExamCount] = useState<number>(() => {
+    try {
+      const n = Number(window.localStorage.getItem(EXAM_COUNT_KEY))
+      return n >= 1 && n <= EXAM_MAX ? Math.round(n) : 5
+    } catch {
+      return 5
+    }
+  })
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastDigestRef = useRef<string>('')
   const lastSelectedRef = useRef<string | null>(null)
@@ -160,6 +182,33 @@ export const ProblemIndex = forwardRef<
   }
 
   const explainedTotal = cards.filter((c) => c.explained).length
+  const now = Date.now()
+  const dueCards = cards.filter((c) => c.explained && isDue(c.review, now)).sort((a, b) => (a.review?.due ?? 0) - (b.review?.due ?? 0))
+  const wrongTotal = cards.filter(isWrong).length
+  const topicCounts = new Map<string, number>()
+  for (const c of cards) for (const t of c.topics) topicCounts.set(t, (topicCounts.get(t) ?? 0) + 1)
+  const topics = [...topicCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh'))
+  const activeFilter: CardFilter = filter.kind === 'topic' && !topicCounts.has(filter.topic) ? { kind: 'all' } : filter
+  const visible = cards.filter((c) =>
+    activeFilter.kind === 'due' ? c.explained && isDue(c.review, now)
+      : activeFilter.kind === 'wrong' ? isWrong(c)
+        : activeFilter.kind === 'topic' ? c.topics.includes(activeFilter.topic)
+          : true)
+  const examPool = visible.filter((c) => c.explained)
+  const examPlanned = Math.min(examCount, examPool.length)
+  const examRunning = exam?.phase === 'running'
+  const busy = Boolean(selfTest || examRunning)
+  const startExam = () => {
+    // 从当前筛选出的已讲题里随机抽，按 F 编号顺序做
+    const picked = [...examPool].sort(() => Math.random() - 0.5).slice(0, examPlanned)
+    picked.sort((a, b) => cards.indexOf(a) - cards.indexOf(b))
+    onStartExam(picked.map((c) => ({ frameId: c.id, ref: c.ref, title: c.name, topics: c.topics })))
+  }
+  const chip = (key: string, label: string, n: number, on: boolean, pick: CardFilter) => (
+    <button key={key} type="button" className={`fd-pidx-chip${on ? ' is-on' : ''}`} aria-pressed={on} onClick={() => setFilter(on ? { kind: 'all' } : pick)}>
+      {label} <span>{n}</span>
+    </button>
+  )
   const selectedCard = selectedId ? cards.find((c) => c.id === selectedId) ?? null : null
   const remain = remainingUnexplainedCount(cards, selectedCard?.id ?? null)
   const plannedCount = Math.min(count, remain)
@@ -310,6 +359,8 @@ export const ProblemIndex = forwardRef<
                 结束自测
               </button>
             </>
+          ) : examRunning ? (
+            <p className="fd-pidx-hint">模考进行中，交卷或放弃后才能单独自测。</p>
           ) : selectedCard?.explained ? (
             <button
               type="button"
@@ -325,6 +376,55 @@ export const ProblemIndex = forwardRef<
         </section>
       ) : null}
 
+      {cards.length > 0 ? (
+        <section className="fd-pidx-study" aria-label="复习和模考">
+          <div className="fd-pidx-chips" role="group" aria-label="筛选题目">
+            {chip('all', '全部', cards.length, activeFilter.kind === 'all', { kind: 'all' })}
+            {chip('due', '今日复习', dueCards.length, activeFilter.kind === 'due', { kind: 'due' })}
+            {chip('wrong', '错题', wrongTotal, activeFilter.kind === 'wrong', { kind: 'wrong' })}
+            {topics.map(([topic, n]) => chip(`t:${topic}`, `#${topic}`, n, activeFilter.kind === 'topic' && activeFilter.topic === topic, { kind: 'topic', topic }))}
+          </div>
+          <div className="fd-pidx-study-actions">
+            <button
+              type="button"
+              className="fd-pidx-selftest-btn fd-pidx-review-go"
+              disabled={!dueCards.length || busy}
+              onClick={() => onStartReview(dueCards.map((c) => c.id))}
+              title="按到期先后一道道自测，做完自评，排下次复习"
+            >
+              {dueCards.length ? `开始今日复习（${dueCards.length} 道）` : '今天没有要复习的题'}
+            </button>
+            <div className="fd-pidx-exam">
+              <label>
+                模考
+                <input
+                  type="number"
+                  aria-label="模考题数"
+                  min={1}
+                  max={EXAM_MAX}
+                  value={examCount}
+                  onChange={(e) => {
+                    const n = Math.min(EXAM_MAX, Math.max(1, Math.round(Number(e.target.value) || 1)))
+                    setExamCount(n)
+                    try { window.localStorage.setItem(EXAM_COUNT_KEY, String(n)) } catch {}
+                  }}
+                />
+                道
+              </label>
+              <button
+                type="button"
+                className="fd-pidx-selftest-btn fd-pidx-exam-go"
+                disabled={!examPlanned || busy}
+                onClick={startExam}
+                title="从下面筛选出的已讲题里随机抽题，遮住全部讲解并计时，交卷后逐题自评"
+              >
+                开始模考{examPlanned ? `（${examPlanned} 道）` : ''}
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
       <div className="fd-pidx-list" role="list" aria-label="题目卡片列表">
         {cards.length === 0 ? (
           <div className="fd-pidx-empty">
@@ -334,7 +434,7 @@ export const ProblemIndex = forwardRef<
             </p>
           </div>
         ) : (
-          cards.map((card) => {
+          visible.length === 0 ? <p className="fd-pidx-hint fd-pidx-filter-empty">没有符合这个筛选的题。</p> : visible.map((card) => {
             const isRunning = queue.active && queue.currentFrameId === card.id
             const isSelected = selectedId === card.id
             const stateClass = isRunning ? ' is-running' : card.explained ? ' is-explained' : ''
@@ -352,14 +452,19 @@ export const ProblemIndex = forwardRef<
                 data-frame-ref={card.ref}
                 className={`fd-pidx-row${stateClass}${selClass}`}
                 aria-current={isRunning ? 'step' : isSelected ? 'true' : undefined}
-                title={`${card.ref}「${card.title}」· ${card.imageCount} 张题图，${card.formulaCount} 条代理公式`}
+                title={`${card.ref}「${card.title}」· ${card.imageCount} 张题图，${card.formulaCount} 条代理公式${card.review ? `，下次复习：${dueLabel(card.review, now)}` : ''}`}
                 onClick={() => jumpToCard(card)}
               >
                 <span className="fd-pidx-mark" aria-hidden="true">
                   {isRunning ? '●' : card.explained ? '✓' : ''}
                 </span>
                 <span className="fd-pidx-ref">{card.ref}</span>
-                <span className="fd-pidx-name">{card.title}</span>
+                <span className="fd-pidx-name">
+                  {card.name}
+                  {card.topics.map((t) => <span key={t} className="fd-pidx-topic">#{t}</span>)}
+                </span>
+                {isWrong(card) ? <span className="fd-pidx-flag is-wrong" title={card.wrongMarks ? `批改里有 ${card.wrongMarks} 处判错` : '自评过「不会」'}>错题</span> : null}
+                {card.explained && isDue(card.review, now) ? <span className="fd-pidx-flag is-due">待复习</span> : null}
                 <span className={`fd-pidx-badge${isRunning ? ' is-running' : card.explained ? ' is-explained' : ''}`}>
                   {isRunning ? '讲解中' : card.explained ? '已讲' : '未讲'}
                 </span>

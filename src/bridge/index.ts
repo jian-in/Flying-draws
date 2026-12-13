@@ -14,6 +14,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { expandDerivations, formatDerivationWarnings, MAX_DERIVATION_STEPS, MAX_WHY_LENGTH } from './derivation.js'
+import { MAX_PLOT_FUNCTIONS, MAX_PLOT_POINTS } from './plot.js'
+import { MAX_GRADE_REASON, MAX_GRADE_STEPS } from './grade.js'
 
 // FLYINGDRAWS_HOME 和桌面应用用的是同一个变量；桥接拉起应用时环境变量会传下去
 const OVERRIDE_HOME = process.env.FLYINGDRAWS_HOME ? resolve(process.env.FLYINGDRAWS_HOME) : null
@@ -1107,6 +1109,52 @@ const derivationOp = z.object({
     .describe('Name for this derivation; its steps become "<id>_1", "<id>_2", … so later ops can use them as "near" (e.g. near "<id>_<last>" to continue below).')
 })
 
+// 函数图像：桥接用本地求值器采样，换成一张 SVG 图片（见 ./plot.ts）
+const plotRange = z.array(z.number()).length(2)
+const plotOp = z.object({
+  op: z.literal('add_plot'),
+  functions: z
+    .array(
+      z.object({
+        latex: z.string().trim().min(1).max(500).describe('y as a function of x in LaTeX, e.g. "\\frac{1}{x-1}" or "y=x^2\\ln x". Only the letter x; put \\cdot between a letter and "(".'),
+        label: z.string().trim().max(40).optional().describe('Plain-text label drawn near the curve, e.g. "y=1/(x-1)".'),
+        color: z.string().optional().describe('Curve color as hex (default blue, red, green, orange in order).')
+      })
+    )
+    .min(1)
+    .max(MAX_PLOT_FUNCTIONS)
+    .describe('Functions to draw on the same axes.'),
+  x_range: plotRange.describe('[from, to] for x, e.g. [-3, 3].'),
+  y_range: plotRange.optional().describe('[from, to] for y. Omit to fit the curves (spikes near vertical asymptotes are cut off).'),
+  points: z
+    .array(z.object({ x: z.number(), y: z.number(), label: z.string().trim().max(40).optional() }))
+    .max(MAX_PLOT_POINTS)
+    .optional()
+    .describe('Points to mark, e.g. extrema or intersections, with an optional plain-text label like "(1, 2)".'),
+  width: z.number().min(160).max(1200).optional().describe('Width in px (default 420).'),
+  height: z.number().min(120).max(900).optional().describe('Height in px (default 300).'),
+  ...imagePlaceFields
+})
+
+// 批改批注：代理认字并给判断，桥接先本地验算再画（见 ./grade.ts）
+const gradeOp = z.object({
+  op: z.literal('grade_steps'),
+  steps: z
+    .array(
+      z.object({
+        latex: z.string().trim().min(1).max(1000).describe('This line of the user\'s handwriting transcribed into LaTeX exactly as written, mistakes included. Start it with "=" when the line continues the previous one. "?" if you cannot read it.'),
+        y: z.number().describe('Top of this line on the canvas (from the row list in the task).'),
+        verdict: z.enum(['ok', 'wrong', 'follows', 'unclear']).describe('Your judgement: ok, wrong (the first error, or an unrelated new one), follows (correctly follows from an earlier wrong step), unclear (cannot read).'),
+        reason: z.string().trim().max(MAX_GRADE_REASON).optional().describe('For wrong: what is wrong, in a few words, e.g. "漏了系数 2".'),
+        why: z.string().trim().max(60).optional().describe('Only when the line holds just under a condition: "代入 x=2", "令 t=…", "等价无穷小" … Such lines are not checked numerically.')
+      })
+    )
+    .min(1)
+    .max(MAX_GRADE_STEPS),
+  x: z.number().describe('Left edge of the mark column (from the task).'),
+  frame: framePlacement
+})
+
 // 照图还原：坐标都在 space 坐标系里（通常就是原图像素），画布负责换算，不用算画布坐标
 const tracePoint = z.array(z.number()).length(2)
 const traceElement = z.discriminatedUnion('kind', [
@@ -1151,7 +1199,7 @@ const traceOp = z.object({
   elements: z.array(traceElement).min(1).max(500).describe('Every box, text and line you see in the image, with positions, colors and text as in the image.')
 })
 
-const drawOpSchema = z.discriminatedUnion('op', [...addOps, ...addImageOps, derivationOp, ...modifyOps, traceOp])
+const drawOpSchema = z.discriminatedUnion('op', [...addOps, ...addImageOps, derivationOp, plotOp, gradeOp, ...modifyOps, traceOp])
 type DrawOpInput = z.infer<typeof drawOpSchema>
 
 const MAX_IMAGE_FILE_BYTES = 3 * 1024 * 1024
@@ -1354,7 +1402,8 @@ server.registerTool(
           (frames ? ` Your proposed frames: ${frames}.` : '') +
           (images ? ` Your proposed images: ${images}.` : '') +
           (proposedMoves ? ` Planned moves: ${proposedMoves}.` : '') +
-          formatDerivationWarnings(expanded.warnings, res.new_images, true)
+          formatDerivationWarnings(expanded.warnings, res.new_images, true) +
+          (expanded.notes.length ? ` ${expanded.notes.join(' ')}` : '')
       )
     }
   })
@@ -1378,6 +1427,7 @@ server.registerTool(
       'For math, use add_math with LaTeX: the canvas typesets it with KaTeX (real fractions, integrals, matrices) and later reads show the LaTeX. ' +
       'For a derivation or calculation with several steps, use add_derivation: one transformation per step (substituting, cancelling, simplifying are separate steps), ' +
       'each step after the first with a short "why"; it stacks the steps and lines up the "=" signs. Use add_math for a single standalone formula. Never skip steps, and never write fractions as a/b in plain text. ' +
+      'To graph a function (monotonicity, extrema, limits, area under a curve), use add_plot with the LaTeX of y in terms of x and an x_range: the canvas samples it exactly, draws axes and ticks, breaks the curve at vertical asymptotes and marks the points you list. ' +
       'To place a picture or chart you made yourself, use add_image with a file path, SVG markup or base64 data. ' +
       'Only these tools change the canvas: do not edit board files or paste into the app window. ' +
       'Returns the updated canvas description. Things you drew are tagged with your agent name in later reads.',
@@ -1428,7 +1478,8 @@ server.registerTool(
       (frames ? ` Your new frames: ${frames}.` : '') +
       (images ? ` Your new images: ${images}.` : '') +
       (movedSummary ? ` Moved ids: ${movedSummary}.` : '') +
-      formatDerivationWarnings(expanded.warnings, res.new_images, false)
+      formatDerivationWarnings(expanded.warnings, res.new_images, false) +
+      (expanded.notes.length ? ` ${expanded.notes.join(' ')}` : '')
     return { content: boardContent(res, header) }
   })
 )

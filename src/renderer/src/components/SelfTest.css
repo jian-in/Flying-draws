@@ -105,3 +105,182 @@
 .fd-selftest-bar .fd-selftest-primary:hover {
   background: #1864ab;
 }
+
+.fd-selftest-bar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.fd-selftest-rate {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.fd-selftest-rate button[data-rating='1'] {
+  border-color: #e03131;
+  color: #e03131;
+}
+
+.fd-selftest-rate button[data-rating='2'] {
+  border-color: #f08c00;
+  color: #f08c00;
+}
+
+.fd-selftest-rate button[data-rating='3'],
+.fd-selftest-rate button[data-rating='4'] {
+  border-color: #2f9e44;
+  color: #2f9e44;
+}
+
+.fd-exam-clock {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 模考报告：浮在画布右上，题册收起时也看得见 */
+.fd-exam-report {
+  position: absolute;
+  top: 76px;
+  right: 16px;
+  z-index: 9;
+  width: 320px;
+  max-height: calc(100% - 170px);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--fd-surface);
+  border: var(--fd-line) solid var(--fd-border);
+  box-shadow: var(--fd-shadow);
+  color: var(--fd-text);
+  font-size: 12px;
+}
+
+.fd-exam-report header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.fd-exam-report h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.fd-exam-report h3 {
+  margin: 12px 0 6px;
+  font-size: 13px;
+}
+
+.fd-exam-close {
+  border: none;
+  background: transparent;
+  color: var(--fd-muted);
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.fd-exam-summary {
+  margin: 8px 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fd-exam-hint {
+  margin: 0 0 8px;
+  color: var(--fd-muted);
+}
+
+.fd-exam-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.fd-exam-card {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  align-items: baseline;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fd-exam-ref {
+  color: #1971c2;
+  font-weight: 600;
+}
+
+.fd-exam-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fd-exam-time {
+  color: var(--fd-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-exam-rate {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.fd-exam-rate button {
+  flex: 1;
+  padding: 3px 0;
+  border-radius: 999px;
+  border: 1px solid var(--fd-hair-strong, var(--fd-border));
+  background: transparent;
+  color: var(--fd-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.fd-exam-rate button.is-picked {
+  border-color: #1971c2;
+  background: #1971c2;
+  color: #fff;
+}
+
+.fd-exam-topic {
+  display: grid;
+  grid-template-columns: 96px 1fr 34px;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.fd-exam-topic-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fd-exam-topic-track {
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--fd-text) 10%, transparent);
+  overflow: hidden;
+}
+
+.fd-exam-topic-track span {
+  display: block;
+  height: 100%;
+  background: #2f9e44;
+}
+
+.fd-exam-topic-count {
+  text-align: right;
+  color: var(--fd-muted);
+  font-variant-numeric: tabular-nums;
+}

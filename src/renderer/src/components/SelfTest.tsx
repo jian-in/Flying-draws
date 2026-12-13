@@ -1,7 +1,8 @@
-// 自测模式的界面：画布上标出还没揭开的步骤在哪（虚线框，下一步可以直接点开），顶部一条进度和操作。
+// 自测模式的界面：画布上标出还没揭开的步骤在哪（虚线框，下一步可以直接点开），底部一条进度和操作。
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { Api } from '../canvas/types'
 import type { SelfTestView } from '../useSelfTest'
+import { MAX_HINT_LEVEL, RATING_LABELS, RATINGS, titleWithoutTopics, type Rating } from '../../../shared/study.ts'
 import './SelfTest.css'
 
 export interface SelfTestOverlayHandle {
@@ -66,24 +67,54 @@ export function SelfTestBar(props: {
   onRevealAll(): void
   onRemask(): void
   onStop(): void
+  /** 全部揭开后自评，记进复习排期 */
+  onRate?(rating: Rating): void
+  /** 卡住时要一级提示；hintLevel 是这一步已经要过几级 */
+  onHint?(): void
+  hintLevel?: number
+  /** 今日复习还剩几道（不含这一道） */
+  reviewLeft?: number
 }) {
-  const { view, onNext, onRevealAll, onRemask, onStop } = props
+  const { view, onNext, onRevealAll, onRemask, onStop, onRate, onHint, hintLevel = 0, reviewLeft = 0 } = props
   if (!view) return null
   const total = view.steps.length
   const done = view.revealed >= total
   return (
     <div className="fd-selftest-bar" role="status" aria-live="polite">
       <span className="fd-selftest-label">
-        自测「{view.title}」
+        自测「{titleWithoutTopics(view.title) || view.title}」
         <span className="fd-selftest-progress">{done ? `${total} 步已全部揭开` : `已揭开 ${view.revealed}/${total} 步`}</span>
+        {reviewLeft ? <span className="fd-selftest-progress">今日复习还剩 {reviewLeft} 道</span> : null}
       </span>
       {done ? (
-        <button type="button" onClick={onRemask} title="把这张卡片里的讲解重新遮住，再做一遍">重新遮住</button>
+        <>
+          {onRate ? (
+            <span className="fd-selftest-rate" role="group" aria-label="这题做得怎么样">
+              {RATINGS.map((rating) => (
+                <button key={rating} type="button" data-rating={rating} onClick={() => onRate(rating)} title="记进这道题的复习排期">
+                  {RATING_LABELS[rating]}
+                </button>
+              ))}
+            </span>
+          ) : null}
+          <button type="button" onClick={onRemask} title="把这张卡片里的讲解重新遮住，再做一遍">重新遮住</button>
+        </>
       ) : (
         <>
           <button type="button" className="fd-selftest-primary" onClick={onNext} title="先自己写出这一步，再揭开对照">
             揭开下一步
           </button>
+          {onHint ? (
+            <button
+              type="button"
+              className="fd-selftest-hint"
+              disabled={hintLevel >= MAX_HINT_LEVEL}
+              onClick={onHint}
+              title="让代理在卡片右边写一条提示，不揭答案；一级比一级具体，会调用模型"
+            >
+              {hintLevel >= MAX_HINT_LEVEL ? '提示已用完' : `给点提示 ${hintLevel + 1}/${MAX_HINT_LEVEL}`}
+            </button>
+          ) : null}
           <button type="button" onClick={onRevealAll}>全部揭开</button>
         </>
       )}

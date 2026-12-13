@@ -295,11 +295,12 @@ export function gradeStepsGoal(t: Pick<HandwritingTarget, 'frameId' | 'title' | 
       (t.frameAt ? `截图时卡片左上角在 (${r(t.frameAt.x)}, ${r(t.frameAt.y)})，读到的位置变了的话，下面所有坐标按同样的位移平移。` : '') +
       '上面的分行只是参考：一行里写了两步、或一步跨了两行时，按实际的步骤来。',
     '2. 逐步判断：这一步能不能由上一步（或题目条件）推出来，计算、公式、定理的使用条件都要看。' +
-      '只在第一处出错的地方标错；后面因为它跟着错的步骤标「承上步」，和它无关的新错误照常标错。看不清的字不要猜。',
-    `3. 用 canvas_draw 在笔迹右侧加批注，每一步一个 add_math${withFrame}，x 统一取 ${r(t.markX)}，y 取那一步所在行的上边：` +
-      `对的 latex 写 "\\checkmark"、color "${GRADE_COLORS.ok}"；` +
-      `错的写 "\\times\\ \\text{理由}"、color "${GRADE_COLORS.wrong}"，理由 12 字以内，说清错在哪，例如「漏了系数 2」「ln(a+b) 不能拆开」；` +
-      `承上步的写 "\\text{承上步}"、看不清的写 "\\text{? 看不清}"，color 都用 "${GRADE_COLORS.unclear}"。`,
+      '只在第一处出错的地方判 wrong；后面因为它跟着错的步骤判 follows（承上步），和它无关的新错误照常判 wrong。看不清的字不要猜，判 unclear。',
+    `3. 用 canvas_draw 的 grade_steps 一次交上所有步骤（x 填 ${r(t.markX)}${key ? `，frame 填 "${key}"` : ''}）：` +
+      '每一步给 latex（把用户写的原样认成 LaTeX，写错的地方也照抄，接着上一行写的以「=」开头）、y（那一步所在行的上边）、verdict 和 reason（判错时 12 字以内说清错在哪，例如「漏了系数 2」「ln(a+b) 不能拆开」）；' +
+      '只在代入数值、换元、省略极限号这类有前提的行写 why（如「代入 x=2」）。画布会先拿本地验算把每一步比一遍：两边不等的一律判错，验过的标「验算通过」，' +
+      `然后在笔迹右侧画 ✓（${GRADE_COLORS.ok}）、✗（${GRADE_COLORS.wrong}）、承上步和看不清（${GRADE_COLORS.unclear}）。不要再自己逐个画 ✓ / ✗。` +
+      '返回结果会说明哪一步被验算改判；你判对、验算判错时，先回看笔迹：是认错了字就删掉那几个批注重新交，确实写错了就照验算的结论讲。',
     `4. 有错时，从 (${r(t.fixAt.x)}, ${r(t.fixAt.y)}) 起用 add_derivation 从出错的上一步写起，给出正确做法：` +
       `一步只做一次变形，第二步起每步写 why，color "${GRADE_COLORS.fix}"，分式写成 \\frac 上下分式${withFrame ? '，带上同一个 frame' : ''}。全对就不用写。`,
     '不要移动、修改或删除用户的笔迹、题图和画布上已有的其他内容。最后用两三句话总结：哪几步对、第一处错在哪、该怎么改；全对就说全对，并点出最关键的一步。'

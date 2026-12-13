@@ -68,12 +68,8 @@ test('从上一步最后一段开始验等号续行，也检查行内相邻等�
 })
 
 test('跳过关系、方程、定义、未知函数、换元、超出范围及无足够实数样本的表达式', () => {
+  // 极限、导数、积分和求和的验算在 derivationCalculus.test.ts
   const unsupported = [
-    [String.raw`\lim_{x\to0}\frac{\sin x}{x}`, '=2'],
-    [String.raw`\int_0^1 x\mathrm{d}x`, '=2'],
-    [String.raw`\sum_{n=1}^{10} n`, '=2'],
-    [String.raw`\prod_{n=1}^{10} n`, '=2'],
-    [String.raw`\frac{d}{dx}x^2`, '=2'],
     [String.raw`g'(x)`, '=2'],
     [String.raw`\infty + x`, '=2'],
     [String.raw`x\pm1`, '=2'],

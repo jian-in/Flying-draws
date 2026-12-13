@@ -3,6 +3,7 @@
 import { isFrameKind } from '../../shared/canvasPlan.ts'
 import { isFormulaElement } from '../../shared/mathFollowUp.ts'
 import { frameNumbers, isCanvasMarker, type FrameNumberCandidate } from '../../shared/readingOrder.ts'
+import { cardTopics, readReview, titleWithoutTopics, type ReviewState } from '../../shared/study.ts'
 
 export { frameNumbers }
 
@@ -22,6 +23,14 @@ export interface ProblemCardItem {
   ref: string
   /** 卡片标题（缺省为「未命名卡片」） */
   title: string
+  /** 去掉 #考点 标签后的标题，目录里显示它 */
+  name: string
+  /** 标题里的 #考点 标签 */
+  topics: string[]
+  /** 卡片里批改判错的批注数（代理画的、以 \times 开头的公式） */
+  wrongMarks: number
+  /** 间隔复习记录 */
+  review: ReviewState | null
   /** 卡片里已有代理画出的公式（author === 'agent' 且带 math，非未确认提议） */
   explained: boolean
   /** 卡片内非公式题图数量 */
@@ -72,6 +81,7 @@ export function listProblemCards(rawElements: readonly ProblemSceneElement[]): P
   const frameById = new Map<string, ProblemSceneElement>()
   const imageCounts = new Map<string, number>()
   const formulaCounts = new Map<string, number>()
+  const wrongCounts = new Map<string, number>()
 
   for (const el of rawElements) {
     if (el.isDeleted || isCanvasMarker(el)) continue
@@ -83,6 +93,7 @@ export function listProblemCards(rawElements: readonly ProblemSceneElement[]): P
     if (isFormulaElement(el)) {
       if (isAgentFormula(el)) {
         formulaCounts.set(el.frameId, (formulaCounts.get(el.frameId) ?? 0) + 1)
+        if (/^\s*\\times\b/.test(String(flyingdrawsData(el)?.math ?? ''))) wrongCounts.set(el.frameId, (wrongCounts.get(el.frameId) ?? 0) + 1)
       }
     } else {
       imageCounts.set(el.frameId, (imageCounts.get(el.frameId) ?? 0) + 1)
@@ -103,6 +114,10 @@ export function listProblemCards(rawElements: readonly ProblemSceneElement[]): P
       id,
       ref,
       title,
+      name: titleWithoutTopics(title) || title,
+      topics: cardTopics(title),
+      wrongMarks: wrongCounts.get(id) ?? 0,
+      review: readReview(frame.customData),
       explained: formulaCount > 0,
       imageCount,
       formulaCount,
