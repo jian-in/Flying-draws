@@ -121,12 +121,12 @@ export const routes = {
       throwIfAborted(ctx?.signal)
       // 先不要图，算完语义发现需要时再要，省一次导出；全程处于 serialized() 内避免并发切画板串写
       const imageScope = read.frame || read.region ? { frame: read.frame, region: read.region } : undefined
-      let snap = await takeSnapshot(image === 'always', imageScope)
+      let snap = await takeSnapshot(boardId, image === 'always', imageScope)
       throwIfAborted(ctx?.signal)
       let accepted = await acceptSceneResult(snap.sceneJson, boardId)
       let res = describe(accepted.scene, accepted.version, opts, snap.pngBase64, boardId, viewer)
       if (image === 'auto' && res.needs_image && !snap.pngBase64) {
-        snap = await takeSnapshot(true, imageScope)
+        snap = await takeSnapshot(boardId, true, imageScope)
         throwIfAborted(ctx?.signal)
         accepted = await acceptSceneResult(snap.sceneJson, boardId)
         res = describe(accepted.scene, accepted.version, opts, snap.pngBase64, boardId, viewer)
@@ -196,7 +196,7 @@ export const routes = {
       if (!win || win.isDestroyed() || win.isMinimized()) bringToFront()
       const boardId = await ensureBoard(body.board, ctx?.signal)
       throwIfAborted(ctx?.signal)
-      const snap = await takeSnapshot(true)
+      const snap = await takeSnapshot(boardId, true)
       throwIfAborted(ctx?.signal)
       const { version: ver, scene } = await acceptSceneResult(snap.sceneJson, boardId)
       const elements = (scene.elements ?? []) as SceneElement[]

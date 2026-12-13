@@ -1,11 +1,26 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  cardTopics, titleWithoutTopics, scheduleReview, readReview, isDue, dueLabel, examReport, formatDuration,
+  cardTopics, titleWithoutTopics, scheduleReview, readReview, isDue, isReadyForReview, sampleExam, dueLabel, examReport, formatDuration,
   selfTestHintGoal, selfTestHintDisplay, retrievability, type ReviewState
 } from '../src/shared/study.ts'
 
 const DAY = 86_400_000
+
+test('模考无放回抽取，按原卡片顺序展示，不改原数组', () => {
+  const pool = ['A', 'B', 'C', 'D']
+  assert.deepEqual(sampleExam(pool, 2, () => 0.99), ['A', 'D'])
+  assert.deepEqual(sampleExam(pool, 9), pool)
+  assert.deepEqual(pool, ['A', 'B', 'C', 'D'])
+  const pairs = new Map<string, number>()
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) {
+    const draws = [i / 4, j / 3]
+    const pair = sampleExam(pool, 2, () => draws.shift()!).join('')
+    pairs.set(pair, (pairs.get(pair) ?? 0) + 1)
+  }
+  assert.equal(pairs.size, 6)
+  assert.ok([...pairs.values()].every(n => n === 2))
+})
 
 test('卡片标题里的 #考点 标签', () => {
   assert.deepEqual(cardTopics('例 12 ✓ #等价无穷小 #洛必达法则 #等价无穷小'), ['等价无穷小', '洛必达法则'])
@@ -26,6 +41,9 @@ test('间隔复习：第一次评分按 FSRS 初始稳定性排期，「不会�
   assert.equal(again.due, now + 10 * 60_000)
   assert.equal(again.lapses, 1)
   assert.ok(isDue(again, now))
+  assert.ok(!isReadyForReview(again, now + 599_999))
+  assert.ok(isReadyForReview(again, now + 600_000))
+  assert.ok(!isReadyForReview(null, now))
   assert.ok(!isDue(good, now))
   assert.equal(dueLabel(good, now), '3 天后')
 })

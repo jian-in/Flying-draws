@@ -1,5 +1,5 @@
 // grade_steps：「批改这几步」的批注。代理只负责把手写认成 LaTeX、给出自己的判断，
-// 每一步对不对先拿本地验算比一遍：验出两边不等的一律判错，验过的打「验算通过」。
+// 每一步对不对先拿本地验算比一遍：验出两边不等的一律判错，验过的打「抽样相符」。
 // 桥接在发给画布前把它换成一列 add_math 批注。
 import { verifyDerivation, type EqualityMismatch, type StepCheck } from './derivationCheck.js'
 
@@ -46,7 +46,7 @@ export function decideGrades(steps: readonly { verdict: GradeVerdict; reason?: s
 }
 
 export function gradeMarkLatex(verdict: GradeVerdict, reason: string | undefined, verified: boolean): string {
-  if (verdict === 'ok') return verified ? '\\checkmark\\ {\\small\\text{验算通过}}' : '\\checkmark'
+  if (verdict === 'ok') return verified ? '\\checkmark\\ {\\small\\text{抽样相符}}' : '\\checkmark'
   if (verdict === 'wrong') return `\\times\\ \\text{${escapeText(reason ?? '')}}`
   return verdict === 'follows' ? '\\text{承上步}' : '\\text{? 看不清}'
 }
@@ -73,9 +73,9 @@ export function expandGrade(op: Record<string, unknown>, index: number): { marks
   const decided = decideGrades(steps, status)
   const marks = decided.map((d, k) => {
     const mark: Record<string, unknown> = {
-      op: 'add_math',
-      latex: gradeMarkLatex(d.verdict, d.reason, d.verified),
-      color: d.verdict === 'ok' ? GRADE_MARK_COLORS.ok : d.verdict === 'wrong' ? GRADE_MARK_COLORS.wrong : GRADE_MARK_COLORS.unclear,
+      op: 'add_math', grade: true,
+      latex: status[k] === 'conditional' && d.verdict === 'ok' ? '\\text{需看取值条件}' : gradeMarkLatex(d.verdict, d.reason, d.verified),
+      color: d.verdict === 'ok' ? (status[k] === 'conditional' ? GRADE_MARK_COLORS.unclear : GRADE_MARK_COLORS.ok) : d.verdict === 'wrong' ? GRADE_MARK_COLORS.wrong : GRADE_MARK_COLORS.unclear,
       x: op.x,
       y: steps[k].y
     }
@@ -85,12 +85,13 @@ export function expandGrade(op: Record<string, unknown>, index: number): { marks
   const lines = decided.map((d, k) => {
     const n = k + 1
     const checked = status[k] === 'verified' ? ' (checked numerically)' : ''
+    if (status[k] === 'conditional' && d.verdict === 'ok') return `step ${n} depends on the input domain; check the assumptions`
     if (d.overruled) return `step ${n} marked wrong by the numeric check: ${witnessText(mismatches.get(k)!)}. You said it was right — re-read the handwriting; if the transcription "${steps[k].latex}" was wrong, delete this mark and grade again`
     if (d.verdict === 'wrong') return `step ${n} wrong${status[k] === 'mismatch' ? ` (numeric check agrees: ${witnessText(mismatches.get(k)!)})` : ''}`
     if (d.verdict === 'follows' && steps[k].verdict === 'ok') return `step ${n} marked "承上步" because an earlier step is wrong`
     return `step ${n} ${d.verdict}${checked}`
   })
   const first = decided.findIndex((d) => d.verdict === 'wrong')
-  const tail = first < 0 ? 'No step is wrong.' : `The first wrong step is step ${first + 1}; write the correct way from there.`
+  const tail = first < 0 ? 'No definite error identified.' : `The first wrong step is step ${first + 1}; write the correct way from there.`
   return { marks, notes: `Graded: ${lines.join('; ')}. ${tail}` }
 }

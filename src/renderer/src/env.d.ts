@@ -36,6 +36,7 @@ declare global {
   }
 
   interface BoardLoadResult {
+    recoveryFrom?: string
     board: string
     title: string | null
     version: number
@@ -56,7 +57,8 @@ declare global {
       listBoards: () => Promise<{ current: string; boards: BoardSummary[] }>
       saveBoard: (
         json: string,
-        board?: string
+        board?: string,
+        replacing?: boolean
       ) => Promise<{ board: string; path: string; saveCount: number; version: number; savedAt: string; skipped?: boolean }>
       createBoard: (payload: { name: string; title?: string; currentSceneJson?: string }) => Promise<BoardLoadResult>
       switchBoard: (payload: { board: string; currentSceneJson?: string }) => Promise<BoardLoadResult>

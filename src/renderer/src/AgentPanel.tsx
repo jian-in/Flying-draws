@@ -111,6 +111,7 @@ const EMPTY: AgentState = {
 export function AgentPanel({
   open,
   board,
+  newDraftKey,
   onClose,
   capture,
   insertImage,
@@ -128,6 +129,7 @@ export function AgentPanel({
 }: {
   open: boolean
   board: string
+  newDraftKey: string
   onClose(): void
   capture(): Promise<AgentCapture>
   insertImage(image: AgentResultImage, dataURL: string, opts?: { auto?: boolean; annotations?: readonly ImageRegionAnnotation[]; seat?: string }): Promise<void>
@@ -154,7 +156,7 @@ export function AgentPanel({
   traceCapture(): Promise<{ imageId: string; width: number; height: number; capture: AgentCapture }>
 }) {
   const [state, setState] = useState<AgentState>(EMPTY)
-  const [goal, setGoal] = useState('')
+  const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map())
   // 默认直接执行；需要先看计划时再勾上「先拟计划」
   const [planFirst, setPlanFirst] = useState(false)
   const [autoLineage, setAutoLineage] = useState<boolean>(() => {
@@ -264,6 +266,14 @@ export function AgentPanel({
   stateRef.current = state
   const api = window.flyingdraws.agent
   const active = state.items.find(item => item.id === state.activeItemId && !item.archived && (item.board === board || state.busy))
+  const draftKey = active?.board === board ? active.id : `new:${newDraftKey}`
+  const goal = drafts.get(draftKey) ?? ''
+  const setGoal = (text: string) => setDrafts(previous => {
+    const next = new Map(previous)
+    if (text) next.set(draftKey, text)
+    else next.delete(draftKey)
+    return next
+  })
   const last = active?.runs.at(-1)
   const items = state.items.filter(item =>
     item.board === board && !item.archived && (item.engine ?? 'fuxi') === engine && (!isAcp || (item.acpPreset ?? 'antigravity') === acpPreset)
@@ -385,7 +395,9 @@ export function AgentPanel({
       if (placedImageIds?.has(target.id)) continue
       void api
         .image(target.id)
-        .then(dataURL => insertImageRef.current(target, dataURL, { auto: true, annotations: r.annotations, seat: seatName }))
+        .then(dataURL => {
+          if (boardRef.current === board) return insertImageRef.current(target, dataURL, { auto: true, annotations: r.annotations, seat: seatName })
+        })
         .catch(() => undefined)
     }
   }, [state, board, autoLineage, placedImageIds])
@@ -519,6 +531,9 @@ export function AgentPanel({
     }
   }
 
+  async function newTask() {
+    if (await act(() => api.newTask(board)) && !active) setGoal('')
+  }
   async function send() {
     if (!goal.trim() || disabled || taskLocked) return
     const text = goal
@@ -804,7 +819,7 @@ export function AgentPanel({
         </div>
       ) : null}
       <div className="fd-agent-toolbar">
-        <button className="fd-agent-new" onClick={() => { setSettings(false); void act(() => api.newTask(board)) }} disabled={disabled} title="在当前画板开始一项新任务"><PanelIcon name="plus" />新任务</button>
+        <button className="fd-agent-new" onClick={() => { setSettings(false); void newTask() }} disabled={disabled} title="在当前画板开始一项新任务"><PanelIcon name="plus" />新任务</button>
         <span className="fd-agent-toolbar-gap" />
         <button
           className={yolo ? 'fd-agent-yolo fd-agent-yolo-on' : 'fd-agent-yolo'}
@@ -1091,7 +1106,7 @@ export function AgentPanel({
               {/* 历史记录在本机：代理或内核没连上时也能选中查看，发送和执行仍受连接状态约束 */}
               <select className="fd-agent-history" aria-label="任务历史" value={active?.id ?? ''} disabled={working || state.busy} onChange={e => {
                 if (e.target.value) void act(() => api.openTask(e.target.value))
-                else void act(() => api.newTask(board))
+                else void newTask()
               }}>
                 <option value="">新任务</option>{[...items].reverse().map(item => <option key={item.id} value={item.id}>{item.title || '未命名任务'}</option>)}
               </select>
@@ -1285,7 +1300,7 @@ export function AgentPanel({
             <div>
               {readOnlyTask ? <button type="button" disabled={working || state.busy} title="项目目录放回原处后，重新打开这项任务接着做" onClick={() => void act(() => api.openTask(readOnlyTask.itemId))}>重新检查</button> : null}
               {!readOnlyTask && resumeFailure?.reason === 'error' ? <button type="button" disabled={working || state.busy} title="再次向代理提交原会话 ID" onClick={() => void act(() => api.openTask(resumeFailure.itemId))}>重试恢复</button> : null}
-              <button type="button" className="fd-agent-primary" disabled={working || state.busy} title="原任务记录保留，新消息会进入一项独立的新任务" onClick={() => void act(() => api.newTask(board))}>开始新任务</button>
+              <button type="button" className="fd-agent-primary" disabled={working || state.busy} title="原任务记录保留，新消息会进入一项独立的新任务" onClick={() => void newTask()}>开始新任务</button>
             </div>
           </div> : null}
           {alertError ? <div className="fd-agent-error fd-agent-alert" role="alert">{alertError}</div> : null}
@@ -1323,6 +1338,7 @@ export function AgentPanel({
                 <span className={selectedCount > 0 ? 'fd-agent-scope-chip fd-agent-scope-picked' : 'fd-agent-scope-chip'} title={selectedCount > 0 ? '只发送选中的内容，自动带上重叠的底图' : '没选元素时发送整块画板'}>
                   <PanelIcon name={selectedCount > 0 ? 'lasso' : 'board'} />{selectedCount > 0 ? `发送选中的 ${selectedCount} 项` : '发送整块画板'}
                 </span>
+                {state.workspace ? <button className="fd-agent-scope-dir" type="button" title={state.workspace} disabled={disabled} onClick={() => void act(() => api.chooseWorkspace(board))}>{workspaceLabel}</button> : null}
                 {selectedCount > 0 && onClearSelection ? <button type="button" disabled={state.busy} onClick={onClearSelection}>取消选区</button> : null}
               </div> : null}
               <textarea ref={composerRef} aria-label="任务目标" placeholder={readOnlyTask ? '原工作目录已不存在，记录只能查看：请先点上方「开始新任务」' : resumeFailure ? (resumeFailure.reason === 'error' ? '原会话未恢复：请先点上方「重试恢复」或「开始新任务」' : '原会话只能查看：请先点上方「开始新任务」') : last?.status === 'planned' ? '可补充调整，Enter 确认执行，Shift+Enter 换行' : isAcp ? `对 ${acpBrand} 说点什么，或圈出画布再发\nEnter 发送，Shift+Enter 换行` : '想让 Agent 做什么？\nEnter 发送，Shift+Enter 换行'} value={goal} disabled={state.busy || state.setupNeeded || taskLocked} onChange={e => setGoal(e.target.value)} onKeyDown={e => {

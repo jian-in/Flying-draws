@@ -131,10 +131,12 @@ export function RoundChangesView({ run }: { run: AgentRun }) {
     // 没有快照时只在确实改了文件的轮次说明一句，免得每轮都提示
     return run.roundChangesNote && run.status !== 'running' && run.changedFiles?.length ? <p className="fd-agent-small">{run.roundChangesNote}</p> : null
   }
+  const reported = run.reportedWrites
   return <details className="fd-agent-tools fd-agent-changes">
     <summary>本轮改动{changes.total
       ? <><span className="fd-agent-step-note">{changes.total} 个文件</span><span className="fd-agent-step-count"><span className="fd-diff-add">+{changes.additions}</span> <span className="fd-diff-del">−{changes.deletions}</span></span></>
-      : <span className="fd-agent-step-note">没有改动文件</span>}</summary>
+      : <span className="fd-agent-step-note">{reported ? '工具报告写入，快照未发现差异' : '快照未发现差异'}</span>}</summary>
+    {reported ? <p className="fd-agent-small">工具报告写入 {reported.join('、')}。比对目录为 {changes.root}，被忽略的文件可能未计入。</p> : null}
     {changes.preexisting ? <p className="fd-agent-small">开始前工作区已有 {changes.preexisting} 个文件没提交的改动，没算在本轮里。</p> : null}
     {changes.mode === 'plain' ? <p className="fd-agent-small">工作目录不是 git 仓库，按普通文件夹比对；依赖、构建产物、虚拟环境等目录不计入。</p> : null}
     {changes.skippedLarge ? <p className="fd-agent-small">有 {changes.skippedLarge} 个超过 50 MB 的未跟踪文件没进快照，它们的变化这里看不到。</p> : null}

@@ -17,7 +17,7 @@ import {
 import type { ProblemQueueSnapshot } from '../problemQueue'
 import type { SelfTestView } from '../useSelfTest'
 import type { MockExamCard, MockExamView } from '../useMockExam'
-import { dueLabel, isDue } from '../../../shared/study.ts'
+import { dueLabel, isDue, isReadyForReview, sampleExam } from '../../../shared/study.ts'
 import './ProblemIndex.css'
 
 const REFRESH_IDLE_MS = 180
@@ -162,6 +162,17 @@ export const ProblemIndex = forwardRef<
     btn?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [open, queue.currentFrameId, refreshNow])
 
+  const [, tick] = useState(0)
+  const now = Date.now()
+  // 保持题册打开时，到期即更新，跨日也刷新「今日复习」。
+  useEffect(() => {
+    if (!open) return
+    const next = cards.reduce((t, c) =>
+      c.explained && c.review && c.review.due > now ? Math.min(t, c.review.due) : t, now + 60_000)
+    const timer = setTimeout(() => tick(n => n + 1), Math.max(0, next - Date.now()))
+    return () => clearTimeout(timer)
+  }, [open, cards, now])
+
   if (!open) return null
 
   const jumpToCard = (card: ProblemCardItem) => {
@@ -182,8 +193,9 @@ export const ProblemIndex = forwardRef<
   }
 
   const explainedTotal = cards.filter((c) => c.explained).length
-  const now = Date.now()
   const dueCards = cards.filter((c) => c.explained && isDue(c.review, now)).sort((a, b) => (a.review?.due ?? 0) - (b.review?.due ?? 0))
+  const readyCards = dueCards.filter(c => isReadyForReview(c.review, now))
+  const minutesLeft = Math.ceil(((dueCards[0]?.review?.due ?? now) - now) / 60_000)
   const wrongTotal = cards.filter(isWrong).length
   const topicCounts = new Map<string, number>()
   for (const c of cards) for (const t of c.topics) topicCounts.set(t, (topicCounts.get(t) ?? 0) + 1)
@@ -200,8 +212,7 @@ export const ProblemIndex = forwardRef<
   const busy = Boolean(selfTest || examRunning)
   const startExam = () => {
     // 从当前筛选出的已讲题里随机抽，按 F 编号顺序做
-    const picked = [...examPool].sort(() => Math.random() - 0.5).slice(0, examPlanned)
-    picked.sort((a, b) => cards.indexOf(a) - cards.indexOf(b))
+    const picked = sampleExam(examPool, examPlanned)
     onStartExam(picked.map((c) => ({ frameId: c.id, ref: c.ref, title: c.name, topics: c.topics })))
   }
   const chip = (key: string, label: string, n: number, on: boolean, pick: CardFilter) => (
@@ -388,11 +399,11 @@ export const ProblemIndex = forwardRef<
             <button
               type="button"
               className="fd-pidx-selftest-btn fd-pidx-review-go"
-              disabled={!dueCards.length || busy}
-              onClick={() => onStartReview(dueCards.map((c) => c.id))}
+              disabled={!readyCards.length || busy}
+              onClick={() => onStartReview(readyCards.map((c) => c.id))}
               title="按到期先后一道道自测，做完自评，排下次复习"
             >
-              {dueCards.length ? `开始今日复习（${dueCards.length} 道）` : '今天没有要复习的题'}
+              {readyCards.length ? `开始今日复习（${readyCards.length} 道）` : dueCards.length ? `${minutesLeft} 分钟后复习 · 可点题提前自测` : '今天没有要复习的题'}
             </button>
             <div className="fd-pidx-exam">
               <label>

@@ -658,7 +658,7 @@ export async function applyPlan(
     ...lines.map((l) => l.elementId)
   ])
   const lineById = new Map(lines.map((l) => [l.elementId, l]))
-  const mathById = new Map(images.flatMap((img) => (img.math ? [[img.elementId, img.math] as const] : [])))
+  const mathById = new Map(images.flatMap((img) => (img.math ? [[img.elementId, { math: img.math, ...(img.grade ? { grade: true } : {}) }] as const] : [])))
   const plots = new Set(images.filter((img) => img.plot).map((img) => img.elementId))
   const newFrames = new Set((plan.frames ?? []).map((frame) => frame.elementId))
   // Excalidraw 用「x || 子元素外框」定 frame 位置，坐标正好是 0 时会被当成没给；转换后按计划值写回
@@ -674,7 +674,7 @@ export async function applyPlan(
     const frameId = frameByChild.get(el.id) ?? (el.type === 'text' ? frameByChild.get(el.containerId ?? '') : undefined)
     const deferredOrigin = proposalId && frameId && !newFrames.has(frameId) ? plan.frameLayout?.origins[frameId] : undefined
     const ownLook = isTraced ? (proposalId ? { opacity: PROPOSAL_OPACITY, strokeStyle: 'dashed' as const } : {}) : look
-    const ownMark = isTraced ? { ...mark, traced: true, ...(line?.dashed ? { dashed: true } : {}) } : math ? { ...mark, math } : plots.has(el.id) ? { ...mark, plot: true } : mark
+    const ownMark = isTraced ? { ...mark, traced: true, ...(line?.dashed ? { dashed: true } : {}) } : math ? { ...mark, ...math } : plots.has(el.id) ? { ...mark, plot: true } : mark
     const tagged = {
       ...el, ...(frameGeometry.get(el.id) ?? {}), ...ownLook,
       // Excalidraw 将子元素与框架透明度相乘，框内提议只需要框架淡一次。

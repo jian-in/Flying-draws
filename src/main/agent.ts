@@ -195,6 +195,8 @@ export class AgentService extends EventEmitter {
   private readonly settingsPath: string
   private sessionId = ''
   private board = 'default'
+  // 尚未发送首条消息时没有工作项，切回画板也应保留它自己选过的目录。
+  private readonly boardWorkspaces = new Map<string, string>()
   private connecting: Promise<void> | null = null
   private persistTimer: ReturnType<typeof setTimeout> | null = null
   private emitTimer: ReturnType<typeof setTimeout> | null = null
@@ -888,7 +890,7 @@ export class AgentService extends EventEmitter {
   /** opts.explicit：用户主动打开这项任务；opts.keepSelected：重连时接着用户当前选中的任务（工作目录不在时同样只读，不另起新任务） */
   private async openAcpWorkspace(board: string, item?: AgentWorkItem, cwdOverride?: string, opts?: { explicit?: boolean; keepSelected?: boolean }): Promise<void> {
     const key = createHash('sha256').update(board).digest('hex').slice(0, 16)
-    let fallbackWorkspace = this.state.readOnlyTask ? '' : this.state.workspace
+    let fallbackWorkspace = this.state.readOnlyTask && this.board === board ? '' : this.boardWorkspaces.get(board) ?? ''
     let workspaceWarning: string | undefined = undefined
     const candidate = cwdOverride || item?.cwd || fallbackWorkspace
     const acp = this.acpHost()
@@ -952,6 +954,7 @@ export class AgentService extends EventEmitter {
     for (const work of this.state.items) for (const run of work.runs) {
       if (run.status === 'planned') { run.status = 'interrupted'; run.error = '会话已切换，请重新拟定计划后执行。' }
     }
+    this.boardWorkspaces.set(board, cwd)
     this.board = board
     this.sessionId = session.sessionId
     if (item) {
@@ -1003,7 +1006,7 @@ export class AgentService extends EventEmitter {
   }
   private async openWorkspace(board: string, item?: AgentWorkItem, cwdOverride?: string, opts?: { explicit?: boolean; keepSelected?: boolean }): Promise<void> {
     const key = createHash('sha256').update(board).digest('hex').slice(0, 16)
-    let fallbackWorkspace = this.state.readOnlyTask ? '' : this.state.workspace
+    let fallbackWorkspace = this.state.readOnlyTask && this.board === board ? '' : this.boardWorkspaces.get(board) ?? ''
     let workspaceWarning: string | undefined = undefined
     const candidate = cwdOverride || item?.cwd || fallbackWorkspace
     if (candidate && !(await stat(candidate).then(info => info.isDirectory(), () => false))) {
@@ -1044,6 +1047,7 @@ export class AgentService extends EventEmitter {
     for (const work of this.state.items) for (const run of work.runs) {
       if (run.status === 'planned') { run.status = 'interrupted'; run.error = '会话已切换，请重新拟定计划后执行。' }
     }
+    this.boardWorkspaces.set(board, cwd)
     this.board = board
     this.sessionId = ready.session_id
     if (item) item.sessionId = ready.session_id
@@ -1348,11 +1352,15 @@ export class AgentService extends EventEmitter {
         run.error = '画板已重命名，请重新拟定计划。'
       }
     }
+    const workspace = this.boardWorkspaces.get(from)
+    if (workspace) this.boardWorkspaces.set(to, workspace)
+    this.boardWorkspaces.delete(from)
     if (this.board === from) this.board = to
     this.changed()
     await this.persist().catch(error => this.report(error))
   }
   async deleteBoard(board: string): Promise<void> {
+    this.boardWorkspaces.delete(board)
     for (const item of this.state.items) if (item.board === board && !item.archived) {
       item.archived = true
       for (const run of item.runs) if (run.status === 'planned') {
@@ -1419,7 +1427,12 @@ export class AgentService extends EventEmitter {
         if (name && !names.includes(name)) names.push(name)
         if (names.length >= 4) break
       }
+      // Git 忽略的目录、被排除的大文件等可能不在快照里。保留工具的写入证据。
       run.changedFiles = names.length ? names : undefined
+      if (!changes.total) {
+        const reported = extractChangedFiles(run.tools, this.state.toolLabels)
+        if (reported.length) run.reportedWrites = reported
+      }
       setTimeout(() => void this.maybePruneSnapshots(), 5_000).unref?.()
     } catch (error) {
       run.roundChangesNote = `没能算出本轮差异（${error instanceof Error ? error.message : '未知错误'}），本轮改动只按工具记录统计。`

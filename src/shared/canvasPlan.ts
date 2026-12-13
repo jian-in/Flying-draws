@@ -50,6 +50,7 @@ export interface ImageSource {
   w: number
   h: number
   math?: string // 由 add_math 排出来的公式图片：记下 LaTeX 原文，读画布时照原样给 agent
+  grade?: true
   plot?: true // 由 add_plot 画出的函数图像：属于讲解，不是题图
 }
 
@@ -68,6 +69,7 @@ export interface AddImageOp extends ImagePlacement {
 
 export interface AddMathOp extends ImagePlacement {
   op: 'add_math'
+  grade?: true // grade_steps 展开的批注，不计进解答
   id?: string
   latex: string
   display?: boolean
@@ -176,6 +178,7 @@ export interface PlannedImage {
   w: number
   h: number
   math?: string
+  grade?: true
   plot?: true
 }
 

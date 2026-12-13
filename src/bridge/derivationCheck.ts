@@ -632,7 +632,7 @@ function comparable(left: Expression | null, right: Expression | null): [Express
   return [left, right]
 }
 
-type Comparison = { kind: 'mismatch'; witness: EqualityMismatch } | { kind: 'equal' } | { kind: 'unknown' }
+type Comparison = { kind: 'mismatch'; witness: EqualityMismatch } | { kind: 'equal' | 'conditional' | 'unknown' }
 
 function compareExpressions(left: Expression, right: Expression): Comparison {
   const unknown: Comparison = { kind: 'unknown' }
@@ -681,16 +681,19 @@ function compareExpressions(left: Expression, right: Expression): Comparison {
     valid++
     witness ??= results[0]
   }
-  if (anyEqual) return agreeing >= needed && valid === 0 ? { kind: 'equal' } : unknown
-  if (valid < needed || !witness) return unknown
-  // 负值只用来排除可能是符号条件下成立的等式，例如 x<0 时的 \sqrt{x^2}=-x。
+  // 正负取值下结论不一致时需要看题设，不能只凭正数给出通过标记。
   for (let trial = 0; vars.length && trial < 6; trial++) {
-    if (measurements(sample(trial, true)).some(equal)) return unknown
+    const results = measurements(sample(trial, true))
+    if (results.length !== 2) continue
+    if (results.some(equal)) anyEqual = true
+    else valid++
+    if (anyEqual && valid) return { kind: 'conditional' }
   }
-  return { kind: 'mismatch', witness }
+  if (anyEqual) return agreeing >= needed && !valid ? { kind: 'equal' } : unknown
+  return valid >= needed && witness ? { kind: 'mismatch', witness } : unknown
 }
 
-export type StepCheck = 'mismatch' | 'verified' | 'unchecked'
+export type StepCheck = 'mismatch' | 'verified' | 'conditional' | 'unchecked'
 
 /**
  * 逐步验算。mismatches 每步至多一组反例；status 说明每步是验出不等、数值上验过、还是没法验。
@@ -706,7 +709,7 @@ export function verifyDerivation(steps: readonly { latex: string; why?: string }
     try {
       const parts = equalityParts(step.latex)
       if (!parts) continue
-      // 只有跨步或有多个等号的行需要中间表达式。首行左侧的名字不作为待验表达式。
+      // 单等号只验两边均为常量的算式，避免把待解方程或变量定义当成恒等式。
       const startsWithEquals = parts.length > 1 && parts[0].length === 0
       const expressions = parts.map(parseExpression)
       tail = expressions.at(-1) ?? null
@@ -722,6 +725,9 @@ export function verifyDerivation(steps: readonly { latex: string; why?: string }
       }
       const results: Comparison[] = []
       if (startsWithEquals) results.push(compare(previous, expressions[1]))
+      else if (parts.length === 2 && expressions.every(e => e && !e.variables.size && !e.indefinite)) {
+        results.push(compare(expressions[0], expressions[1]))
+      }
       for (let j = startsWithEquals ? 2 : 1; parts.length > 2 && j < parts.length && results.at(-1)?.kind !== 'mismatch'; j++) {
         if (index === 0 && j === 1 && parts[0].length === 1 && VARIABLE.test(parts[0][0])) continue
         results.push(compare(expressions[j - 1], expressions[j]))
@@ -730,7 +736,8 @@ export function verifyDerivation(steps: readonly { latex: string; why?: string }
       if (mismatch?.kind === 'mismatch') {
         mismatches.set(index, mismatch.witness)
         status[index] = 'mismatch'
-      } else if (results.some((r) => r.kind === 'equal')) status[index] = 'verified'
+      } else if (results.some((r) => r.kind === 'conditional')) status[index] = 'conditional'
+      else if (results.length && results.every((r) => r.kind === 'equal')) status[index] = 'verified'
     } catch {
       tail = null
     }

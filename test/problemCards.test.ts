@@ -40,6 +40,17 @@ function mkAgentMath(id: string, frameId: string, math = 'x = 1', layer = 'final
   })
 }
 
+test('旧画板的批改标记保留错题统计，不当作解答，连讲仍会选到它', () => {
+  const els = [mkFrame('f', '例 1', 0, 0), mkImg('p', 'f'),
+    ...['\\text{? 看不清}', '\\checkmark', '\\checkmark\\ {\\small\\text{验算通过}}', '\\times\\ \\text{漏了系数}', '\\text{承上步}']
+      .map((latex, i) => mkAgentMath('m' + i, 'f', latex))]
+  const cards = listProblemCards(els)
+  assert.equal(cards[0].wrongMarks, 1)
+  assert.equal(cards[0].explained, false)
+  assert.equal(buildProblemQueue(cards).length, 1)
+  assert.equal(listProblemCards([...els, mkAgentMath('solution', 'f')])[0].explained, true)
+})
+
 function mkCard(id: string, ref: string, title: string, explained = false): ProblemCardItem {
   return { id, ref, title, name: title, topics: [], wrongMarks: 0, review: null, explained, imageCount: 1, formulaCount: explained ? 1 : 0, x: 0, y: 0, width: 400, height: 150 }
 }

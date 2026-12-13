@@ -300,6 +300,8 @@ export interface AgentRun {
   baseline?: RoundBaseline
   /** 本轮结束时和开始前快照的差异：只算这一轮的改动，不含开始前就有的未提交改动 */
   roundChanges?: RoundChanges
+  /** 工具报告写入但快照无差异，只作说明，不作为已改文件或对照图依据 */
+  reportedWrites?: string[]
   /** 没能按快照统计本轮改动的原因（不是 git 仓库、快照失败等） */
   roundChangesNote?: string
   /** 本轮消耗的 token、调用次数与上下文/缓存统计 */

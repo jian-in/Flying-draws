@@ -1,7 +1,7 @@
 // 题册读画布纯逻辑（零 React / DOM 依赖，供 node --test 直接单测）：
 // 卡片列表、F 编号（复用 shared/readingOrder.ts）、已讲判断、选中卡片解析、挑下一张与组队列。
 import { isFrameKind } from '../../shared/canvasPlan.ts'
-import { isFormulaElement, isProblemImage } from '../../shared/mathFollowUp.ts'
+import { isFormulaElement, isGradeMark, isProblemImage } from '../../shared/mathFollowUp.ts'
 import { frameNumbers, isCanvasMarker, type FrameNumberCandidate } from '../../shared/readingOrder.ts'
 import { cardTopics, readReview, titleWithoutTopics, type ReviewState } from '../../shared/study.ts'
 
@@ -72,7 +72,7 @@ export function isAgentFormula(el: ProblemSceneElement): boolean {
  * 列出当前画板上的题目卡片，按 F 编号顺序排列。
  * - F 编号来自共享 frameNumbers(elements)，与 canvas_read / summarize 完全一致（空框架照样占号，不重排）。
  * - 题目卡片判定与 problemTarget 一致：卡片内至少有一张题图（公式和函数图像不算）。
- * - 「已讲」完全从画布推导：卡片内存在代理画出的公式（author === 'agent' 且带 math）。
+ * - 「已讲」完全从画布推导：卡片内存在代理画出的公式（author === 'agent' 且带 math，批注除外）。
  */
 export function listProblemCards(rawElements: readonly ProblemSceneElement[]): ProblemCardItem[] {
   const numbers = frameNumbers(rawElements)
@@ -92,8 +92,9 @@ export function listProblemCards(rawElements: readonly ProblemSceneElement[]): P
     if (el.type !== 'image' || !el.frameId || !numbers.has(el.frameId)) continue
     if (isFormulaElement(el)) {
       if (isAgentFormula(el)) {
-        formulaCounts.set(el.frameId, (formulaCounts.get(el.frameId) ?? 0) + 1)
-        if (/^\s*\\times\b/.test(String(flyingdrawsData(el)?.math ?? ''))) wrongCounts.set(el.frameId, (wrongCounts.get(el.frameId) ?? 0) + 1)
+        if (isGradeMark(el)) {
+          if (/^\s*\\times\b/.test(String(flyingdrawsData(el)?.math))) wrongCounts.set(el.frameId, (wrongCounts.get(el.frameId) ?? 0) + 1)
+        } else formulaCounts.set(el.frameId, (formulaCounts.get(el.frameId) ?? 0) + 1)
       }
     } else if (isProblemImage(el)) {
       imageCounts.set(el.frameId, (imageCounts.get(el.frameId) ?? 0) + 1)

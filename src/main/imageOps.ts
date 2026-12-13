@@ -133,7 +133,7 @@ export async function resolveImageOps(ops: readonly DrawOp[], renderMath: MathRe
       ...(op.near !== undefined ? { near: op.near } : {}),
       ...(op.side !== undefined ? { side: op.side } : {}),
       ...(op.gap !== undefined ? { gap: op.gap } : {}),
-      source: { dataURL, mimeType, fileId: fileIdOf(dataURL), w: width, h: height, math: requests[k].latex }
+      source: { dataURL, mimeType, fileId: fileIdOf(dataURL), w: width, h: height, math: requests[k].latex, ...(op.grade ? { grade: true as const } : {}) }
     }
   })
   return out

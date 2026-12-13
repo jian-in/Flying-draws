@@ -1,7 +1,7 @@
 // 多画板会话状态、画板读写、切换/重命名/删除，以及待确认请求的存盘恢复。
 import { existsSync } from 'node:fs'
 import { readdir, readFile, rename, unlink } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { SceneElement } from './semantic'
 import { RequestHub, type HubState } from './requests'
 import { PendingStore } from './pending'
@@ -148,6 +148,7 @@ export async function loadBoard(id = currentBoardId): Promise<{ board: string; t
   try {
     const json = await readFile(path, 'utf8')
     const scene = JSON.parse(json)
+    if (!Array.isArray(scene?.elements)) throw new Error('画板缺少元素列表')
     session.version = Number(scene?.flyingdraws?.version) || 1
     session.title = typeof scene?.flyingdraws?.title === 'string' && scene.flyingdraws.title.trim() ? scene.flyingdraws.title.trim() : null
     session.lastElementsKey = elementsKey(scene.elements ?? [])
@@ -168,6 +169,25 @@ export async function loadBoard(id = currentBoardId): Promise<{ board: string; t
   }
 }
 
+export async function loadInitialBoard() {
+  const source = currentBoardId
+  try {
+    return await loadBoard(source)
+  } catch {
+    // 只在启动时分流到新草稿，普通切板失败仍留在原板。
+    if (source !== currentBoardId) return loadBoard(currentBoardId)
+    let draft: string
+    do {
+      draft = '恢复草稿-' + randomUUID().slice(0, 8)
+    } while (existsSync(boardFilePath(BOARDS_DIR, draft)))
+    setCurrentBoardId(draft)
+    persistCurrentBoard()
+    updateWindowTitle()
+    pushHubState()
+    return { ...(await loadBoard(draft)), recoveryFrom: source }
+  }
+}
+
 export interface ScenePayload {
   elements?: unknown[]
   appState?: unknown
@@ -179,30 +199,20 @@ export interface ScenePayload {
 // 接收一份最新的场景：内容变了就升版本号并落盘，返回当前版本号与解析后的场景
 export async function acceptSceneResult(
   jsonOrScene: string | ScenePayload,
-  id = currentBoardId
+  id = currentBoardId,
+  replacing = false
 ): Promise<{ version: number; scene: ScenePayload }> {
   const session = getSession(id)
   const path = boardFilePath(BOARDS_DIR, id)
   if (session.version === 0 && session.lastElementsKey === null && existsSync(path)) {
-    try {
-      const diskScene = JSON.parse(await readFile(path, 'utf8'))
-      session.version = Number(diskScene?.flyingdraws?.version) || 1
-      session.title =
-        typeof diskScene?.flyingdraws?.title === 'string' && diskScene.flyingdraws.title.trim()
-          ? diskScene.flyingdraws.title.trim()
-          : null
-      session.lastElementsKey = elementsKey(diskScene.elements ?? [])
-      session.lastPrefsKey = scenePrefsKey(diskScene.appState)
-      session.backgroundMarked = hasExactBackground(diskScene?.flyingdraws)
-    } catch {
-      // 磁盘文件损坏或读取失败时按未初始化处理，避免阻断后续保存
-    }
+    await loadBoard(id)
   }
   const scene = (typeof jsonOrScene === 'string' ? JSON.parse(jsonOrScene) : jsonOrScene) as ScenePayload
   syncBoardSeats(id, (scene.elements ?? []) as SceneElement[])
   const key = elementsKey((scene.elements ?? []) as { id?: string; version?: number; versionNonce?: number; isDeleted?: boolean }[])
   const prefs = scenePrefsKey(scene.appState)
-  if (key === session.lastElementsKey) {
+  // 外部文件可能保留原来的 ID、版本和 nonce，但实际内容已被改过。
+  if (!replacing && key === session.lastElementsKey) {
     // 老画板（没有 exactBackground 标记）就算设置看着没变也要写一次：磁盘上是未标记的纯白时，
     // 页面显示的是纸色，用户这时再选纯白，设置指纹和磁盘一样，不写的话下次打开又变回纸色
     if (prefs === session.lastPrefsKey && session.backgroundMarked) return { version: session.version, scene }
@@ -306,15 +316,9 @@ export async function flushOutgoingScene(
 ): Promise<void> {
   // 在 serialized() 内向活着的页面现取快照，避免页面入队前拍的 outgoingSceneJson 盖掉刚完成的 agent 绘制结果
   if (win && !win.isDestroyed()) {
-    try {
-      const snap = await takeSnapshot(false)
-      if (!snap.board || sameBoardOnDisk(snap.board, boardId)) {
-        await acceptScene(snap.sceneJson, boardId)
-      }
-      return
-    } catch (err) {
-      if (typeof opts.outgoingSceneJson !== 'string') throw err
-    }
+    const snap = await takeSnapshot(boardId, false)
+    await acceptScene(snap.sceneJson, boardId)
+    return
   }
   if (typeof opts.outgoingSceneJson === 'string') {
     await acceptScene(opts.outgoingSceneJson, boardId)
@@ -543,7 +547,25 @@ export async function deleteBoard(
     throw new Error('至少保留一块画板，不能删除最后一块画板')
   }
 
-  if (targetId !== currentBoardId) await flushOutgoingScene(currentBoardId, opts)
+  const deletedActive = targetId === currentBoardId
+  let loaded: Awaited<ReturnType<typeof loadBoard>> | undefined
+  if (deletedActive) {
+    // 先试读再删除，默认板坏了就继续试最近使用的画板。
+    const preferred = pickFallbackBoard(remaining)
+    const candidates = new Set([preferred, ...remaining.map((b) => b.board)])
+    for (const id of candidates) {
+      if (!id) continue
+      const candidate = await loadBoard(id).catch(() => null)
+      if (candidate?.json) {
+        loaded = candidate
+        break
+      }
+    }
+    if (!loaded) throw new Error('其他画板都无法载入，已保留当前画板')
+  } else {
+    await flushOutgoingScene(currentBoardId, opts)
+    loaded = await loadBoard(currentBoardId)
+  }
 
   const targetPath = boardFilePath(BOARDS_DIR, targetId)
   if (existsSync(targetPath)) await unlink(targetPath)
@@ -559,15 +581,11 @@ export async function deleteBoard(
   }
   persistPending()
 
-  const deletedActive = targetId === currentBoardId
   if (deletedActive) {
-    const nextId = pickFallbackBoard(remaining)
-    if (!nextId) throw new Error('至少保留一块画板，不能删除最后一块画板')
-    setCurrentBoardId(nextId)
+    setCurrentBoardId(loaded.board)
     persistCurrentBoard()
   }
 
-  const loaded = await loadBoard(currentBoardId)
   updateWindowTitle()
   pushHubState()
   const boards = await listBoards()

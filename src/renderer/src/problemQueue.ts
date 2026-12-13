@@ -13,6 +13,7 @@ export type ProblemQueueStopReason =
   | 'user_task'
   | 'board_switched'
   | 'card_deleted'
+  | 'no_explanation'
   | 'no_vision'
   | 'disconnected'
   | 'task_locked'
@@ -94,6 +95,7 @@ export interface QueueTransitionEnv {
   stateError?: string | null
   items: readonly MinimalAgentItem[]
   liveCardIds: ReadonlySet<string>
+  explainedCardIds: ReadonlySet<string>
   antigravity: boolean
   /** 当前这一题的 api.submit 是否已经发出（区分 prepareProblem 截图期间的外部插队任务） */
   submitDispatched: boolean
@@ -317,6 +319,10 @@ export function evaluateQueueTransition(queue: ProblemQueueState, env: QueueTran
   }
 
   if (activeRun.status === 'completed') {
+    if (env.busy) return { kind: 'noop', state: workingState, waitingApproval: false }
+    if (!env.explainedCardIds.has(current.frameId)) {
+      return stopWith('no_explanation', `代理已回复，但「${targetLabel(current)}」未写入讲解，连讲已停止${suffix}。`)
+    }
     const nextCompleted = workingState.completedCount + 1
     const nextIndex = workingState.index + 1
     if (nextIndex >= total) {
@@ -325,8 +331,6 @@ export function evaluateQueueTransition(queue: ProblemQueueState, env: QueueTran
         state: createIdleQueueState({ kind: 'done', reason: 'completed', text: `连讲完成：共讲完 ${nextCompleted} 道题。` })
       }
     }
-    // 等主进程 busy 落回 false 再发起下一题，避免撞上 agent.ts 的 requireIdle()
-    if (env.busy) return { kind: 'noop', state: workingState, waitingApproval: false }
     const nextTarget = workingState.targets[nextIndex]
     if (!env.liveCardIds.has(nextTarget.frameId)) {
       return stopWith(

@@ -114,6 +114,11 @@ export function isDue(review: ReviewState | null, now: number): boolean {
   return Boolean(review && review.due <= endOfDay(now))
 }
 
+/** 今日清单可以提前看，自动队列只取已到时的卡片。 */
+export function isReadyForReview(review: ReviewState | null, now: number): boolean {
+  return Boolean(review && review.due <= now)
+}
+
 export function dueLabel(review: ReviewState, now: number): string {
   if (review.due <= now) return '现在'
   if (review.due <= endOfDay(now)) return '今天'
@@ -122,6 +127,17 @@ export function dueLabel(review: ReviewState, now: number): string {
 }
 
 // —— 模考 ——
+
+/** 部分 Fisher–Yates 等概率抽样，再恢复题册的阅读顺序。 */
+export function sampleExam<T>(pool: readonly T[], count: number, random = Math.random): T[] {
+  const indices = pool.map((_, i) => i)
+  const n = Math.min(indices.length, Math.max(0, Math.floor(count)))
+  for (let i = 0; i < n; i++) {
+    const j = i + Math.floor(random() * (indices.length - i))
+    ;[indices[i], indices[j]] = [indices[j], indices[i]]
+  }
+  return indices.slice(0, n).sort((a, b) => a - b).map(i => pool[i])
+}
 
 export interface ExamResult {
   frameId: string

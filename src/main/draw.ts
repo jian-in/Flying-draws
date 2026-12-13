@@ -118,7 +118,7 @@ export async function drawOps(
   throwIfAborted(signal)
   const session = getSession(boardId)
   // 先拿页面上的最新状态，版本号以它为准（用户刚画的几笔可能还没落盘）
-  const snap = await takeSnapshot(false)
+  const snap = await takeSnapshot(boardId, false)
   throwIfAborted(signal)
   const { version: ver, scene: parsedSnap } = await acceptSceneResult(snap.sceneJson, boardId)
   const elements = (parsedSnap.elements ?? []) as VersionedElement[]

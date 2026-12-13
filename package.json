@@ -56,6 +56,7 @@
     "e2e:draw": "node scripts/e2e-draw.mjs",
     "e2e:agent": "node scripts/e2e-agent.mjs",
     "e2e:acp": "node scripts/e2e-acp.mjs",
+    "e2e:regressions": "node scripts/e2e-regressions.mjs",
     "e2e:suite": "node scripts/e2e-suite.mjs",
     "inspect": "node scripts/inspect.mjs"
   },

@@ -1466,6 +1466,7 @@ export function planOps(
       ...box,
       ...(p.frameId ? { frameId: p.frameId } : {}),
       ...(p.source.math ? { math: p.source.math } : {}),
+      ...(p.source.grade ? { grade: p.source.grade } : {}),
       ...(p.source.plot ? { plot: p.source.plot } : {})
     })
   }

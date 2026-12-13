@@ -80,16 +80,34 @@ export default function App() {
   const prevSelectedIdsRef = useRef<unknown>(null)
   const [api, setApi] = useState<Api | null>(null)
   const [status, setStatus] = useState<Status>({ kind: 'loading' })
-  const [boardInfo, setBoardInfo] = useState<{ board: string; title: string | null }>({ board: 'default', title: null })
+  const [boardInfo, showBoard] = useState({ board: 'default', title: null as string | null, draftKey: '' })
   const [boards, setBoards] = useState<BoardSummary[]>([])
+  // 尚未提交的任务没有 ID。让草稿跟着画板改名，删除后新建的同名板使用新的键。
+  const draftKeys = useRef(new Map<string, string>())
+  const setBoardInfo = useCallback((info: { board: string; title: string | null }, renamedFrom?: string) => {
+    const keys = draftKeys.current
+    const draftKey = keys.get(renamedFrom ?? info.board) ?? crypto.randomUUID()
+    if (renamedFrom) keys.delete(renamedFrom)
+    keys.set(info.board, draftKey)
+    showBoard({ ...info, draftKey })
+  }, [])
+  useEffect(() => {
+    const live = new Set(boards.map(b => b.board))
+    for (const board of draftKeys.current.keys()) {
+      if (!live.has(board) && board !== boardInfo.board) draftKeys.current.delete(board)
+    }
+  }, [boards, boardInfo.board])
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [pdfFile, setPdfFile] = useState<File | null>(null)
+  const [pdfImport, setPdfImport] = useState<{ file: File; board: string; epoch: number } | null>(null)
+  type PdfBatch = { images: PdfCroppedImage[]; asFrames: boolean; board: string }
+  const [pendingPdfs, setPendingPdfs] = useState<PdfBatch[]>([])
+  const pendingPdf = pendingPdfs[0]
   const pdfInputRef = useRef<HTMLInputElement | null>(null)
   const [switchingBoard, setSwitchingBoard] = useState(false)
   const modalOpenRef = useRef(false)
-  modalOpenRef.current = creating || renaming || confirmDelete || Boolean(pdfFile)
+  modalOpenRef.current = creating || renaming || confirmDelete || Boolean(pdfImport)
   const boardOpLockRef = useRef(false)
   // Excalidraw 的查看模式（右键菜单可开关）：自己的「重置画布」菜单项和自带的一样，查看模式下不显示
   const [viewMode, setViewMode] = useState(false)
@@ -157,6 +175,7 @@ export default function App() {
         boardIdRef.current = res.board
         setBoardInfo({ board: res.board, title: res.title })
         setBoards(res.boards)
+        if (res.recoveryFrom) setToast(`「${res.recoveryFrom}」无法载入，原件已保留。新笔迹将保存到「${res.board}」`)
         setStatus(res.json ? { kind: 'saved', path: res.path, version: res.version, savedAt: new Date().toISOString() } : { kind: 'idle' })
         const scene = res.json
           ? sanitizeScene(JSON.parse(res.json) as { elements?: SceneEl[]; appState?: Record<string, unknown>; files?: ReturnType<Api['getFiles']>; flyingdraws?: unknown }).scene
@@ -365,7 +384,8 @@ export default function App() {
     []
   )
 
-  const save = useCallback(async (force = false): Promise<boolean> => {
+  const saveAttempt = useRef(0)
+  const save = useCallback(async (force = false, replacing = false): Promise<boolean> => {
     if (timer.current) {
       clearTimeout(timer.current)
       timer.current = null
@@ -381,13 +401,16 @@ export default function App() {
         ? [current.getSceneElementsIncludingDeleted(), current.getAppState(), current.getFiles()]
         : null)
     if (!scene) return true
+    if (!boardIdRef.current) return false
+    const attempt = ++saveAttempt.current
+    setStatus({ kind: 'saving' })
     const [elements, appState, files] = scene
     const epoch = sceneEpoch.current
     try {
       const json = serializeAsJSON(unmaskElements(elements, hiddenStateRef.current), appState, files, 'local')
-      const res = await window.flyingdraws.saveBoard(json, boardIdRef.current ?? undefined)
+      const res = await window.flyingdraws.saveBoard(json, boardIdRef.current, replacing)
       // 存的过程中画布已经换成另一块画板：这次的结果和现在的画面无关，不动它的保存状态
-      if (epoch !== sceneEpoch.current) return false
+      if (epoch !== sceneEpoch.current || attempt !== saveAttempt.current) return false
       if (res.skipped) {
         // 画板在存盘途中被改了名（内容没换）：等页面拿到新名字后再存一次
         if (timer.current) clearTimeout(timer.current)
@@ -396,9 +419,11 @@ export default function App() {
       }
       lastSavedVersion.current = elementsVersion(elements)
       lastSavedPrefs.current = scenePrefsKey(appState)
+      if (timer.current) return false
       setStatus({ kind: 'saved', path: res.path, version: res.version, savedAt: res.savedAt })
       return true
     } catch (err) {
+      if (epoch !== sceneEpoch.current || attempt !== saveAttempt.current) return false
       setStatus({ kind: 'error', message: String(err) })
       return false
     }
@@ -412,10 +437,15 @@ export default function App() {
     const hasContent = current.getSceneElements().length > 0
     if (hasContent && !window.confirm('打开文件会替换当前画布内容，继续吗？')) return
     try {
+      const epoch = sceneEpoch.current
       const data = await loadFromBlob(file, null, null)
       const { scene, stripped } = sanitizeScene(data)
       // loadFromBlob 会丢掉顶层的 flyingdraws：自己读一下背景色标记，导入本应用存的画板文件时背景色原样恢复
       const meta = await readBoardMeta(file)
+      if (epoch !== sceneEpoch.current || current !== apiRef.current) {
+        setToast('画板已切换，未替换内容。请在目标画板重新打开文件')
+        return
+      }
       sceneEpoch.current += 1
       selfTestRef.current?.reset()
       mockExamRef.current?.reset()
@@ -434,17 +464,20 @@ export default function App() {
       }
       // 不带 theme：.excalidraw 里不存深浅色，导入恢复出来的总是 light，带上会把用户的深色冲掉并记进 state.json
       const { viewBackgroundColor, gridModeEnabled, name } = scene.appState
-      current.updateScene({
+      flushSync(() => current.updateScene({
         elements: scene.elements,
         appState: { viewBackgroundColor: boardBackground(viewBackgroundColor, meta), gridModeEnabled, name },
         captureUpdate: CaptureUpdateAction.IMMEDIATELY
-      })
+      }))
       current.scrollToContent(undefined, { fitToContent: true })
+      // 两份文件可能有完全一样的版本之和。替换后直接保存新场景，不能复用前一份 onChange。
+      latest.current = null
+      await save(true, true)
       if (stripped > 0) setToast('已移除文件里一段可执行的嵌入内容（CVE-2026-97224）')
     } catch (err) {
       setToast(`打开失败：${err instanceof Error ? err.message : String(err)}`)
     }
-  }, [])
+  }, [save])
   const isSceneFile = (file: File): boolean =>
     /\.excalidraw(\.(png|svg))?$/i.test(file.name) || file.type === 'application/vnd.excalidraw+json' || /\.json$/i.test(file.name)
   // 自己接管「重置画布」：Excalidraw 自带的会把背景重置成纯白，而存下来的纯白现在会原样恢复，
@@ -526,32 +559,39 @@ export default function App() {
     }
     pdfInputRef.current?.click()
   }, [])
-  const handleImportPdf = useCallback((images: PdfCroppedImage[], opts?: { asFrames?: boolean }) => {
-    const current = apiRef.current
-    if (!current || !images.length) return
-    const asFrames = Boolean(opts?.asFrames)
-    void import('./canvas/pdfImport')
-      .then(({ insertPdfImagesToCanvas }) => {
-        const added = insertPdfImagesToCanvas(current, images, {
-          hiddenState: hiddenStateRef.current,
-          filter: filterRef.current,
-          primaryAgent: primaryAgentRef.current,
-          asFrames
-        })
-        setPdfFile(null)
-        if (added.length) {
-          if (asFrames) {
-            const frameCount = added.filter((el) => el.type === 'frame').length
-            setToast(`已导入 ${frameCount} 张题目卡片（${images.length} 张题图）`)
-          } else {
-            setToast(`已导入 ${added.length} 张 PDF 题图`)
-          }
-        }
-      })
-      .catch((err) => {
-        setToast(`导入 PDF 失败：${err instanceof Error ? err.message : String(err)}`)
-      })
+  const startPdfImport = useCallback((file: File) => {
+    const board = boardIdRef.current
+    if (board) setPdfImport({ file, board, epoch: sceneEpoch.current })
   }, [])
+  const insertPdf = async (batch: PdfBatch, epoch: number) => {
+    const { insertPdfImagesToCanvas } = await import('./canvas/pdfImport')
+    const current = apiRef.current
+    const { images, asFrames, board } = batch
+    if (!current || boardIdRef.current !== board || sceneEpoch.current !== epoch) return false
+    const added = insertPdfImagesToCanvas(current, images, {
+      hiddenState: hiddenStateRef.current,
+      filter: filterRef.current,
+      primaryAgent: primaryAgentRef.current,
+      asFrames
+    })
+    if (asFrames) {
+      const frameCount = added.filter((el) => el.type === 'frame').length
+      setToast(`已导入 ${frameCount} 张题目卡片（${images.length} 张题图）`)
+    } else {
+      setToast(`已导入 ${added.length} 张 PDF 题图`)
+    }
+    return true
+  }
+  const handleImportPdf = async (images: PdfCroppedImage[], opts?: { asFrames?: boolean }) => {
+    if (!pdfImport || !images.length) return
+    const batch = { images, asFrames: Boolean(opts?.asFrames), board: pdfImport.board }
+    try {
+      if (!await insertPdf(batch, pdfImport.epoch)) setPendingPdfs((prev) => [...prev, batch])
+      setPdfImport(null)
+    } catch (err) {
+      setToast(`导入 PDF 失败：${String(err)}`)
+    }
+  }
   const onCanvasDropCapture = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
       const file = e.dataTransfer?.files?.[0]
@@ -563,7 +603,7 @@ export default function App() {
           setToast('查看模式下无法导入 PDF')
           return
         }
-        setPdfFile(file)
+        startPdfImport(file)
         return
       }
       if (!isSceneFile(file)) return // 图片、素材库等交回 Excalidraw
@@ -571,7 +611,7 @@ export default function App() {
       e.stopPropagation()
       void importSceneFile(file)
     },
-    [importSceneFile]
+    [importSceneFile, startPdfImport]
   )
 
   const runElementScans = useCallback(
@@ -595,6 +635,7 @@ export default function App() {
         return
       }
       if (version === lastSavedVersion.current) return
+      if (!timer.current) setStatus({ kind: 'saving' })
       if (timer.current) clearTimeout(timer.current)
       timer.current = setTimeout(() => void save(false), SAVE_DELAY_MS)
     },
@@ -765,8 +806,9 @@ export default function App() {
         if (!current) throw new Error('canvas is not ready')
         if (method === 'snapshot') {
           const options = params as { image?: boolean; imageScope?: Parameters<typeof snapshot>[5] } | null
+          const board = boardIdRef.current
           const snap = await snapshot(current, Boolean(options?.image), hiddenStateRef.current, false, undefined, options?.imageScope)
-          window.flyingdraws.rpcReply(id, { ...snap, board: boardIdRef.current ?? undefined })
+          window.flyingdraws.rpcReply(id, { ...snap, board })
         } else if (method === 'applyPlan') {
           const { plan, proposalId, agent, seat, color } = params as {
             plan: DrawPlan
@@ -822,7 +864,7 @@ export default function App() {
             }
           }
           boardIdRef.current = next.board
-          setBoardInfo({ board: next.board, title: next.title })
+          setBoardInfo({ board: next.board, title: next.title }, prevBoard ?? undefined)
           setBoards(next.boards)
           lastInbox.current = next.hubState.inbox
           setHub(next.hubState)
@@ -837,9 +879,9 @@ export default function App() {
         window.flyingdraws.rpcReply(id, null, err instanceof Error ? err.message : String(err))
       }
     })
-    window.flyingdraws.ready()
+    void initialData.then(() => window.flyingdraws.ready())
     return off
-  }, [api, applyLoadedScene])
+  }, [api, applyLoadedScene, initialData])
 
   const handleSwitchBoard = useCallback(
     async (targetBoard: string) => {
@@ -920,7 +962,7 @@ export default function App() {
       boardIdRef.current = res.board
       lastSavedVersion.current = snapVersion
       lastSavedPrefs.current = snapPrefs
-      setBoardInfo({ board: res.board, title: res.title })
+      setBoardInfo({ board: res.board, title: res.title }, prevBoard)
       setBoards(res.boards)
       if (res.hubState) {
         lastInbox.current = res.hubState.inbox
@@ -955,10 +997,7 @@ export default function App() {
     if (!current || boardOpLockRef.current) return
     boardOpLockRef.current = true
     setSwitchingBoard(true)
-    if (timer.current) {
-      clearTimeout(timer.current)
-      timer.current = null
-    }
+    // 成功后 applyLoadedScene 会取消旧定时器。删除失败则让待保存的笔迹照常落盘。
     try {
       const snap = await snapshot(current, false, hiddenStateRef.current)
       const target = boardInfo.board
@@ -1085,12 +1124,14 @@ export default function App() {
 
   const startSelfTestOn = useCallback((frameId: string) => {
     if (mockExamRef.current?.view?.phase === 'running') return
+    mockExamRef.current?.close()
     reviewQueueRef.current = []
     setReviewLeft(0)
     selfTest.start(frameId)
   }, [selfTest])
   const startReview = useCallback((frameIds: string[]) => {
     if (!frameIds.length || mockExamRef.current?.view?.phase === 'running') return
+    mockExamRef.current?.close()
     reviewQueueRef.current = frameIds.slice(1)
     setReviewLeft(frameIds.length - 1)
     focusCard(frameIds[0])
@@ -1483,6 +1524,21 @@ export default function App() {
           {deferredDraw.agent ?? 'Agent'} 有内容要画，{deferredDraw.editingText ? '结束文字编辑' : '松笔'}后更新
         </div>
       ) : null}
+      {pendingPdf ? (
+        <div className="fd-toast fd-pdf-ready">
+          <button disabled={switchingBoard} onClick={async () => {
+            await handleSwitchBoard(pendingPdf.board)
+            try {
+              if (await insertPdf(pendingPdf, sceneEpoch.current)) {
+                setPendingPdfs((prev) => prev.filter((item) => item !== pendingPdf))
+              }
+            } catch (err) {
+              setToast(`导入 PDF 失败：${String(err)}`)
+            }
+          }}>已裁好 {pendingPdf.images.length} 张，放回「{pendingPdf.board}」</button>
+          <button aria-label="丢弃这批裁图" onClick={() => setPendingPdfs((prev) => prev.slice(1))}>×</button>
+        </div>
+      ) : null}
       {toast ? (
         <button type="button" className="fd-toast" role="status" title="点一下收起" onClick={() => setToast(null)}>
           {toast}
@@ -1547,6 +1603,7 @@ export default function App() {
       </div>
       </div>
       <AgentPanel
+        newDraftKey={boardInfo.draftKey}
         open={agentOpen}
         board={boardInfo.board}
         onClose={() => setAgentOpen(false)}
@@ -1616,13 +1673,14 @@ export default function App() {
         }}
         insertImage={(image, dataURL, opts) => {
           const targetBoard = boardIdRef.current
+          const epoch = sceneEpoch.current
           const runInsert = async () => {
             const current = apiRef.current
             if (!current) {
               if (opts?.auto) return
               throw new Error('画布还没准备好')
             }
-            if (boardIdRef.current !== targetBoard) {
+            if (boardIdRef.current !== targetBoard || epoch !== sceneEpoch.current) {
               if (opts?.auto) return
               throw new Error('画板已切换，请回到原画板再放入图片')
             }
@@ -1653,7 +1711,7 @@ export default function App() {
             const bitmap = new Image()
             bitmap.src = dataURL
             await bitmap.decode()
-            if (apiRef.current !== current || boardIdRef.current !== targetBoard) {
+            if (apiRef.current !== current || boardIdRef.current !== targetBoard || epoch !== sceneEpoch.current) {
               if (opts?.auto) return
               throw new Error('画板已切换，请回到原画板再放入图片')
             }
@@ -1901,12 +1959,12 @@ export default function App() {
         onChange={(e) => {
           const file = e.target.files?.[0]
           e.target.value = ''
-          if (file) setPdfFile(file)
+          if (file) startPdfImport(file)
         }}
       />
-      {pdfFile ? (
+      {pdfImport ? (
         <Suspense fallback={<div className="fd-modal-backdrop"><div className="fd-modal">正在载入 PDF 工具…</div></div>}>
-          <PdfImportDialog file={pdfFile} onImport={handleImportPdf} onClose={() => setPdfFile(null)} />
+          <PdfImportDialog file={pdfImport.file} onImport={handleImportPdf} onClose={() => setPdfImport(null)} />
         </Suspense>
       ) : null}
     </>

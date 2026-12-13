@@ -802,7 +802,7 @@ defCase('T1-F5-04', 1, 'F5', 'Fuxi 先拟计划 -> 确认并执行', null, async
   await f.setPlanFirst(false)
 })
 
-defCase('T1-F5-05', 1, 'F5', 'Fuxi task history ＋ 新任务 & switching tasks', null, async () => {
+defCase('T1-F5-05', 1, 'F5', 'Fuxi task history 新任务 & switching tasks', null, async () => {
   const f = await getFuxiSession()
   await f.ensureConfigured()
   await f.setPlanFirst(false)
@@ -818,7 +818,7 @@ defCase('T1-F5-05', 1, 'F5', 'Fuxi task history ＋ 新任务 & switching tasks'
     firstItemId = (await f.state()).activeItemId
   }
   assert.ok(firstItemId, 'Expected non-null firstItemId')
-  await f.page.click('＋ 新任务')
+  await f.page.clickSelector('.fd-agent-new:not(:disabled)')
   await f.page.until(async () => (await f.state()).activeItemId === null, '新建空白任务')
   f.mockFuxi.setStage('read')
   await f.goal('第二个任务')
@@ -828,6 +828,7 @@ defCase('T1-F5-05', 1, 'F5', 'Fuxi task history ＋ 新任务 & switching tasks'
   const r2 = await f.finished()
   const secondItemId = (await f.state()).activeItemId
   assert.ok(secondItemId && secondItemId !== firstItemId && r2.status, `Expected distinct non-null task IDs: first=${firstItemId}, second=${secondItemId}`)
+  await f.page.js("document.querySelector('.fd-agent-context-summary')?.click()")
   await f.page.selectValue('select.fd-agent-history', firstItemId)
   await f.page.until(async () => (await f.state()).activeItemId === firstItemId, '切回第一个历史任务')
 })
@@ -932,10 +933,10 @@ defCase('T2-F1-04', 2, 'F1', 'Daemon rejects GET /list with 405', null, async ()
   assert.equal(res.status, 405)
 })
 
-defCase('T2-F1-05', 2, 'F1', 'Daemon returns 413 for >1 MiB body & 400 for malformed JSON', null, async () => {
+defCase('T2-F1-05', 2, 'F1', 'Daemon returns 413 for >8 MiB body & 400 for malformed JSON', null, async () => {
   const s = await getCoreSession()
   const info = readDaemonInfo(s.home)
-  const big = 'x'.repeat(1024 * 1024 + 128)
+  const big = 'x'.repeat(8 * 1024 * 1024 + 128)
   const rBig = await rawHttp({
     port: info.port,
     headers: { 'x-flyingdraws-token': info.token, 'content-type': 'application/json' },

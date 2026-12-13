@@ -16,6 +16,20 @@ const { expandGrade, decideGrades, gradeMarkLatex } = await import('../src/bridg
 const { expandDerivations } = await import('../src/bridge/derivation.ts')
 hook.deregister()
 
+test('批改覆盖常数单等号和整条等式链，符号条件不明时不给绿勾', () => {
+  function mark(...lines: string[]) {
+    const res = expandGrade({ x: 10, steps: lines.map((latex, y) => ({ latex, y, verdict: 'ok' })) }, 0)
+    assert.ok(!('error' in res))
+    return String(res.marks.at(-1)?.latex)
+  }
+  assert.match(mark('2+2=5'), /两边不等/)
+  assert.match(mark('2+2=4'), /抽样相符/)
+  assert.match(mark('\\sqrt{x^2}', '=x'), /取值条件/)
+  assert.match(mark('\\sqrt{x^2}', '=|x|'), /抽样相符/)
+  assert.doesNotMatch(mark('2+2=4=f(x)'), /验算通过|抽样相符/)
+  assert.equal(mark('2x=4'), '\\checkmark')
+})
+
 const steps = [
   { latex: String.raw`\int_0^1 x e^x\,dx`, y: 200, verdict: 'ok' },
   { latex: String.raw`=\left. x e^x\right|_0^1 - \int_0^1 e^x\,dx`, y: 240, verdict: 'ok' },
@@ -28,7 +42,7 @@ test('代理判对、验算验出两边不等：改判为错，后面跟着的�
   assert.ok(!('error' in res))
   assert.deepEqual(res.marks.map((m) => m.latex), [
     '\\checkmark',
-    '\\checkmark\\ {\\small\\text{验算通过}}',
+    '\\checkmark\\ {\\small\\text{抽样相符}}',
     '\\times\\ \\text{验算：两边不等}',
     '\\text{承上步}'
   ])

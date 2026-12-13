@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 
 export type SaveStatus =
   | { kind: 'loading' }
+  | { kind: 'saving' }
   | { kind: 'idle' }
   | { kind: 'saved'; path: string; version: number; savedAt: string }
   | { kind: 'error'; message: string }
@@ -271,6 +272,8 @@ export function StatusText({ status }: { status: SaveStatus }) {
       return <span className="fd-save">载入中…</span>
     case 'idle':
       return <span className="fd-save">未修改</span>
+    case 'saving':
+      return <span className="fd-save">保存中…</span>
     case 'saved':
       return (
         <span

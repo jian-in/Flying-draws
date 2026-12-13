@@ -265,8 +265,7 @@ test('E2-07: workspaceWarning 不串联到健康画板/任务；sessionId 校验
   })
 
   // 先在 b1 触发目录不存在警告
-  live.state.workspace = wsMissing
-  await service.connect('b1')
+  await service.connect('b1', { cwd: wsMissing })
   assert.match(service.snapshot().workspaceWarning ?? '', /原工作目录已不存在/)
 
   // 切到健康画板 b2 / 打开健康任务：警告必须清零
@@ -505,6 +504,39 @@ test('E2-14: approve() 并发锁拒绝重入并在失败后可重试；ACP 无 t
     ['read_file', 'completed', 'ok-1'],
     ['edit_file', 'completed', 'ok-2']
   ])
+})
+
+test('工作目录按画板记忆，同板新任务沿用，跨板可以主动选择同一目录', async t => {
+  const home = await makeTempHome(t, 'fd-board-cwd-')
+  const { service } = makeFakeFuxiService(t, home, async () => ({ session_id: 's', setup_needed: false }))
+  const project = join(home, 'shared')
+  await mkdir(project)
+  await service.setWorkspace('A', project)
+  const selected = service.snapshot().workspace
+  await service.connect('B')
+  assert.notEqual(service.snapshot().workspace, selected)
+  await service.connect('A')
+  assert.equal(service.snapshot().workspace, selected)
+  await service.newTask('A')
+  assert.equal(service.snapshot().workspace, selected)
+  await service.setWorkspace('B', project)
+  assert.equal(service.snapshot().workspace, selected)
+})
+
+test('快照没有差异时仍保留工具明确报告的写入文件', async t => {
+  const home = await makeTempHome(t, 'fd-ignored-')
+  const { service, live } = makeFakeFuxiService(t, home, async () => ({ session_id: 's', setup_needed: false }))
+  await service.submit({ board: 'default', goal: '修改', mode: 'direct', capture: { sceneJson: '{"elements":[]}', selectedIds: [], pngBase64: null } })
+  const run = live.state.items[0].runs[0]
+  run.tools.push({ id: 't', name: 'edit_file', input: '{"path":"dist/a.txt"}', status: 'completed' })
+  await mkdir(join(live.state.workspace, 'dist'))
+  await writeFile(join(live.state.workspace, 'dist', 'a.txt'), 'changed')
+  live.onEvent({ type: 'event', seq: 1, run_id: run.id, req: 1, event: 'run_finished', data: { outcome: { status: 'completed' } } })
+  live.onEvent({ type: 'event', seq: 2, run_id: run.id, req: 1, event: 'done', data: {} })
+  await live.deferredEvents
+  assert.equal(run.roundChanges?.total, 0)
+  assert.equal(run.changedFiles, undefined)
+  assert.deepEqual(run.reportedWrites, ['a.txt'])
 })
 
 test('E2-09 (roundDiffs): run.baseline 活跃时 run_finished + done 连续到达，仍等待 persist() 落盘后才放开 busy', async t => {

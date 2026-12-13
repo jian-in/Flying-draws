@@ -1,5 +1,5 @@
 // 主进程向页面发起调用，等页面回复。
-import { resolve } from 'node:path'
+import { sameBoardOnDisk } from './boards'
 import type { CanvasReadScope } from '../shared/canvasReadScope'
 import { win, ipc, windowReady } from './context'
 
@@ -44,7 +44,9 @@ export interface Snapshot {
   view?: { x: number; y: number; w: number; h: number } | null // 用户当前看得见的那块画布
 }
 
-export async function takeSnapshot(withImage: boolean, imageScope?: CanvasReadScope): Promise<Snapshot> {
+export async function takeSnapshot(boardId: string, withImage: boolean, imageScope?: CanvasReadScope): Promise<Snapshot> {
   await windowReady
-  return rpc<Snapshot>('snapshot', { image: withImage, imageScope })
+  const snap = await rpc<Snapshot>('snapshot', { image: withImage, imageScope })
+  if (!snap.board || !sameBoardOnDisk(snap.board, boardId)) throw new Error('画板已切换，快照与目标画板不符')
+  return snap
 }

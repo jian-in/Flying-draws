@@ -104,7 +104,7 @@ test('evaluateQueueTransition：正常连讲 3 道（含审批等待与 busy 落
       { id: 'r_old', status: 'completed', approvals: [] },
       { id: 'r1', status: 'running', approvals: [{ requestId: 'a1', name: 'canvas_draw', description: '', answered: false }] }
     ]),
-    liveCardIds: live,
+    liveCardIds: live, explainedCardIds: live,
     antigravity: false,
     submitDispatched: true
   })
@@ -127,7 +127,7 @@ test('evaluateQueueTransition：正常连讲 3 道（含审批等待与 busy 落
       { id: 'r_old', status: 'completed', approvals: [] },
       { id: 'r1', status: 'completed', approvals: [] }
     ]),
-    liveCardIds: live,
+    liveCardIds: live, explainedCardIds: live,
     antigravity: false,
     submitDispatched: true
   })
@@ -145,7 +145,7 @@ test('evaluateQueueTransition：正常连讲 3 道（含审批等待与 busy 落
       { id: 'r_old', status: 'completed', approvals: [] },
       { id: 'r1', status: 'completed', approvals: [] }
     ]),
-    liveCardIds: live,
+    liveCardIds: live, explainedCardIds: live,
     antigravity: false,
     submitDispatched: true
   })
@@ -171,7 +171,7 @@ test('evaluateQueueTransition：正常连讲 3 道（含审批等待与 busy 落
         { id: 'r1', status: 'completed', approvals: [] },
         { id: 'r2', status: 'completed', approvals: [] }
       ]),
-      liveCardIds: live,
+      liveCardIds: live, explainedCardIds: live,
       antigravity: false,
       submitDispatched: true
     }
@@ -196,7 +196,7 @@ test('evaluateQueueTransition：正常连讲 3 道（含审批等待与 busy 落
         { id: 'r2', status: 'completed', approvals: [] },
         { id: 'r3', status: 'completed', approvals: [] }
       ]),
-      liveCardIds: live,
+      liveCardIds: live, explainedCardIds: live,
       antigravity: false,
       submitDispatched: true
     }
@@ -230,10 +230,17 @@ test('evaluateQueueTransition：各种停止条件（失败、Antigravity 429、
       { id: 'r1', status: 'completed', approvals: [] },
       { id: 'r2', status: 'running', approvals: [] }
     ]),
-    liveCardIds: live,
+    liveCardIds: live, explainedCardIds: live,
     antigravity: false,
     submitDispatched: true
   }
+
+  const replyOnly = evaluateQueueTransition(runningQ, {
+    ...baseEnv, busy: false, explainedCardIds: new Set(['f1']),
+    items: mkItems([{ id: 'r2', status: 'completed', approvals: [] }])
+  })
+  assert.equal(replyOnly.kind, 'stop')
+  assert.match(replyOnly.state.notice?.text ?? '', /未写入讲解/)
 
   // 普通 run 失败
   const sFail = evaluateQueueTransition(runningQ, {

@@ -39,7 +39,7 @@ contextBridge.exposeInMainWorld('flyingdraws', {
     ? () => ipcRenderer.invoke('test:capture-window') : undefined,
   loadBoard: () => ipcRenderer.invoke('board:load'),
   listBoards: () => ipcRenderer.invoke('board:list'),
-  saveBoard: (json: string, board?: string) => ipcRenderer.invoke('board:save', json, board),
+  saveBoard: (json: string, board?: string, replacing?: boolean) => ipcRenderer.invoke('board:save', json, board, replacing),
   createBoard: (payload: { name: string; title?: string; currentSceneJson?: string }) =>
     ipcRenderer.invoke('board:create', payload),
   switchBoard: (payload: { board: string; currentSceneJson?: string }) => ipcRenderer.invoke('board:switch', payload),

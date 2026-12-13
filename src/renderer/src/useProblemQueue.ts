@@ -116,11 +116,6 @@ export function useProblemQueue(opts: {
     setWaitingApproval(nextWaiting)
   }, [])
 
-  const currentLiveCardIds = useCallback((): Set<string> => {
-    const elements = hostRef.current?.getElements() ?? []
-    return new Set(listProblemCards(elements).map((c) => c.id))
-  }, [])
-
   const launchTarget = useCallback(
     async (target: ProblemQueueTarget, token: number, targetBoard: string, pos: number, total: number, completedCount: number) => {
       const prepare = prepareRef.current
@@ -211,6 +206,7 @@ export function useProblemQueue(opts: {
     const current = queueRef.current
     if (current.phase === 'idle') return
     const latestState = stateRef.current
+    const cards = listProblemCards(hostRef.current?.getElements() ?? [])
     const result = evaluateQueueTransition(current, {
       board: boardRef.current,
       connection: latestState.connection,
@@ -220,7 +216,8 @@ export function useProblemQueue(opts: {
       activeItemId: latestState.activeItemId,
       stateError: latestState.error,
       items: latestState.items,
-      liveCardIds: currentLiveCardIds(),
+      liveCardIds: new Set(cards.map(c => c.id)),
+      explainedCardIds: new Set(cards.filter(c => c.explained).map(c => c.id)),
       antigravity: antigravityRef.current,
       submitDispatched: submitDispatchedRef.current
     })
@@ -249,7 +246,7 @@ export function useProblemQueue(opts: {
       result.state.targets.length,
       result.state.completedCount
     )
-  }, [commitQueue, currentLiveCardIds, launchTarget])
+  }, [commitQueue, launchTarget])
 
   useEffect(() => {
     evaluateNow()

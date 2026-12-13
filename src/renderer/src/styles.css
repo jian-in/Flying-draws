@@ -327,6 +327,7 @@ body.fd-resizing { cursor: col-resize !important; user-select: none !important; 
 .fd-agent-scope-chip .fd-agent-glyph { width: 13px; height: 13px; }
 .fd-agent-scope-picked { background: var(--fd-note); color: var(--fd-text); font-weight: 600; }
 .fd-agent .fd-agent-scope button { border: 0; background: transparent; padding: 0; font-size: 11.5px; color: var(--fd-muted); text-decoration: underline; text-underline-offset: 2px; }
+.fd-agent .fd-agent-scope .fd-agent-scope-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: auto; }
 .fd-agent .fd-agent-scope button:hover:enabled { background: transparent; color: var(--fd-text); }
 .fd-agent-composer textarea { display: block; width: 100%; resize: none; field-sizing: content; min-height: 54px; max-height: 190px; border: 0; background: transparent; padding: 7px 13px 2px; margin: 0; line-height: 1.5; font-size: 14px; }
 .fd-agent .fd-agent-composer textarea:focus-visible { outline: none; }
@@ -1238,6 +1239,9 @@ body {
   max-width: calc(100% - 32px);
   box-shadow: var(--fd-shadow);
 }
+
+.fd-pdf-ready { bottom: 120px; display: flex; gap: 8px; }
+.fd-pdf-ready button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
 
 /* ---------- 线稿风的小细节 ---------- */
 

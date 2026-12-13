@@ -9,6 +9,14 @@ export function isFormulaElement(el: { type: string; isDeleted?: boolean; custom
   return Boolean(fd && typeof fd === 'object' && typeof (fd as { math?: unknown }).math === 'string')
 }
 
+/** 新批注带 grade 标记，旧文件只识别当时的批注格式，不把普通乘式算成判错。 */
+export function isGradeMark(el: { customData?: Record<string, unknown> | null }): boolean {
+  const fd = el.customData?.flyingdraws as { grade?: boolean; math?: string } | undefined
+  if (fd?.grade) return true
+  const latex = typeof fd?.math === 'string' ? fd.math.trim() : ''
+  return /^(?:\\checkmark(?:\\ \{\\small\\text\{(?:验算通过|抽样相符)\}\})?|\\times\\ \\text\{.*\}|\\text\{(?:承上步|\? 看不清|需看取值条件)\})$/.test(latex)
+}
+
 /** add_plot 画出的函数图像（customData.flyingdraws.plot） */
 export function isPlotElement(el: { type: string; isDeleted?: boolean; customData?: Record<string, unknown> | null }): boolean {
   if (el.type !== 'image' || el.isDeleted) return false
