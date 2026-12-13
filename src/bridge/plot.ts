@@ -213,7 +213,7 @@ export function expandPlot(op: Record<string, unknown>, index: number): { image:
   parts.push(...labels)
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${FONT}">${parts.join('')}</svg>`
-  const image: Record<string, unknown> = { op: 'add_image', svg, width }
+  const image: Record<string, unknown> = { op: 'add_image', svg, width, plot: true }
   for (const key of PLACE_KEYS) if (op[key] !== undefined) image[key] = op[key]
   const notes = [`y shown from ${tickLabel(Number(lo.toPrecision(4)))} to ${tickLabel(Number(hi.toPrecision(4)))}`]
   if (asymptotes.length) notes.push(`curve breaks near x = ${asymptotes.map((x) => tickLabel(Number(x.toPrecision(4)))).join(', ')} (dashed lines)`)

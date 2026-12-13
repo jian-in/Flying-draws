@@ -60,7 +60,7 @@ test('长时间没输出才提示；等用户审批时不提示；Antigravity �
   assert.doesNotMatch(quietNotice(60, opts) ?? '', /429/)
 })
 
-test('讲这道题：选中一张题图或一张放着题图的卡片才算，公式和多选都不算', () => {
+test('讲这道题：选中一张题图或一张放着题图的卡片才算，公式、函数图像和多选都不算', () => {
   const scene = [
     { id: 'F', type: 'frame', name: '例 3' },
     { id: 'q', type: 'image', frameId: 'F' },
@@ -69,12 +69,14 @@ test('讲这道题：选中一张题图或一张放着题图的卡片才算，�
     { id: 'E', type: 'frame', name: '空卡片' },
     { id: 'onlyMath', type: 'frame', name: '例 4' },
     { id: 'm2', type: 'image', frameId: 'onlyMath', customData: { flyingdraws: { math: 'y' } } },
+    { id: 'p', type: 'image', frameId: 'onlyMath', customData: { flyingdraws: { plot: true } } },
     { id: 'gone', type: 'image', isDeleted: true }
   ]
   assert.deepEqual(problemTarget(scene, ['q']), { imageId: 'q', frameId: 'F', title: '例 3', pickedImage: true })
   assert.deepEqual(problemTarget(scene, ['F']), { imageId: 'q', frameId: 'F', title: '例 3', pickedImage: false })
   assert.deepEqual(problemTarget(scene, ['loose']), { imageId: 'loose', frameId: null, title: null, pickedImage: true })
   assert.equal(problemTarget(scene, ['m']), null)
+  assert.equal(problemTarget(scene, ['p']), null)
   assert.equal(problemTarget(scene, ['E']), null)
   assert.equal(problemTarget(scene, ['onlyMath']), null)
   assert.equal(problemTarget(scene, ['gone']), null)

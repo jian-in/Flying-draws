@@ -24,6 +24,7 @@ test('add_plot 换成带坐标轴的 SVG 图片，落点参数原样带过去', 
   assert.equal(res.image.near, 'd1_3')
   assert.equal(res.image.side, 'right')
   assert.equal(res.image.width, 420)
+  assert.equal(res.image.plot, true, '带上标记，画布才分得清它和题图')
   const svg = String(res.image.svg)
   assert.match(svg, /^<svg [^>]*viewBox="0 0 420 300"/)
   assert.match(svg, /<path d="M[^"]+" fill="none" stroke="#1971c2"/)

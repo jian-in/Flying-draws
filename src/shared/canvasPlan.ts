@@ -50,6 +50,7 @@ export interface ImageSource {
   w: number
   h: number
   math?: string // 由 add_math 排出来的公式图片：记下 LaTeX 原文，读画布时照原样给 agent
+  plot?: true // 由 add_plot 画出的函数图像：属于讲解，不是题图
 }
 
 // svg / data 是 agent 给的原始内容，resolveImageOps 换成 source 之后 planOps 才用
@@ -59,6 +60,7 @@ export interface AddImageOp extends ImagePlacement {
   svg?: string
   data?: string
   mime_type?: string
+  plot?: boolean // 桥接把 add_plot 换成 add_image 时带上
   width?: number
   height?: number
   source?: ImageSource
@@ -174,6 +176,7 @@ export interface PlannedImage {
   w: number
   h: number
   math?: string
+  plot?: true
 }
 
 export interface PlannedFrame extends Bbox {

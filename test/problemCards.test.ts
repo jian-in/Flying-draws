@@ -168,6 +168,15 @@ test('listProblemCards 与 isAgentFormula：准确区分已讲、未讲、用户
   )
 })
 
+test('listProblemCards：函数图像不算题图，只有图像和公式的卡片不进题册', () => {
+  const plot = (id: string, frameId: string) => mkImg(id, frameId, 10, 200, { customData: { flyingdraws: { author: 'agent', layer: 'final', plot: true } } })
+  const cards = listProblemCards([
+    mkFrame('f1', '例 1', 0, 0), mkImg('i1', 'f1'), mkAgentMath('m1', 'f1'), plot('p1', 'f1'),
+    mkFrame('f2', '图像笔记', 600, 0), mkAgentMath('m2', 'f2'), plot('p2', 'f2')
+  ])
+  assert.deepEqual(cards.map((c) => [c.ref, c.imageCount, c.formulaCount]), [['F1', 1, 1]])
+})
+
 test('selectedFrameIdOf：支持直接选卡片、选同卡片成员，跨卡片或框外元素返回 null', () => {
   const elements: ProblemSceneElement[] = [
     mkFrame('f1', '例 1', 0, 0),

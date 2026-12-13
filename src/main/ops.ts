@@ -1465,7 +1465,8 @@ export function planOps(
       mimeType: p.source.mimeType,
       ...box,
       ...(p.frameId ? { frameId: p.frameId } : {}),
-      ...(p.source.math ? { math: p.source.math } : {})
+      ...(p.source.math ? { math: p.source.math } : {}),
+      ...(p.source.plot ? { plot: p.source.plot } : {})
     })
   }
   for (const text of deferredTexts) texts.push(placeText(text))

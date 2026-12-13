@@ -2,7 +2,7 @@
 // 一张题目卡片里代理写的讲解（思路、推导每一步、结论）先遮住，按阅读顺序一步步揭开。
 import { frameMemberIds, isFrameKind } from '../../shared/canvasPlan.ts'
 import type { Bbox } from '../../shared/geometry.ts'
-import { isFormulaElement } from '../../shared/mathFollowUp.ts'
+import { isProblemImage } from '../../shared/mathFollowUp.ts'
 import { isCanvasMarker, readingOrder } from '../../shared/readingOrder.ts'
 
 export interface SelfTestElement {
@@ -47,10 +47,10 @@ function unionBox(boxes: readonly Bbox[]): Bbox {
   return { x: left, y: top, w: right - left, h: bottom - top }
 }
 
-/** 代理落到画布上的讲解（不含还没确认的提议、提议示意框）。普通图片不算：题图也可能是代理放进卡片的。 */
+/** 代理落到画布上的讲解（不含还没确认的提议、提议示意框）。题图不算：它也可能是代理放进卡片的。 */
 function isAgentContent(el: SelfTestElement): boolean {
   if (isCanvasMarker(el)) return false
-  if (el.type === 'image' && !isFormulaElement(el)) return false
+  if (isProblemImage(el)) return false
   const fd = el.customData?.flyingdraws
   if (!fd || typeof fd !== 'object') return false
   const mark = fd as { author?: unknown; layer?: unknown }

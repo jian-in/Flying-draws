@@ -4,7 +4,8 @@ import { test } from 'node:test'
 import { canvasPrompt } from '../src/main/agentPrompt.ts'
 import { describeSceneData, elementFingerprints, planOps, rebaseOps, toProposalPlan, unrecordedShortIdConflictMessage, type DrawOp } from '../src/main/ops.ts'
 import { buildGraph, FOLD_FORMULA_THRESHOLD, type SceneElement } from '../src/main/semantic.ts'
-import { explainProblemGoal } from '../src/shared/mathFollowUp.ts'
+import { resolveImageOps } from '../src/main/imageOps.ts'
+import { explainProblemGoal, isPlotElement, isProblemImage } from '../src/shared/mathFollowUp.ts'
 import type { Api, SceneEl } from '../src/renderer/src/canvas/types.ts'
 import './helpers/excalidrawStub.ts'
 
@@ -250,6 +251,29 @@ test('提议卡片的原生成员关系可随预览拖动，接受保留 LaTeX�
       assert.equal(canvas.find(imageId).x - canvas.find(id).x, 24)
       assert.equal(buildGraph(canvas.scene() as SceneElement[]).images[0].latex, imageSource.math)
     }
+  }
+})
+
+test('函数图像的标记一路带到画布元素，提议接受后还在；普通图片没有标记', async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="420" height="300"></svg>'
+  const ops = await resolveImageOps([
+    { op: 'add_frame', id: 'problem', title: '例 12' },
+    { op: 'add_image', frame: 'problem', svg },
+    { op: 'add_image', frame: 'problem', svg, plot: true }
+  ], async () => [])
+  for (const proposal of [null, 'test-proposal']) {
+    const draft = plan(ops)
+    const [problem, plot] = draft.images!.map((img) => img.elementId)
+    const canvas = fakeCanvas()
+    if (proposal) {
+      const { plan: preview, pending } = toProposalPlan(draft, { box: () => null, name: () => '' }, () => '')
+      await canvas.run(preview, proposal)
+      resolveProposal(canvas.api, proposal, true, pending, canvas.hidden)
+    } else {
+      await canvas.run(draft)
+    }
+    assert.deepEqual([isPlotElement(canvas.find(plot)), isProblemImage(canvas.find(plot))], [true, false])
+    assert.deepEqual([isPlotElement(canvas.find(problem)), isProblemImage(canvas.find(problem))], [false, true])
   }
 })
 

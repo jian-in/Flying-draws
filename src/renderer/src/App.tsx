@@ -17,7 +17,7 @@ import { IDLE_PROBLEM_QUEUE_SNAPSHOT, type ProblemQueueSnapshot } from './proble
 import type { ProblemQueueControl, ProblemQueueHost } from './useProblemQueue'
 import { Banner, BoardNameModal, ConfirmModal, MoreMenu, StatusText, type MenuItem, type SaveStatus as Status } from './components/CanvasChrome'
 import { AGENT_SEAT } from '../../shared/agent'
-import { isFormulaElement, problemTarget } from '../../shared/mathFollowUp'
+import { isFormulaElement, isProblemImage, problemTarget } from '../../shared/mathFollowUp'
 import { handwritingTarget, inkSelection } from '../../shared/handwriting'
 import { frameMemberIds } from '../../shared/canvasPlan'
 import { annotationsOn, uniqueFrameTitle, wrapInFrame } from './canvas/frameInsert'
@@ -1579,7 +1579,7 @@ export default function App() {
           const live = current.getSceneElements()
           const members = frameMemberIds(live, frameId)
           // 卡片里有好几张题图、用户点的是其中一张：告诉代理是哪张（canvas_read 按左上角坐标列图片）
-          const problemImages = live.filter((el) => el.frameId === frameId && el.type === 'image' && !isFormulaElement(el))
+          const problemImages = live.filter((el) => el.frameId === frameId && isProblemImage(el))
           const picked = target.pickedImage && problemImages.length > 1 ? live.find((el) => el.id === target.imageId) : undefined
           const snap = await snapshot(current, true, hiddenStateRef.current, true, new Set([frameId, ...members]))
           if (apiRef.current !== current || boardIdRef.current !== targetBoard || sceneEpoch.current !== targetEpoch) throw new Error('画板已切换，请重新选择题目')

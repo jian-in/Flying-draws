@@ -63,6 +63,7 @@ export interface SceneElement {
       result?: string
       imageMeta?: ImageSourceMeta
       math?: string // add_math 排出来的公式图片：LaTeX 原文
+      plot?: boolean // add_plot 画出的函数图像
       pendingFrame?: { id: string; x: number; y: number }
     }
   } | null

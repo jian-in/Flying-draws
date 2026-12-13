@@ -105,8 +105,8 @@ export async function resolveImageOps(ops: readonly DrawOp[], renderMath: MathRe
     if (!op || typeof op !== 'object') return
     const where = `ops[${i}]`
     if (op.op === 'add_image') {
-      const { svg: _svg, data: _data, mime_type: _mime, ...rest } = op
-      out[i] = { ...rest, source: imageSource(op, where) }
+      const { svg: _svg, data: _data, mime_type: _mime, plot, ...rest } = op
+      out[i] = { ...rest, source: { ...imageSource(op, where), ...(plot === true ? { plot } : {}) } }
     } else if (op.op === 'add_math') {
       requests.push(mathRequest(op, where))
       mathAt.push(i)

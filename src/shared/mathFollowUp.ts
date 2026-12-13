@@ -9,9 +9,21 @@ export function isFormulaElement(el: { type: string; isDeleted?: boolean; custom
   return Boolean(fd && typeof fd === 'object' && typeof (fd as { math?: unknown }).math === 'string')
 }
 
+/** add_plot 画出的函数图像（customData.flyingdraws.plot） */
+export function isPlotElement(el: { type: string; isDeleted?: boolean; customData?: Record<string, unknown> | null }): boolean {
+  if (el.type !== 'image' || el.isDeleted) return false
+  const fd = el.customData?.flyingdraws
+  return Boolean(fd && typeof fd === 'object' && (fd as { plot?: unknown }).plot === true)
+}
+
+/** 题图：公式和函数图像以外的图片。公式和函数图像是代理写的讲解。 */
+export function isProblemImage(el: { type: string; isDeleted?: boolean; customData?: Record<string, unknown> | null }): boolean {
+  return el.type === 'image' && !el.isDeleted && !isFormulaElement(el) && !isPlotElement(el)
+}
+
 type ProblemCandidate = { id: string; type: string; isDeleted?: boolean; frameId?: string | null; name?: string | null; customData?: Record<string, unknown> | null }
 
-/** 「讲这道题」要讲的那道题：选中一张题图（不是公式），或选中一张里面有题图的卡片。别的选法不算。 */
+/** 「讲这道题」要讲的那道题：选中一张题图（不是公式或函数图像），或选中一张里面有题图的卡片。别的选法不算。 */
 export function problemTarget(
   elements: readonly ProblemCandidate[],
   pickedIds: readonly string[]
@@ -20,7 +32,6 @@ export function problemTarget(
   const live = elements.filter((el) => !el.isDeleted)
   const picked = live.find((el) => el.id === pickedIds[0])
   if (!picked) return null
-  const isProblemImage = (el: ProblemCandidate) => el.type === 'image' && !isFormulaElement(el)
   const frameOf = (id: string | null | undefined) => (id ? live.find((el) => el.id === id && (el.type === 'frame' || el.type === 'magicframe')) : undefined)
   if (isProblemImage(picked)) {
     const frame = frameOf(picked.frameId)

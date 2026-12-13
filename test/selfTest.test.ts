@@ -45,6 +45,13 @@ test('selfTestSteps: 只遮卡片里代理落下的讲解（代理放的普通�
   assert.deepEqual(steps[6].box, { x: 20, y: 460, w: 210, h: 50 })
 })
 
+test('selfTestSteps: add_plot 画的函数图像是讲解，按位置和推导一起遮', () => {
+  const withPlot = [...card(), el('plot', 'image', 20, 235, agent({ plot: true }))]
+  assert.deepEqual(selfTestSteps(withPlot, 'F').map((s) => s.ids[0]), ['idea', 'step1', 'plot', 'step2', 'step3', 'mark', 'conclusion', 'box'])
+  const proposed = [...card(), el('plot', 'image', 20, 235, agent({ plot: true, layer: 'proposal' }))]
+  assert.equal(selfTestSteps(proposed, 'F').some((s) => s.ids.includes('plot')), false)
+})
+
 test('selfTestSteps: 卡片不存在、不是卡片或没有讲解时返回空', () => {
   assert.deepEqual(selfTestSteps(card(), 'nope'), [])
   assert.deepEqual(selfTestSteps(card(), 'problem'), [])
