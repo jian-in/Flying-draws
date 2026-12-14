@@ -2291,7 +2291,9 @@ defCase('T4-S5', 4, 'F1,F2,F3,F6', 'Crash, malformed protocol & pending-request 
 
     await page.fillInput('.fd-agent-composer textarea', 'IGNORE_CANCEL 验证无响应取消恢复')
     await page.click('开始执行')
-    await page.until(async () => (await page.js('window.flyingdraws.agent.state()')).busy === true, 'IGNORE_CANCEL 进入工作状态')
+    // 要等代理真的收到任务再停：准备期间就停的话，这一轮根本不会发给代理
+    const acpLogs = () => readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l))
+    await page.until(() => acpLogs().some(l => l.event === 'prompt' && l.textSlice.includes('IGNORE_CANCEL')), '代理收到 IGNORE_CANCEL 任务')
     await page.click('停止')
     const cancelRun = await page.until(async () => {
       const st = await page.js('window.flyingdraws.agent.state()')
@@ -2299,8 +2301,7 @@ defCase('T4-S5', 4, 'F1,F2,F3,F6', 'Crash, malformed protocol & pending-request 
       return !st.busy && run?.status === 'cancelled' && st.connection === 'ready' ? run : null
     }, 'IGNORE_CANCEL 超时强停并恢复就绪', 25000)
     assert.equal(cancelRun.status, 'cancelled')
-    const logs = existsSync(logFile) ? readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l)) : []
-    assert.ok(logs.some(l => l.event === 'session_cancel' && l.ignoreCancel === true), 'Expected IGNORE_CANCEL session_cancel in mock ACP log')
+    assert.ok(acpLogs().some(l => l.event === 'session_cancel' && l.ignoreCancel === true), 'Expected IGNORE_CANCEL session_cancel in mock ACP log')
 
     // EMIT_NULL_JSON -> main process stays alive & UI recovers cleanly
     await page.fillInput('.fd-agent-composer textarea', 'EMIT_NULL_JSON 模拟原始 null 帧')
