@@ -225,6 +225,20 @@ test('改字和删除：只列出要动的元素，级联由页面处理', () =>
   assert.equal(new Set(plan.updates.map((u) => u.textId)).size, 2)
 })
 
+test('同一批里对同一个框或同一条连线改几次文字：只留最后一次，不会生成两段绑定文字', () => {
+  const plan = planOps(
+    [
+      { op: 'update_edge', from: 'N2', to: 'N3', label: '通过' },
+      { op: 'update_node', id: 'N2', label: '校验' },
+      { op: 'update_edge', from: 'N2', to: 'N3', label: '校验通过' },
+      { op: 'update_node', id: 'N2', label: '校验 token' }
+    ],
+    buildGraph(mixed),
+    ids()
+  )
+  assert.deepEqual(plan.updates.map((u) => [u.elementId, u.label]), [['e2', '校验通过'], ['a', '校验 token']])
+})
+
 test('可以改删用户和别的 agent 画的已确认元素，但不能动还没确认的提议', () => {
   const otherAgent: SceneElement = {
     id: 'other',

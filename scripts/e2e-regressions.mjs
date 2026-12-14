@@ -148,6 +148,73 @@ try {
     el.textContent.includes('工具报告写入') && el.textContent.includes('mock-edited.txt') && el.textContent.includes('比对目录'))`), 'Git 忽略文件的写入说明')
   assert.match(readFileSync(join(cwd, 'mock-edited.txt'), 'utf8'), /added by mock acp/)
   console.log('PASS Git 忽略文件实际写入后仍显示文件名和比对目录')
+
+  await until(async () => !(await state()).busy, '上一轮收尾')
+  // 在页面里补一个图形，相当于用户刚画完一笔；离题目卡片远一些
+  const addShape = id => `(() => {
+    const api = window.__flyingdrawsApi
+    const el = ${JSON.stringify({ ...shape, id, boundElements: null, groupIds: [], frameId: null, version: 1, versionNonce: 1, x: -3000, y: -3000 })}
+    api.updateScene({ elements: [...api.getSceneElementsIncludingDeleted(), el] })
+  })()`
+  const onDisk = id => disk('A').elements.some(e => e.id === id)
+  await clickSelector('.fd-new-board')
+  await fillInput('input[placeholder*="login-flow"]', 'A')
+  // 画完马上点创建：那一笔已经排上自动存盘、还没到时间。只看文件，不读画布（读画布也会存盘）
+  await js(`(async () => { ${addShape('before-create')}; await new Promise(r => setTimeout(r, 200)); document.querySelector('.fd-modal .fd-primary').click() })()`)
+  await until(() => js("document.querySelector('.fd-modal .fd-error')?.innerText.includes('已存在')"), '同名新建报错')
+  await until(() => onDisk('before-create'), '新建失败后照常存盘')
+  await click('取消', { exact: true })
+  console.log('PASS 新建同名画板失败，刚画的一笔没有丢')
+
+  const version = () => disk('A').flyingdraws.version
+  await js("[...document.querySelectorAll('.fd-filter button')].find(b => b.textContent.trim() === '我画的').click()")
+  await call('canvas_read', { image: 'never' })
+  const filtered = version()
+  await call('canvas_read', { image: 'never' })
+  await call('canvas_read', { image: 'never' })
+  assert.equal(version(), filtered)
+  await js("[...document.querySelectorAll('.fd-filter button')].find(b => b.textContent.trim() === '全部').click()")
+  await call('canvas_read', { image: 'never' })
+  assert.equal(version(), filtered)
+  console.log('PASS 按作者筛选时反复读画布，版本号不空涨')
+
+  await call('canvas_open', { board: 'A', title: '真题讲解', background: true })
+  await until(() => js("document.querySelector('.fd-board-select').selectedOptions[0].textContent.startsWith('真题讲解')"), '当前画板换标题后页面跟着刷新')
+  console.log('PASS 给当前画板换标题，页面马上显示')
+
+  // 三张卡片都讲过、都到期：复习第一张时把第二张的讲解删光，评分后应接着第三张
+  for (const frame of ['F2', 'F3']) await draw({ op: 'add_math', frame, latex: '3+3=6' })
+  await open('B')
+  const scene = disk('A')
+  const cards = scene.elements.filter(e => e.type === 'frame' && !e.isDeleted)
+  cards.forEach((card, i) => {
+    card.name = `复习题${i + 1}`
+    card.customData = { ...card.customData, flyingdraws: { ...card.customData?.flyingdraws,
+      review: { ...review(), last: Date.now() - 5 * 86_400_000, due: Date.now() - (10 - i) * 60_000 } } }
+  })
+  writeFileSync(file('A'), JSON.stringify(scene))
+  await open('A')
+  await click('开始今日复习（3 道）')
+  const testing = name => until(() => js(`document.querySelector('.fd-selftest-label')?.innerText.includes('${name}')`), '自测 ' + name)
+  await testing('复习题1')
+  await js(`(() => {
+    const api = window.__flyingdrawsApi
+    api.updateScene({ elements: api.getSceneElementsIncludingDeleted().map(e =>
+      e.frameId === ${JSON.stringify(cards[1].id)} && e.customData?.flyingdraws?.author === 'agent' ? { ...e, isDeleted: true, version: e.version + 1 } : e) })
+  })()`)
+  await click('全部揭开')
+  await clickSelector('.fd-selftest-rate [data-rating="3"]')
+  await testing('复习题3')
+  console.log('PASS 连着复习时跳过没有讲解的卡片')
+
+  // 画完马上退出：最后一笔也要落盘
+  await js(addShape('before-quit'))
+  await mcp.close()
+  mcp = null
+  await app.stop(page)
+  app = page = null
+  assert.ok(onDisk('before-quit'))
+  console.log('PASS 画完马上退出，最后一笔已落盘')
 } finally {
   await mcp?.close()
   await app?.stop(page)

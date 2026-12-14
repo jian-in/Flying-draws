@@ -78,7 +78,7 @@ export function applyAuthorFilter(api: Api, nextFilter: AuthorFilter, hidden: Hi
     finalElements = restored.map((el) => {
       if (el.isDeleted) return el
       if (!pinned?.has(el.id) && matchesFilter(el, byId, nextFilter, primary, dynamicSeats)) return el
-      hidden.set(el.id, { opacity: el.opacity ?? 100, locked: Boolean(el.locked) })
+      hidden.set(el.id, { opacity: el.opacity ?? 100, locked: Boolean(el.locked), versionNonce: el.versionNonce })
       // 不改 el.version：筛选显示不触发自动保存和版本号变化
       // 题目卡片只上锁不隐藏：Excalidraw 把卡片透明度乘到成员上，隐藏卡片会连带藏起筛选要看的成员；
       // 上锁后全选和拖动都带不走它，也就不会顺带挪动里面被遮住的成员

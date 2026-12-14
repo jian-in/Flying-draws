@@ -1,24 +1,24 @@
 // App.tsx 纯逻辑辅助函数（零 JSX / DOM / Electron 依赖，便于单元测试）。
 
-export interface CachedProposalDecision<TSnap = unknown> {
+/** 已经应用到画布、但还没发出去的决定。只记决定本身：重发时按当时的画面重新取快照，不拿旧画面盖掉之后的笔迹。 */
+export interface CachedProposalDecision {
   board: string
   accept: boolean
   skipped: string[]
-  snap: TSnap
 }
 
-export class ProposalDecisionCache<TSnap = unknown> {
-  private entries = new Map<string, CachedProposalDecision<TSnap>>()
+export class ProposalDecisionCache {
+  private entries = new Map<string, CachedProposalDecision>()
 
   get size(): number {
     return this.entries.size
   }
 
-  get(requestId: string): CachedProposalDecision<TSnap> | undefined {
+  get(requestId: string): CachedProposalDecision | undefined {
     return this.entries.get(requestId)
   }
 
-  set(requestId: string, entry: CachedProposalDecision<TSnap>): void {
+  set(requestId: string, entry: CachedProposalDecision): void {
     this.entries.set(requestId, entry)
   }
 

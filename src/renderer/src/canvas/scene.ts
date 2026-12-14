@@ -40,9 +40,10 @@ export function unmaskElements(elements: readonly SceneEl[], hidden: HiddenMap):
     if (el.isDeleted) return el
     const saved = hidden.get(el.id)
     if (!saved) return el
-    // 读快照和存盘时把筛选隐藏掉的元素还原，不动 version，避免污染画板文件；
-    // 更新 versionNonce 让 Excalidraw 的 Snapshot.detectChangedElements 能感知变化
-    return { ...el, opacity: saved.opacity, locked: saved.locked, versionNonce: Math.floor(Math.random() * 1e9) }
+    // 读快照和存盘时把筛选隐藏掉的元素还原，不动 version，避免污染画板文件。
+    // versionNonce 也换回遮住之前的：和遮着时的不同，Excalidraw 的 Snapshot.detectChangedElements 能感知变化；
+    // 每次还原都一样，主进程不会把没改过的画面当成新版本、每读一次就多写一次盘
+    return { ...el, opacity: saved.opacity, locked: saved.locked, versionNonce: saved.versionNonce }
   })
 }
 

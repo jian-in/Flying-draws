@@ -84,7 +84,7 @@ test('resolveProposal (accept=true): 处理局部否决、落点微调阈值、�
     customData: { flyingdraws: { author: 'agent', agent: 'Fuxi', seat: true, color: '#1971c2', layer: 'proposal', proposal: 'p1' } }
   })
 
-  const hidden: HiddenMap = new Map([['pn_new', { opacity: 55, locked: false }]])
+  const hidden: HiddenMap = new Map([['pn_new', { opacity: 55, locked: false, versionNonce: 7 }]])
   const { api, getElements } = makeFakeApi([n1, n2, n3, mkMove1, mkMove2Deleted, gh1, gh2, propArrow, propBox])
 
   const pending: PendingChanges = {
@@ -188,7 +188,7 @@ test('resolveProposal (accept=false): 删除全部提议元素与辅助框，并
   })
   const mk = makeEl('mk', { customData: { flyingdraws: { author: 'agent', layer: 'proposal', proposal: 'p3', role: 'marker' } } })
 
-  const hidden: HiddenMap = new Map([['p_box', { opacity: 55, locked: false }]])
+  const hidden: HiddenMap = new Map([['p_box', { opacity: 55, locked: false, versionNonce: 7 }]])
   const { api, getElements } = makeFakeApi([userBox, propBox, propArrow, userArrowDangling, mk])
 
   const skipped = resolveProposal(api, 'p3', false, null, hidden)

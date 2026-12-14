@@ -411,6 +411,16 @@ export async function switchBoard(
     }
   })
 
+  const boards = await listBoards()
+  const hubState = buildHubState(targetId)
+  // 打开的就是当前画板、只换了标题：画面不用重载，但页面上显示的标题和画板列表要跟着换
+  if (opts.updateRenderer && !switching && nextTitle !== undefined && win && !win.isDestroyed()) {
+    await windowReady
+    if (win && !win.isDestroyed()) {
+      await rpc('syncBoards', { board: loaded.board, title: loaded.title, version: loaded.version, boards, hubState })
+    }
+  }
+
   return {
     board: loaded.board,
     title: loaded.title,
@@ -418,8 +428,8 @@ export async function switchBoard(
     path: loaded.path,
     json: loaded.json,
     created: !exists,
-    boards: await listBoards(),
-    hubState: buildHubState(targetId)
+    boards,
+    hubState
   }
 }
 

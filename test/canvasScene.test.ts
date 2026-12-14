@@ -50,8 +50,8 @@ test('elementsVersion / extractPlacedResults: 准确计算版本与按序提取�
 
 test('unmaskElements: 还原存活隐藏元素的 opacity/locked，跳过 isDeleted 元素', () => {
   const hidden: HiddenMap = new Map([
-    ['live', { opacity: 75, locked: false }],
-    ['dead', { opacity: 90, locked: false }]
+    ['live', { opacity: 75, locked: false, versionNonce: 7 }],
+    ['dead', { opacity: 90, locked: false, versionNonce: 7 }]
   ])
   const live = makeEl('live', { opacity: 0, locked: true, version: 4 })
   const dead = makeEl('dead', { isDeleted: true, opacity: 0, locked: true, version: 8 })
@@ -61,6 +61,9 @@ test('unmaskElements: 还原存活隐藏元素的 opacity/locked，跳过 isDele
   assert.equal(out[0].opacity, 75)
   assert.equal(out[0].locked, false)
   assert.equal(out[0].version, 4)
+  // 还原结果每次都一样：只读画布不会让主进程以为画面变了
+  assert.equal(out[0].versionNonce, 7)
+  assert.deepEqual(unmaskElements([live, dead, untouched], hidden), out)
   // 已删除元素必须跳过
   assert.equal(out[1], dead)
   assert.equal(out[1].opacity, 0)
@@ -177,7 +180,7 @@ test('snapshot: 按卡片读取时 PNG 只用该卡成员，序列化与编号�
     makeEl('loose', { x: 30, y: 30 })
   ]
   const hidden: HiddenMap = new Map([
-    ['ink', { opacity: 80, locked: false }], ['right-note', { opacity: 90, locked: false }]
+    ['ink', { opacity: 80, locked: false, versionNonce: 7 }], ['right-note', { opacity: 90, locked: false, versionNonce: 7 }]
   ])
   const api = {
     getSceneElements: () => elements,

@@ -3,6 +3,7 @@ import { createDaemonLifecycle, startDaemon } from './daemon'
 import { daemonInfoPath, TEST_INSTANCE } from './paths'
 import { agent, quitting, setQuitting } from './context'
 import { flushPendingSync, restorePending } from './boardState'
+import { serialized } from './draw'
 import { tray, createTray, bringToFront, createWindow, closeLibraryWindow } from './window'
 import { routes } from './routes'
 import './ipcHandlers'
@@ -70,10 +71,18 @@ if (!app.requestSingleInstanceLock()) {
     })
   })
 
+  let flushed = false
   app.on('will-quit', (event) => {
-    const closing = daemon.closeOnQuit()
-    if (!closing) return
+    if (flushed) return
     event.preventDefault()
-    void closing.finally(() => app.quit())
+    // 关窗时页面补存的最后几笔还在排队写盘：等它落盘再退出。写盘卡住时最多等 3 秒，不让应用退不掉
+    const writes = Promise.race([
+      serialized(async () => undefined),
+      new Promise((resolve) => setTimeout(resolve, 3_000))
+    ])
+    void Promise.allSettled([daemon.closeOnQuit(), writes]).then(() => {
+      flushed = true
+      app.quit()
+    })
   })
 }

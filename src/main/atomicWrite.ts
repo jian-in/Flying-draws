@@ -3,6 +3,7 @@
 // 不排队的话两次写入会抢同一个临时文件（后改名的那次报 ENOENT），或者旧内容后落盘盖掉新内容。
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { retryOnBusy } from './boards.ts'
 
 const chains = new Map<string, Promise<void>>()
 let seq = 0
@@ -25,7 +26,8 @@ function atomicWrite(filePath: string, text: string | Buffer): Promise<void> {
     const tmp = `${filePath}.${process.pid}.${seq}.tmp`
     try {
       await writeFile(tmp, text, 'utf8')
-      await rename(tmp, filePath)
+      // 杀毒、索引或同步盘会短暂占住目标文件，Windows 上改名随之报 EPERM / EBUSY：等一下再试，别让这次保存白丢
+      await retryOnBusy(() => rename(tmp, filePath))
     } catch (err) {
       await unlink(tmp).catch(() => undefined)
       throw err

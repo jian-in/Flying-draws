@@ -15,7 +15,8 @@ export interface SelfTestView {
 
 export interface SelfTestControl {
   view: SelfTestView | null
-  start(frameId: string): void
+  /** 开始自测；卡片不在或里面没有讲解时返回 false，quiet 时不弹提示（连着复习时由调用方跳到下一张） */
+  start(frameId: string, quiet?: boolean): boolean
   next(): void
   revealAll(): void
   remask(): void
@@ -68,13 +69,13 @@ export function useSelfTest(opts: {
     return unmaskElements(api.getSceneElementsIncludingDeleted(), hiddenRef.current) as unknown as SelfTestElement[]
   }, [api, hiddenRef])
 
-  const start = useCallback((frameId: string) => {
-    if (!api) return
+  const start = useCallback((frameId: string, quiet = false): boolean => {
+    if (!api) return false
     const elements = sceneNow()
     const steps = selfTestSteps(elements, frameId)
     if (!steps.length) {
-      notify('这张卡片里还没有讲解可以遮住，先让代理讲一遍')
-      return
+      if (!quiet) notify('这张卡片里还没有讲解可以遮住，先让代理讲一遍')
+      return false
     }
     showAllAuthors()
     // 取消选中：从题册跳过来时卡片是选中的，属性面板会挡在画布左边，也方便直接动笔
@@ -83,6 +84,7 @@ export function useSelfTest(opts: {
     pinRemaining(next)
     publish(next)
     reapply()
+    return true
   }, [api, sceneNow, notify, showAllAuthors, pinRemaining, publish, reapply])
 
   const remask = useCallback(() => {

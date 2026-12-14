@@ -90,6 +90,12 @@ export default function App() {
     if (renamedFrom) keys.delete(renamedFrom)
     keys.set(info.board, draftKey)
     showBoard({ ...info, draftKey })
+    if (renamedFrom && renamedFrom !== info.board) {
+      // 还没放回画布的 PDF 题图认的是画板名，跟着一起改，不然改名后再也放不回来
+      const follow = <T extends { board: string }>(batch: T): T => (batch.board === renamedFrom ? { ...batch, board: info.board } : batch)
+      setPendingPdfs((prev) => prev.map(follow))
+      setPdfImport((prev) => prev && follow(prev))
+    }
   }, [])
   useEffect(() => {
     const live = new Set(boards.map(b => b.board))
@@ -212,7 +218,7 @@ export default function App() {
   const pendingFilterSyncRef = useRef(false)
   const pendingElementScanRef = useRef(false)
   const elementScanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const proposalDecisionCacheRef = useRef(new ProposalDecisionCache<Awaited<ReturnType<typeof snapshot>>>())
+  const proposalDecisionCacheRef = useRef(new ProposalDecisionCache())
   const apiRef = useRef<Api | null>(null)
   apiRef.current = api
   const problemQueueHost = useMemo<ProblemQueueHost>(
@@ -428,6 +434,26 @@ export default function App() {
       return false
     }
   }, [])
+
+  // 换画板、改名前先停掉待存盘的定时器。没办成就用返回的函数重新排上：不然那几笔会一直停在「保存中」，关窗口时也不会补存
+  const pausePendingSave = useCallback(() => {
+    const pending = timer.current !== null
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = null
+    return () => {
+      if (pending && !timer.current) timer.current = setTimeout(() => void save(false), SAVE_DELAY_MS)
+    }
+  }, [save])
+
+  // 发给 agent 时主进程已经把那一刻的画面写进画板：按发出去的版本记账。发送途中又画的几笔还没落盘，照常排一次保存
+  const markSent = useCallback((sent: { epoch: number; version: number }) => {
+    const current = apiRef.current
+    if (!current || sent.epoch !== sceneEpoch.current) return
+    lastSavedVersion.current = sent.version
+    if (elementsVersion(current.getSceneElementsIncludingDeleted()) !== sent.version && !timer.current) {
+      timer.current = setTimeout(() => void save(false), SAVE_DELAY_MS)
+    }
+  }, [save])
 
   // 自己接管「打开」和拖入 .excalidraw：先过 sanitizeScene 再进画布（CVE-2026-97224），
   // 不让 Excalidraw 自带的导入把 generationData 先渲染一遍。
@@ -889,22 +915,22 @@ export default function App() {
       if (!current || boardOpLockRef.current || targetBoard === (boardIdRef.current ?? boardInfo.board)) return
       boardOpLockRef.current = true
       setSwitchingBoard(true)
-      if (timer.current) {
-        clearTimeout(timer.current)
-        timer.current = null
-      }
+      const resumeSave = pausePendingSave()
       try {
         const snap = await snapshot(current, false, hiddenStateRef.current)
         const res = await window.flyingdraws.switchBoard({ board: targetBoard, currentSceneJson: snap.sceneJson })
         applyLoadedScene(current, res)
       } catch (err) {
-        setStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) })
+        const message = err instanceof Error ? err.message : String(err)
+        setStatus({ kind: 'error', message })
+        setToast(`切换画板失败：${message}`)
+        resumeSave()
       } finally {
         boardOpLockRef.current = false
         setSwitchingBoard(false)
       }
     },
-    [applyLoadedScene, boardInfo.board]
+    [applyLoadedScene, pausePendingSave, boardInfo.board]
   )
 
   const handleCreateBoard = useCallback(
@@ -913,10 +939,7 @@ export default function App() {
       if (!current || boardOpLockRef.current) return
       boardOpLockRef.current = true
       setSwitchingBoard(true)
-      if (timer.current) {
-        clearTimeout(timer.current)
-        timer.current = null
-      }
+      const resumeSave = pausePendingSave()
       try {
         const trimmed = rawName.trim()
         const snap = await snapshot(current, false, hiddenStateRef.current)
@@ -928,12 +951,15 @@ export default function App() {
         applyLoadedScene(current, res)
         setCreating(false)
         setToast(`已新建画板「${res.board}」`)
+      } catch (err) {
+        resumeSave()
+        throw err
       } finally {
         boardOpLockRef.current = false
         setSwitchingBoard(false)
       }
     },
-    [applyLoadedScene]
+    [applyLoadedScene, pausePendingSave]
   )
 
   const handleRenameBoard = useCallback(async (rawName: string) => {
@@ -941,10 +967,7 @@ export default function App() {
     if (!current || boardOpLockRef.current) return
     boardOpLockRef.current = true
     setSwitchingBoard(true)
-    if (timer.current) {
-      clearTimeout(timer.current)
-      timer.current = null
-    }
+    const resumeSave = pausePendingSave()
     try {
       const trimmed = rawName.trim()
       const snapVersion = elementsVersion(current.getSceneElementsIncludingDeleted())
@@ -986,11 +1009,14 @@ export default function App() {
       }
       setRenaming(false)
       setToast(`已重命名画板为「${res.board}」`)
+    } catch (err) {
+      resumeSave()
+      throw err
     } finally {
       boardOpLockRef.current = false
       setSwitchingBoard(false)
     }
-  }, [boardInfo.board, save])
+  }, [boardInfo.board, pausePendingSave, save])
 
   const handleDeleteBoard = useCallback(async () => {
     const current = apiRef.current
@@ -1019,16 +1045,17 @@ export default function App() {
       const current = apiRef.current
       if (!current) return
       const targetBoard = boardIdRef.current ?? undefined
+      const sent = { epoch: sceneEpoch.current, version: elementsVersion(current.getSceneElementsIncludingDeleted()) }
       const snap = await snapshot(current, true, hiddenStateRef.current)
       // 有 agent 正等着（或者这是在回应它的请求）时，画会直接交到它手上；否则先放进收件箱，
       // 主进程同时把一句取画的话放进剪贴板
       const res = await window.flyingdraws.submit({ board: targetBoard, requestId, note, to, ...snap })
       if (res.delivered) setToast(`${to ?? 'agent'} 已经收到你的画`)
       else if (res.hint) setToast(`已复制一句话，去${to ? `「${to}」的` : ''}聊天里粘贴，它就会来取`)
-      lastSavedVersion.current = elementsVersion(current.getSceneElementsIncludingDeleted())
+      markSent(sent)
       setComposing(false)
     },
-    []
+    [markSent]
   )
 
   // 回应 agent 的提议：先把提议层上的元素合并或删掉，再把结果发给 agent
@@ -1039,7 +1066,6 @@ export default function App() {
     const boardKey = targetBoard ?? ''
     const cached = proposalDecisionCacheRef.current.get(requestId)
     let skipped: string[] = []
-    let snap: Awaited<ReturnType<typeof snapshot>>
     if (cached && cached.board === boardKey) {
       if (cached.accept !== accept) {
         throw new Error(
@@ -1049,7 +1075,6 @@ export default function App() {
         )
       }
       skipped = cached.skipped
-      snap = cached.snap
     } else {
       if (hiddenStateRef.current.size > 0) {
         const unmasked = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
@@ -1067,13 +1092,14 @@ export default function App() {
       } else {
         skipped = resolveProposal(current, proposalId, accept, (pending as PendingChanges | null | undefined) ?? null, hiddenStateRef.current)
       }
-      snap = await snapshot(current, true, hiddenStateRef.current)
-      proposalDecisionCacheRef.current.set(requestId, { board: boardKey, accept, skipped, snap })
+      proposalDecisionCacheRef.current.set(requestId, { board: boardKey, accept, skipped })
     }
+    const sent = { epoch: sceneEpoch.current, version: elementsVersion(current.getSceneElementsIncludingDeleted()) }
+    const snap = await snapshot(current, true, hiddenStateRef.current)
     await window.flyingdraws.submit({ board: targetBoard, requestId, note, decision: accept ? 'accepted' : 'rejected', skipped, ...snap })
     proposalDecisionCacheRef.current.delete(requestId)
-    lastSavedVersion.current = elementsVersion(current.getSceneElementsIncludingDeleted())
-  }, [])
+    markSent(sent)
+  }, [markSent])
 
   const selectFilter = useCallback((next: AuthorFilter) => {
     const target: AuthorFilter = next !== 'all' && filterRef.current === next ? 'all' : next
@@ -1129,14 +1155,23 @@ export default function App() {
     setReviewLeft(0)
     selfTest.start(frameId)
   }, [selfTest])
+  // 接着复习排在后面的卡片。排好以后被删掉、或讲解被删光的卡片跳过，不让整队停在那里
+  const startNextReview = useCallback((): boolean => {
+    let started = false
+    while (!started && reviewQueueRef.current.length) {
+      const frameId = reviewQueueRef.current.shift()!
+      started = selfTest.start(frameId, true)
+      if (started) focusCard(frameId)
+    }
+    setReviewLeft(reviewQueueRef.current.length)
+    return started
+  }, [focusCard, selfTest])
   const startReview = useCallback((frameIds: string[]) => {
     if (!frameIds.length || mockExamRef.current?.view?.phase === 'running') return
     mockExamRef.current?.close()
-    reviewQueueRef.current = frameIds.slice(1)
-    setReviewLeft(frameIds.length - 1)
-    focusCard(frameIds[0])
-    selfTest.start(frameIds[0])
-  }, [focusCard, selfTest])
+    reviewQueueRef.current = [...frameIds]
+    if (!startNextReview()) setToast('要复习的卡片里都没有讲解可以遮住，先让代理讲一遍')
+  }, [startNextReview])
   const stopSelfTest = useCallback(() => {
     reviewQueueRef.current = []
     setReviewLeft(0)
@@ -1147,14 +1182,9 @@ export default function App() {
     if (!view) return
     const next = rateCard(view.frameId, rating)
     selfTest.stop()
-    const following = reviewQueueRef.current.shift()
-    setReviewLeft(reviewQueueRef.current.length)
+    const following = startNextReview()
     if (next) setToast(`记下「${RATING_LABELS[rating]}」，下次复习：${dueLabel(next, Date.now())}${following ? '。接着下一道' : ''}`)
-    if (following) {
-      focusCard(following)
-      selfTest.start(following)
-    }
-  }, [selfTest, rateCard, focusCard])
+  }, [selfTest, rateCard, startNextReview])
 
   // 自测卡住时要提示：一级比一级具体，代理写在卡片右边，不揭答案
   const hintKey = selfTest.view ? `${selfTest.view.frameId}#${selfTest.view.revealed}` : ''

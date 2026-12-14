@@ -681,7 +681,13 @@ export function planOps(
   // 改动和删除：谁画的都能动（用户的、别的 agent 的），只有还在等用户确认的提议不行
   const updates: DrawPlan['updates'] = []
   const frameEdits = new Map<string, string>()
-  const nodeUpdateIndexes = new Map<string, number>()
+  // 同一个框或同一条连线在一批里改了几次文字：只留最后一次，不然会各生成一段绑定文字
+  const updateIndexes = new Map<string, number>()
+  const setLabel = (ref: string, label: string | null) => {
+    const index = updateIndexes.get(ref) ?? updates.length
+    updateIndexes.set(ref, index)
+    updates[index] = { elementId: ref, textId: newId(), label }
+  }
   const textEdits: DrawPlan['textEdits'] = []
   const styles = new Map<string, PlannedStyle>()
   const relayout = new Map<string, string>() // 改了形状或大小的节点 → 它里面的文字（要重新摆）
@@ -805,9 +811,7 @@ export function planOps(
       } else {
         if (isFrameKind(node.kind)) throw new OpsError(`${where}: use update_frame to change a problem frame title`)
         touch([node.ref])
-        const index = nodeUpdateIndexes.get(node.ref) ?? updates.length
-        nodeUpdateIndexes.set(node.ref, index)
-        updates[index] = { elementId: node.ref, textId: newId(), label: cleanLabel(op.label) }
+        setLabel(node.ref, cleanLabel(op.label))
       }
     } else if (op.op === 'delete_image') {
       const where = `ops[${i}].id`
@@ -821,7 +825,7 @@ export function planOps(
       const edge = oldEdge(String(op.from ?? '').trim(), String(op.to ?? '').trim(), `ops[${i}]`)
       touch([edge.ref])
       if (op.op === 'delete_edge') deletes.add(edge.ref)
-      else updates.push({ elementId: edge.ref, textId: newId(), label: cleanLabel(op.label) })
+      else setLabel(edge.ref, cleanLabel(op.label))
     } else if (op.op === 'update_text' || op.op === 'delete_text') {
       const note = oldText(String(op.id ?? '').trim(), `ops[${i}].id`)
       touch([note.ref])

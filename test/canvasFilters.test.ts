@@ -109,7 +109,7 @@ test('applyAuthorFilter: 遮罩不匹配元素时保留 version 并用 CaptureUp
   applyAuthorFilter(api, 'user', hidden, 'Fuxi', false)
   assert.equal(updates[0].captureUpdate, 'NEVER')
   assert.equal(hidden.size, 1)
-  assert.deepEqual(hidden.get('a1'), { opacity: 100, locked: false })
+  assert.deepEqual(hidden.get('a1'), { opacity: 100, locked: false, versionNonce: 10 })
 
   const after = getElements()
   assert.equal(after.find((e) => e.id === 'u1')?.opacity, 80)
@@ -127,12 +127,12 @@ test('applyAuthorFilter: 遮罩不匹配元素时保留 version 并用 CaptureUp
 
 test('reconcileHiddenState: 修复 Undo/Redo 下 hiddenStateRef 与画布元素失步', () => {
   // 1) filter === 'all' 时清理残余 hidden
-  const staleHidden: HiddenMap = new Map([['x', { opacity: 100, locked: false }]])
+  const staleHidden: HiddenMap = new Map([['x', { opacity: 100, locked: false, versionNonce: 7 }]])
   assert.deepEqual(reconcileHiddenState([], null, staleHidden, 'all'), { changed: true, needsReapply: false })
   assert.equal(staleHidden.size, 0)
 
   // 2) Undo 删除了被隐藏的图元 -> 清理 hidden，无需重应用
-  const hiddenDel: HiddenMap = new Map([['a1', { opacity: 100, locked: false }]])
+  const hiddenDel: HiddenMap = new Map([['a1', { opacity: 100, locked: false, versionNonce: 7 }]])
   const resDel = reconcileHiddenState(
     [makeEl('u1'), makeEl('a1', { isDeleted: true, opacity: 0, locked: true })],
     null,
@@ -143,7 +143,7 @@ test('reconcileHiddenState: 修复 Undo/Redo 下 hiddenStateRef 与画布元素�
   assert.equal(hiddenDel.size, 0)
 
   // 3) Undo 把被隐藏图元恢复为可见（opacity: 100, locked: false）-> 删掉旧 hidden 记录并要求重应用
-  const hiddenUnmasked: HiddenMap = new Map([['a1', { opacity: 100, locked: false }]])
+  const hiddenUnmasked: HiddenMap = new Map([['a1', { opacity: 100, locked: false, versionNonce: 7 }]])
   const resUnmasked = reconcileHiddenState(
     [
       makeEl('u1'),
@@ -187,7 +187,7 @@ test('applyAuthorFilter: 不匹配的题目卡片只上锁不隐藏，里面匹�
   assert.equal(fr?.opacity, 100)
   assert.equal(fr?.locked, true)
   assert.equal(fr?.version, 4)
-  assert.deepEqual(hidden.get('fr'), { opacity: 100, locked: false })
+  assert.deepEqual(hidden.get('fr'), { opacity: 100, locked: false, versionNonce: 10 })
   assert.equal(getElements().find((e) => e.id === 'img')?.opacity, 0)
   assert.equal(getElements().find((e) => e.id === 't1')?.opacity, 100)
 
@@ -259,7 +259,7 @@ test('applyAuthorFilter: pinned 里的元素（自测时还没揭开的讲解）
 test('reconcileHiddenState / masking: 有 pinned 时「全部」筛选也不清遮罩记录，撤销恢复的 pinned 元素要重新遮', async () => {
   const { masking } = await import('../src/renderer/src/canvas/filters.ts')
   const agent = { customData: { flyingdraws: { author: 'agent', agent: 'Fuxi' } } }
-  const hidden: HiddenMap = Object.assign(new Map([['a1', { opacity: 100, locked: false }]]), { pinned: new Set(['a1', 'a2']) })
+  const hidden: HiddenMap = Object.assign(new Map([['a1', { opacity: 100, locked: false, versionNonce: 7 }]]), { pinned: new Set(['a1', 'a2']) })
   assert.equal(masking('all', hidden), true)
   assert.equal(masking('all', new Map()), false)
   assert.equal(masking('user', new Map()), true)
