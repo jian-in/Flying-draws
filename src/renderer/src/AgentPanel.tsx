@@ -242,7 +242,6 @@ export function AgentPanel({
   const lastScrollTopRef = useRef(0)
   const programmaticScrollTopRef = useRef<number | null>(null)
   const pointerDownRef = useRef(false)
-  const initialSeeded = useRef(false)
 
   function updateFollow(next: boolean) {
     follow.current = next
@@ -257,7 +256,7 @@ export function AgentPanel({
     programmaticScrollTopRef.current = targetTop
     lastScrollTopRef.current = targetTop
   }
-  const trackedItemRef = useRef<string | null>(null)
+  const openedAt = useRef(Date.now())
   const autoHandledIds = useRef<Set<string>>(new Set())
   const insertImageRef = useRef(insertImage)
   insertImageRef.current = insertImage
@@ -331,25 +330,11 @@ export function AgentPanel({
   useEffect(() => {
     let live = true
     let receivedPush = false
-    const seedAndApply = (value: AgentState) => {
-      if (!initialSeeded.current) {
-        initialSeeded.current = true
-        trackedItemRef.current = value.activeItemId
-        if (!value.busy) {
-          for (const item of value.items) {
-            for (const r of item.runs) {
-              for (const img of r.images ?? []) autoHandledIds.current.add(img.id)
-            }
-          }
-        }
-      }
-      setState(value)
-    }
     void api
       .state()
       .then(value => {
         if (!live || receivedPush) return
-        seedAndApply(value)
+        setState(value)
       })
       .catch(err => {
         if (live) setError(readableIpcError(err))
@@ -357,7 +342,7 @@ export function AgentPanel({
     const off = api.onState(value => {
       if (!live) return
       receivedPush = true
-      seedAndApply(value)
+      setState(value)
     })
     const offDelta = api.onDelta(delta => {
       if (!live) return
@@ -366,25 +351,10 @@ export function AgentPanel({
     return () => { live = false; off(); offDelta() }
   }, [])
   useEffect(() => {
-    if (!initialSeeded.current) return
     const currentBoardItem = state.items.find(
       item => item.id === state.activeItemId && !item.archived && item.board === board
     )
     if (!currentBoardItem) return
-    if (trackedItemRef.current !== currentBoardItem.id) {
-      trackedItemRef.current = currentBoardItem.id
-      const lastRun = currentBoardItem.runs.at(-1)
-      const isHistorical =
-        !state.busy &&
-        currentBoardItem.runs.every(r => r.status !== 'running') &&
-        Boolean(lastRun?.endedAt && Date.now() - Date.parse(lastRun.endedAt) > 5_000)
-      if (isHistorical) {
-        for (const r of currentBoardItem.runs) {
-          for (const img of r.images ?? []) autoHandledIds.current.add(img.id)
-        }
-        return
-      }
-    }
     // 每轮只自动上墙一张：本轮结束后挑出的「改后」对照图（没有就取最后一张页面截图）。
     // 其余截图留在侧栏，需要时手动「放到画布」，免得源图上扇出一堆箭头。
     for (const r of currentBoardItem.runs) {
@@ -392,7 +362,8 @@ export function AgentPanel({
       const pending = (r.images ?? []).filter(img => !autoHandledIds.current.has(img.id))
       if (!pending.length) continue
       for (const img of pending) autoHandledIds.current.add(img.id)
-      if (!autoLineage) continue
+      // 打开应用之前就结束的是旧记录，不动画布；人在别的画板时做完的，回来后照样上墙
+      if (!autoLineage || !(Date.parse(r.endedAt ?? '') >= openedAt.current)) continue
       const target = (r.compareImageId && r.images?.find(img => img.id === r.compareImageId)) || pickCompareImage(r, state.toolLabels)
       if (!target || !pending.includes(target) || !shouldAutoPlaceResultImage(target, state.toolLabels)) continue
       if (placedImageIds?.has(target.id)) continue
