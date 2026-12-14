@@ -152,7 +152,7 @@ export function handleFuxiEvent(host: FuxiEventHost, event: HostEvent): void {
       const preview = approvalPreview(name, description)
       const approval: AgentApproval = { requestId: String(data.request_id), name, description, answered: false, ...(preview ? { preview } : {}) }
       run.approvals.push(approval)
-      // 用户插了话而代理还没听到：同一批里后面排着的操作也不再问，按拒绝处理
+      // 插话和审批请求在路上错开了：内核会跳过这一步，直接收起卡片，不再问
       if (run.interjections?.some(note => note.at === undefined && !note.undelivered)) host.rejectApproval(approval)
       else host.autoApproveRemembered(run, approval, typeof data.id === 'string' ? data.id : '')
       break

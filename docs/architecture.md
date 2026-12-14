@@ -220,7 +220,7 @@ flowchart TD
 3. **渲染沙箱与内置 Fuxi 宿主进程隔离（`agentClient.ts` & `agent.ts`）**
    - **最小权限渲染沙箱**：`BrowserWindow` 强制开启 `contextIsolation: true` 与 `sandbox: true`，`src/preload/index.ts` 仅映射类型受控的画板与任务业务方法，渲染层无任何 Node.js、任意文件读写或 Shell 执行权限；外部链接统一由 `setWindowOpenHandler` 拦截。
    - **NDJSON 宿主生命周期与双通道控制**：内置 Fuxi 内核以独立无界面子进程（`fuxi --host --host-data ~/.flyingdraws/agent`）运行，`stderr` 流实时排空不落盘以防日志泄露环境凭据，`stdout` 实施单行 `10 MiB` 熔断上限。任务执行请求采用 `accepted + done` 双阶段异步结算，而任务取消（`cancel`）与高风险工具逐次审批（`approve`）走独立 JSON-RPC 请求序号直达内核，执行阻塞期仍可毫秒级中断。
-   - **运行中插话（`interject`）**：任务进行中可以直接发一句新话打断它。内核在 `initialize` 里声明 `capabilities.steer` 时走 `run.steer`，留在同一轮：正在输出的回复立刻停下，已经说出的文字保留在对话里；已经在跑的工具等它跑完，不会腰斩；等着审批的操作和同一批里排在后面的审批按拒绝处理。没有这项能力的旧内核先停下这一轮，收尾落盘后再用 `run.resume` 续接原任务。两种走法都会把原来的要求一并告诉模型；等待收尾时用户又点了停止，这句话就不再发出。
+   - **运行中插话（`interject`）**：任务进行中可以直接发一句新话打断它。内核在 `initialize` 里声明 `capabilities.steer` 时走 `run.steer`，留在同一轮：正在输出的回复立刻停下，已经说出的文字保留在对话里；已经在跑的工具等它跑完，不会腰斩；等着审批的和同一批里还没开始的操作直接跳过，不算用户拒绝，之后需要时会重新询问。没有这项能力的旧内核先停下这一轮，收尾落盘后再用 `run.resume` 续接原任务。两种走法都会把原来的要求一并告诉模型；等待收尾时用户又点了停止，这句话就不再发出。
    - **崩溃安全恢复**：应用退出时经 `before-quit` 发起 `shutdown` 握手，超时 12 秒自动升级为 `taskkill.exe /PID <pid> /T /F` 清理整棵工具子进程树；下次启动读取 `work-items.json` 时，所有遗留的 `running` / `planned` 状态一律降级为 `interrupted` 并作废未决审批，绝不在用户不知情时静默重放未完成动作。
 
 ---

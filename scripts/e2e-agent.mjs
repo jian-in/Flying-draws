@@ -42,11 +42,12 @@ const provider = createServer(async (req, res) => {
     // 说到一半就停住，不结束也不报错：插话要能把它打断
     if (stage === 'stall') { res.write(`data: ${JSON.stringify({ id: 'fd-test', choices: [{ index: 0, delta: { content: '先按原来的想法画一个圆，' }, finish_reason: null }] })}\n\n`); return }
     const send = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'fd-test', choices: [{ index: 0, delta, finish_reason }] })}\n\n`)
-    if (['draw', 'read', 'execute'].includes(stage) && calls === 1) {
-      const remote = stage === 'read' ? 'canvas_read' : 'canvas_draw'
+    if (['draw', 'read', 'execute', 'wait'].includes(stage) && calls === 1) {
+      const remote = stage === 'read' ? 'canvas_read' : stage === 'wait' ? 'canvas_wait' : 'canvas_draw'
       const tool = body.tools?.find(tool => tool.function.description?.includes(`/${remote}:`))
       if (!tool) throw new Error(`没有注册 ${remote}`)
-      const args = remote === 'canvas_read' ? { board: 'default', as: 'Fuxi', image: 'always' }
+      const args = remote === 'canvas_wait' ? { board: 'default', as: 'Fuxi', timeout_s: 40 }
+        : remote === 'canvas_read' ? { board: 'default', as: 'Fuxi', image: 'always' }
         : { board: 'default', as: 'Fuxi', ops: [{ op: 'add_node', id: 'result', label: stage === 'execute' ? '确认执行已通' : '内核接入已通' }] }
       send({ tool_calls: [{ index: 0, id: `call-${stage}`, type: 'function', function: { name: tool.function.name, arguments: JSON.stringify(args) } }] })
       send({}, 'tool_calls')
@@ -316,13 +317,43 @@ try {
   const yoloRun = await finished(steered.id)
   assert.ok(['completed', 'unverified'].includes(yoloRun.status), yoloRun.error || yoloRun.status)
   assert.equal(yoloRun.approvals.length, 0, 'YOLO 下不应出现审批')
+  // 画布工具正在跑的时候点停止：内核会丢掉那条连接，下一轮要能自己重新连上
+  stage = 'wait'; calls = 0
+  await goal('等我在画布上操作')
+  await click('开始执行')
+  await until(async () => (await activeItem()).runs.at(-1).tools.some(tool => tool.status === 'running'), '画布工具运行中')
+  await delay(500)
+  await click('停止')
+  const stoppedRun = await finished(yoloRun.id)
+  assert.equal(stoppedRun.status, 'cancelled')
+  stage = 'draw'; calls = 0
+  await goal('停止之后再画一个结果节点')
+  await click('继续原任务')
+  const redrawn = await finished(stoppedRun.id)
+  assert.ok(['completed', 'unverified'].includes(redrawn.status), redrawn.error || redrawn.status)
+  assert.deepEqual(redrawn.tools.map(tool => tool.status), ['completed'], '停止过画布工具之后，下一轮应能照常使用画布')
+  console.log('✔ 停止正在运行的画布工具后，下一轮仍能使用画布')
   await js(`window.flyingdraws.agent.setApprovalMode('auto-safe')`)
   stage = 'draw'; calls = 0
   await goal('关掉 YOLO 后再新增一个结果节点')
   await click('开始执行')
   await until(() => js('Boolean(document.querySelector(".fd-agent-approval"))'), '关掉 YOLO 后恢复审批')
   await click('本次允许')
-  assert.ok(['completed', 'unverified'].includes((await finished(yoloRun.id)).status))
+  const asked = await finished(redrawn.id)
+  assert.ok(['completed', 'unverified'].includes(asked.status))
+  // 等审批时插话：卡片收起，按新话继续，不能记成用户拒绝了操作
+  stage = 'draw'; calls = 0
+  await goal('再画一个节点')
+  await click('开始执行')
+  await until(() => js('Boolean(document.querySelector(".fd-agent-approval"))'), '等审批')
+  stage = 'steer'; calls = 0
+  await goal('先别画，说说现状')
+  await click('插话')
+  const talked = await finished(asked.id)
+  assert.ok(['completed', 'unverified'].includes(talked.status), talked.error || talked.status)
+  assert.equal(await js('Boolean(document.querySelector(".fd-agent-approval"))'), false, '插话后审批卡片应收起')
+  assert.ok(!JSON.stringify(talked.outcome?.unverified ?? []).includes('refused'), '插话不应记成拒绝操作')
+  console.log('✔ 等审批时插话会收起卡片继续，不记成拒绝')
   console.log('✔ YOLO 开启后整轮无审批，关闭后恢复询问')
   await js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
   // 本机 Fuxi 的全机规则（%APPDATA%\fuxi\AGENTS.md，供用户单独使用的 Fuxi）不能带进 Flying draws 的会话

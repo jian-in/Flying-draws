@@ -1319,7 +1319,7 @@ export class AgentService extends EventEmitter {
       if (await this.waitUntil(() => run.status !== 'running', 2_000)) return false
       throw error
     }
-    // 等着用户点头的操作不再等：用户改了主意，按拒绝处理，代理才能马上听到
+    // 等着用户点头的操作内核已经跳过（不算拒绝，之后需要会重新问），这里只把卡片收起来
     for (const approval of run.approvals.filter(approval => !approval.answered)) {
       await this.approve(approval.requestId, false).catch(() => undefined)
     }
