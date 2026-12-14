@@ -1,6 +1,8 @@
 // 读写画布场景的小工具：版本号、截图、可见区域、原图提取。
 import { convertToExcalidrawElements, exportToBlob, serializeAsJSON } from '@excalidraw/excalidraw'
 import { readFrame, type CanvasReadScope } from '../../../shared/canvasReadScope'
+import type { ScenePack } from '../../../shared/scenePack'
+import { imageHeaders } from '../../../shared/imageHeader'
 import { frameNumbers, isCanvasMarker } from '../../../shared/readingOrder'
 import { chooseAdaptiveExportSize, EXPORT_PADDING, MAX_EXPORT_BYTES, nextExportSizeForBytes } from '../exportSize'
 import type { SceneArgs, Api, HiddenMap, ViewBox, SceneEl, Loose } from './types'
@@ -83,6 +85,29 @@ export function boxesOverlap(a: ViewBox, b: ViewBox, margin = 0): boolean {
   return a.x < b.x + b.w + margin && a.x + a.w + margin > b.x && a.y < b.y + b.h + margin && a.y + a.h + margin > b.y
 }
 
+type Viewport = Parameters<typeof visibleArea>[0]
+
+/** 展开的小地图盖住了画布的哪一块（画布坐标）。收起或没有时返回 null */
+function minimapBox(appState: Viewport): ViewBox | null {
+  const panel = globalThis.document?.querySelector('.fd-minimap:not(.fd-minimap-collapsed)')?.getBoundingClientRect()
+  const canvas = globalThis.document?.querySelector('.fd-canvas')?.getBoundingClientRect()
+  if (!panel?.width || !canvas) return null
+  const z = appState.zoom?.value || 1
+  return { x: (panel.left - canvas.left) / z - appState.scrollX, y: (panel.top - canvas.top) / z - appState.scrollY, w: panel.width / z, h: panel.height / z }
+}
+
+/** 新内容往哪一块放：看得见的区域里让开小地图，它右边和下边哪块大用哪块 */
+export function placementArea(appState: Viewport, covered = minimapBox(appState)): ViewBox | null {
+  const view = visibleArea(appState)
+  if (!view || !covered || !boxesOverlap(view, covered)) return view
+  const gap = 12 / (appState.zoom?.value || 1)
+  const right = covered.x + covered.w + gap
+  const below = covered.y + covered.h + gap
+  const beside = { ...view, x: right, w: view.x + view.w - right }
+  const under = { ...view, y: below, h: view.y + view.h - below }
+  return beside.w * beside.h >= under.w * under.h ? beside : under
+}
+
 function imageForRead(elements: readonly SceneEl[], scope: CanvasReadScope) {
   const live = elements.filter(el => !el.isDeleted && !isCanvasMarker(el))
   let members = live
@@ -150,43 +175,86 @@ export async function snapshot(
     elements = elements.filter(element => selected.has(element.id) || ((element as Loose).containerId && selected.has((element as Loose).containerId!)))
   }
   const files = api.getFiles()
-  const sceneJson = serializeAsJSON(elements, appState, files, 'local')
-  let pngBase64: string | null = null
-  const image = withImage && imageScope ? imageForRead(elements, imageScope) : { elements }
-  if (withImage && image.elements.length > 0) {
-    const exportingFrame = 'frame' in image ? image.frame : undefined
-    const exportPng = async (maxWidthOrHeight: number) => {
-      if (exportingFrame) {
-        const { w, h } = elementBox(exportingFrame)
-        const scale = Math.min(1, maxWidthOrHeight / Math.max(w, h))
-        if (!(Math.min(w, h) * scale >= 1)) return null
-      }
-      return exportToBlob({
-        elements: image.elements,
-        appState: {
-          ...appState, exportBackground: true, exportWithDarkMode: false,
-          ...(imageScope ? { exportEmbedScene: false, exportScale: 1 } : {})
-        },
-        files,
-        mimeType: 'image/png',
-        maxWidthOrHeight,
-        exportPadding: EXPORT_PADDING,
-        exportingFrame
-      })
-    }
-    let maxSize = chooseAdaptiveExportSize(exportingFrame ? [exportingFrame] : image.elements)
-    let blob = await exportPng(maxSize)
-    for (let retry = 0; blob && retry < 2; retry += 1) {
-      const nextSize = nextExportSizeForBytes(maxSize, blob.size, MAX_EXPORT_BYTES)
-      if (nextSize === null) break
-      maxSize = nextSize
-      const smaller = await exportPng(maxSize)
-      if (!smaller) break
-      blob = smaller
-    }
-    if (blob) pngBase64 = await blobToBase64(blob)
-  }
+  // sceneJson 只给语义层读，图片只留认宽高的开头；存盘另走 packScene
+  const sceneJson = JSON.stringify({ ...exportedScene(elements, appState), files: imageHeaders(usedFiles(elements, files)) })
+  const pngBase64 = withImage ? await exportScenePng(elements, appState, files, imageScope) : null
   return { sceneJson, pngBase64, view: visibleArea(appState), selectedIds }
+}
+
+type CanvasFiles = ReturnType<Api['getFiles']>
+
+/** 和 serializeAsJSON 存的内容一样，只是不带图片。它自己会加缩进，元素多时又慢又大 */
+function exportedScene(elements: readonly SceneEl[], appState: ReturnType<Api['getAppState']>): Record<string, unknown> {
+  const shell = JSON.parse(serializeAsJSON([], appState, {}, 'local')) as Record<string, unknown>
+  return {
+    ...shell,
+    elements: elements.flatMap((el) => (el.isDeleted ? [] : [el.type === 'arrow' || el.type === 'line' ? { ...el, lastCommittedPoint: null } : el])),
+    files: undefined
+  }
+}
+
+/** 这批元素用到的图片 */
+function usedFiles(elements: readonly SceneEl[], files: CanvasFiles, skip?: ReadonlySet<string>): CanvasFiles {
+  const used: CanvasFiles = {}
+  for (const el of elements) {
+    if (el.type === 'image' && !el.isDeleted && el.fileId && files[el.fileId] && !skip?.has(el.fileId)) used[el.fileId] = files[el.fileId]
+  }
+  return used
+}
+
+/** 把一批元素画成 PNG（base64）。没有可画的返回 null。 */
+export async function exportScenePng(
+  elements: readonly SceneEl[],
+  appState: ReturnType<Api['getAppState']>,
+  files: CanvasFiles,
+  imageScope?: CanvasReadScope
+): Promise<string | null> {
+  const image = imageScope ? imageForRead(elements, imageScope) : { elements }
+  if (!image.elements.length) return null
+  const exportingFrame = 'frame' in image ? image.frame : undefined
+  const exportPng = async (maxWidthOrHeight: number) => {
+    if (exportingFrame) {
+      const { w, h } = elementBox(exportingFrame)
+      const scale = Math.min(1, maxWidthOrHeight / Math.max(w, h))
+      if (!(Math.min(w, h) * scale >= 1)) return null
+    }
+    return exportToBlob({
+      elements: image.elements,
+      appState: {
+        ...appState, exportBackground: true, exportWithDarkMode: false,
+        ...(imageScope ? { exportEmbedScene: false, exportScale: 1 } : {})
+      },
+      files,
+      mimeType: 'image/png',
+      maxWidthOrHeight,
+      exportPadding: EXPORT_PADDING,
+      exportingFrame
+    })
+  }
+  let maxSize = chooseAdaptiveExportSize(exportingFrame ? [exportingFrame] : image.elements)
+  let blob = await exportPng(maxSize)
+  for (let retry = 0; blob && retry < 2; retry += 1) {
+    const nextSize = nextExportSizeForBytes(maxSize, blob.size, MAX_EXPORT_BYTES)
+    if (nextSize === null) break
+    maxSize = nextSize
+    const smaller = await exportPng(maxSize)
+    if (!smaller) break
+    blob = smaller
+  }
+  return blob ? blobToBase64(blob) : null
+}
+
+/**
+ * 打包画面交给主进程存盘，图片只带 known 里没有的。
+ * 题图多的画板整份打包一次要几十 MB，每停一次笔都来一遍，写字会一顿一顿的。
+ */
+export function packScene(
+  elements: readonly SceneEl[],
+  appState: ReturnType<Api['getAppState']>,
+  files: CanvasFiles,
+  known: ReadonlySet<string>
+): ScenePack {
+  return { json: JSON.stringify(exportedScene(elements, appState)), files: usedFiles(elements, files, known) }
 }
 
 // 纸色和背景色的恢复规则放在 shared/paper.ts，主进程新建画板时也要用
@@ -303,9 +371,10 @@ export function showElements(api: Api, elements: readonly SceneEl[], belowBanner
   const maxY = Math.max(...boxes.map((b) => b.y + b.h))
   const s = api.getAppState()
   const zoom = s.zoom.value
-  // 新内容本来就全在用户眼前（而且没被横幅挡住）就别动视野：画面突然一跳比不动更打扰人
+  // 新内容本来就全在用户眼前（而且没被横幅和小地图挡住）就别动视野：画面突然一跳比不动更打扰人
   const seen = visibleArea(s)
-  if (seen) {
+  const minimap = minimapBox(s)
+  if (seen && !(minimap && boxes.some((b) => boxesOverlap(b, minimap)))) {
     const top = belowBanner ? -s.scrollY + (BANNER_HEIGHT + 20) / zoom : seen.y
     if (minX >= seen.x && maxX <= seen.x + seen.w && minY >= top && maxY <= seen.y + seen.h) return
   }

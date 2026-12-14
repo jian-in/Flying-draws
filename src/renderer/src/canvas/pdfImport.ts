@@ -8,7 +8,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { ImageSourceMeta } from '../../../shared/agent'
 import { applyAuthorFilter, extractSeats, isDynamicSeats, masking } from './filters'
 import { FRAME_PAD, FRAMES_PER_ROW, frameSizeFor, makeFrameElement, planNewFrames, uniqueFrameTitle } from './frameInsert'
-import { showElements, unmaskElements, visibleArea } from './scene'
+import { placementArea, showElements, unmaskElements } from './scene'
 import type { Api, AuthorFilter, HiddenMap, SceneEl, SkeletonList } from './types'
 import {
   PDF_CARD_MEMBER_GAP,
@@ -522,7 +522,7 @@ export function insertPdfImagesToCanvas(
     }
     api.addFiles(filesToAdd)
   } else {
-    const view = visibleArea(api.getAppState())
+    const view = placementArea(api.getAppState())
     const placements = planVerticalStack(
       images.map((img) => ({ w: img.displayWidth, h: img.displayHeight })),
       view,

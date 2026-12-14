@@ -210,12 +210,15 @@ flowchart TD
      1. **禁绝浏览器跨域探测**：凡携带 `Origin` 请求头一律返回 `HTTP 403`；
      2. **阻断 DNS 重绑定攻击**：强校验 `req.headers.host === expectedHost`（精确匹配 `127.0.0.1:<当前端口>`），即使攻击者页面将恶意域名解析至 `127.0.0.1` 或跨端口试探也会被当场拒绝；
      3. **常量时间凭据比对**：启动时生成 24 字节密码学随机 hex Token，通过 `crypto.timingSafeEqual` 校验 `x-flyingdraws-token` 请求头（`daemon.json` 以 `0o600` 权限写临时文件后原子 `rename` 落盘，退出时核对 `pid === process.pid` 清理）；
-     4. **负载熔断**：除 `/health` 探针外仅接受 `POST` JSON，请求体超过 `MAX_BODY = 8 MiB`（为 `add_image` 最多 3 MB 图片的 base64 编码留出余量）立即返回 `HTTP 413`，并在响应刷出后关闭/销毁底层连接。
+     4. **负载熔断**：除 `/health` 探针外仅接受 `POST` JSON，请求体超过 `MAX_BODY = 8 MiB`（为 `add_image` 最多 3 MB 图片的 base64 编码留出余量）就把剩下的读完扔掉（最多等 1 秒），再返回 `HTTP 413` 并关闭连接。不读完就关的话系统会重置连接，对方收不到原因。
    - **桥接侧代理绕行与帧隔离（`src/bridge/index.ts`）**：显式使用 `node:http` 而非全局 `fetch`（规避终端环境变量 `HTTP_PROXY` 将回环流量误导向外部代理），且对 `/health` GET 探针严禁附加 `Content-Length`，防止 HTTP Keep-Alive 连接复用时产生请求体帧错位。
 
 2. **单文件路径串行原子写（`atomicWrite.ts`）**
    - 渲染器定时自动保存、MCP 并发读取触发的快照落盘、以及多画板切换可能在同一毫秒写同一个 `.excalidraw` 或 `pending.json` 文件。
    - `atomicWriteJson` 在入队瞬间完成 `JSON.stringify` 快照固化（防止异步排队期间内存对象被篡改），按目标路径在 `chains: Map<string, Promise<void>>` 中串行排队，依次写入 `<file>.<pid>.<seq>.tmp` 再执行文件系统级原子 `rename`，杜绝半截 JSON 损坏与并发抢临时文件引发的 `ENOENT`。
+
+   - **图片不重复打包（`shared/scenePack.ts`、`boardFiles.ts`、`scene.ts` 的 `packScene`）**：题图占画板文件的九成以上，放上画布后又不会再变。页面交画面时只带元素和主进程还没有的图片；主进程给眼前这块画板留着全部图片，以及它们在文件里的那段字节，存盘时把元素 JSON、图片字节和版本信息依次写进临时文件，写出来的仍是完整的 `.excalidraw`。主进程手上缺图片时（比如撤销删除之前画板刚改过名）什么都不写，让页面连图片整份再交一次。60 张题卡（26 MB）的画板，每停一次笔页面要占用的时间从约 95 ms 降到约 10 ms。
+   - 给 agent 读的画面（「发给 agent」、交接、内置 Agent 的上下文）不拿来存盘，图片只留认宽高要用的开头（`shared/imageHeader.ts`）。
 
 3. **后台画板与换板前落盘（`draw.ts` 的 `targetBoard` / `readBoard`、`boardState.ts` 的 `switchBoard`、`canvas/backgroundScene.ts`）**
    - MCP 请求指定的画板不在用户眼前时，主进程直接读它的文件。需要量文字、落点或截图时把场景交给页面，页面用 `backgroundApi()` 在内存里搭一份接口相同的画布，照常走 `applyPlan()` 和 `snapshot()`，画好交回主进程落盘。用户眼前的画面、撤销记录和手上的笔迹都不受影响。

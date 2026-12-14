@@ -1,4 +1,5 @@
 // 从图片二进制头或 Data URL 解析原始像素宽高（纯函数，零外部依赖，支持 PNG / GIF / WebP / JPEG / SVG）。
+import { imageHeaderChars } from '../shared/imageHeader.ts'
 
 export interface ImagePixelSize {
   w: number
@@ -145,8 +146,8 @@ export function parseImageHeaderSize(dataUrl: string): ImagePixelSize | null {
   if (header.includes('image/svg+xml')) {
     try {
       const text = header.includes(';base64')
-        ? Buffer.from(payload.slice(0, 8192), 'base64').toString('utf8')
-        : decodeURIComponent(payload.slice(0, 8192))
+        ? Buffer.from(payload.slice(0, imageHeaderChars(header)), 'base64').toString('utf8')
+        : decodeURIComponent(payload.slice(0, imageHeaderChars(header)))
       return parseSvgTextSize(text)
     } catch {
       return null
@@ -154,9 +155,7 @@ export function parseImageHeaderSize(dataUrl: string): ImagePixelSize | null {
   }
 
   if (!header.includes(';base64')) return null
-  // PNG/GIF/WebP only need the first ~64 bytes; JPEG with EXIF APP1 may need up to 64 KiB
-  const maxChars = header.includes('image/jpeg') || header.includes('image/jpg') ? 96_000 : 128
-  let slice = payload.slice(0, maxChars).replace(/\s+/g, '')
+  let slice = payload.slice(0, imageHeaderChars(header)).replace(/\s+/g, '')
   const rem = slice.length % 4
   if (rem) slice = slice.slice(0, slice.length - rem)
   if (!slice) return null

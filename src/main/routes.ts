@@ -1,8 +1,9 @@
 // 本地 HTTP 守护进程的路由，给 MCP 桥和外部 agent 调用。
 import { randomBytes } from 'node:crypto'
 import type { CanvasReadOptions, SceneElement } from './semantic'
+import { imageHeaders } from '../shared/imageHeader'
 import type { WaitResult } from './requests'
-import { captureBaseline, type DiffElement } from './diff'
+import { captureBaseline } from './diff'
 import { resolveRouteRenameTitle, validateBoardId } from './boards'
 import { throwIfAborted } from './ops'
 import { WAIT_MAX_S, WAIT_DEFAULT_S, HOME } from './paths'
@@ -172,7 +173,7 @@ export const routes = {
       if (!res.ok) return res.result
       // 画成功了才弹横幅，不然用户会看到一个没有内容的确认请求
       // 记下提议刚画上去的样子，用户表态时拿来比出改了哪里
-      const baseline = captureBaseline((res.elements ?? ((JSON.parse(res.sceneJson ?? '{}').elements ?? []) as DiffElement[])), proposalId)
+      const baseline = captureBaseline(res.elements ?? [], proposalId)
       const req = getSession(res.boardId).hub.create(question, proposalId, baseline, res.pending ?? null)
       requestBoard.set(req.id, res.boardId)
       await showToUser(res.boardId)
@@ -215,7 +216,7 @@ export const routes = {
         from,
         to,
         note,
-        sceneJson: snap.sceneJson,
+        sceneJson: JSON.stringify({ ...scene, files: imageHeaders(scene.files ?? {}) }),
         pngBase64: snap.pngBase64,
         version: ver,
         at: new Date().toISOString()

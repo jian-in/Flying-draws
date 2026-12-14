@@ -3,19 +3,21 @@ import { shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { readdir, readFile, rename, unlink } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import type { SceneElement } from './semantic'
+import type { SceneElement, SceneFile } from './semantic'
 import { RequestHub, type HubState } from './requests'
 import { PendingStore } from './pending'
 import { nextSeatColor, SeatRegistry } from './seats'
-import { atomicWriteJson } from './atomicWrite'
+import { atomicWriteJson, atomicWriteParts } from './atomicWrite'
+import { BoardFiles } from './boardFiles'
 import { BoardMetaCache } from './boardMetaCache'
 import { BOARD_EXT, DEFAULT_BOARD_ID, boardFilePath, boardSceneMeta, caseOnlyRenameFile, emptyBoardScene, isValidBoardId, matchExistingBoardId, normalizeBoardId, normalizeBoardTitle, pickFallbackBoard, resolveBoardRenameTitle, retryOnBusy, sameBoardOnDisk, switchBoardWithRollback, updateBoardSceneTitle, validateBoardId, type BoardMeta } from './boards'
 import { BOARDS_DIR, legacyM0Path, pendingPath, statePath, TEST_INSTANCE } from './paths'
 import { patchAppStateFile } from './appStateFile'
 import { scenePrefsKey } from '../shared/scenePrefs'
 import { hasExactBackground } from '../shared/paper'
+import type { ScenePack } from '../shared/scenePack'
 import { win, agent, currentBoardId, setCurrentBoardId, windowReady } from './context'
-import { rpc, takeSnapshot } from './rpc'
+import { rpc, takeSnapshot, type Snapshot, type SnapshotOptions } from './rpc'
 
 export interface VersionRecord {
   nodes: { id: string; ref: string; refs?: string[]; label: string | null }[]
@@ -31,6 +33,8 @@ export interface BoardSession {
   lastPrefsKey: string | null
   /** 磁盘上的画板文件带没带 exactBackground 标记；没带的老画板下一次存盘要补上（见 shared/paper.ts） */
   backgroundMarked: boolean
+  /** 画板上的图片。只给眼前和正在读写的画板留着，别的放掉，要用时从文件读回来 */
+  files: BoardFiles | null
   hub: RequestHub
   history: Map<number, VersionRecord>
   seats: Map<string, string>
@@ -68,6 +72,7 @@ export function getSession(id: string): BoardSession {
       lastElementsKey: null,
       lastPrefsKey: null,
       backgroundMarked: false,
+      files: null,
       hub,
       history: new Map(),
       seats: new Map(),
@@ -146,8 +151,15 @@ export function elementsKey(elements: { id?: string; version?: number; versionNo
 }
 
 export async function loadBoard(id = currentBoardId): Promise<{ board: string; title: string | null; version: number; json: string | null; path: string }> {
+  const { scene: _parsed, ...loaded } = await openBoard(id)
+  return loaded
+}
+
+/** 从文件读一块画板，会话里的版本号、指纹和图片都以文件为准。scene 是解析好的内容，文件不存在时为 null */
+export async function openBoard(id: string): Promise<{ board: string; title: string | null; version: number; json: string | null; path: string; scene: ScenePayload | null }> {
   const path = boardFilePath(BOARDS_DIR, id)
   const session = getSession(id)
+  for (const other of sessions.values()) if (other !== session && other.id !== currentBoardId) other.files = null
   // M0 时画板叫 m0，第一次运行 M1 时改名成 default
   if (id === DEFAULT_BOARD_ID && !existsSync(path) && existsSync(legacyM0Path)) {
     await rename(legacyM0Path, path)
@@ -161,16 +173,18 @@ export async function loadBoard(id = currentBoardId): Promise<{ board: string; t
     session.lastElementsKey = elementsKey(scene.elements ?? [])
     session.lastPrefsKey = scenePrefsKey(scene.appState)
     session.backgroundMarked = hasExactBackground(scene?.flyingdraws)
+    session.files = new BoardFiles(scene.files)
     syncBoardSeats(id, (scene.elements ?? []) as SceneElement[])
-    return { board: id, title: session.title, version: session.version, json, path }
+    return { board: id, title: session.title, version: session.version, json, path, scene }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       session.version = 0
       session.lastElementsKey = null
       session.lastPrefsKey = null
       session.backgroundMarked = false
+      session.files = new BoardFiles()
       session.drawnAgents = new Set()
-      return { board: id, title: session.title, version: session.version, json: null, path }
+      return { board: id, title: session.title, version: session.version, json: null, path, scene: null }
     }
     throw err
   }
@@ -179,7 +193,9 @@ export async function loadBoard(id = currentBoardId): Promise<{ board: string; t
 export async function loadInitialBoard() {
   const source = currentBoardId
   try {
-    return await loadBoard(source)
+    const loaded = await loadBoard(source)
+    void getSession(source).files?.prepare()
+    return loaded
   } catch {
     // 只在启动时分流到新草稿，普通切板失败仍留在原板。
     if (source !== currentBoardId) return loadBoard(currentBoardId)
@@ -199,24 +215,35 @@ export interface ScenePayload {
   elements?: unknown[]
   appState?: unknown
   flyingdraws?: unknown
-  files?: Record<string, unknown> | null
+  files?: Record<string, SceneFile> | null
   [key: string]: unknown
 }
 
-// 接收一份最新的场景：内容变了就升版本号并落盘，返回当前版本号与解析后的场景
-export async function acceptSceneResult(
-  jsonOrScene: string | ScenePayload,
+// 接收页面交来的最新画面：内容变了就升版本号并落盘，返回当前版本号与解析后的场景（带全部图片）。
+// 图片只带新的，其余用会话里的补齐；补不齐返回 null，什么都不写，由调用方让页面连图片整份再交一次
+export async function acceptPack(
+  pack: ScenePack,
   id = currentBoardId,
   replacing = false
-): Promise<{ version: number; scene: ScenePayload }> {
+): Promise<{ version: number; scene: ScenePayload } | null> {
   const session = getSession(id)
   const path = boardFilePath(BOARDS_DIR, id)
-  if (session.version === 0 && session.lastElementsKey === null && existsSync(path)) {
-    await loadBoard(id)
+  if (!session.files) await loadBoard(id)
+  const files = session.files!
+  files.add(pack.files)
+  const scene = JSON.parse(pack.json) as ScenePayload
+  const elements = (scene.elements ?? []) as SceneElement[]
+  const { ids, missing } = files.used(elements)
+  if (missing.length && !pack.complete) return null
+  scene.files = files.pick(ids)
+  const write = async (version: number): Promise<void> => {
+    // 存的是页面当时显示的背景色，带上 exactBackground，下次载入原样恢复（用户选的纯白也留得住）
+    await atomicWriteParts(path, files.compose(pack.json, ids, boardSceneMeta(version, session.title)))
+    saveCount += 1
+    await boardMetaCache.put(path, { board: id, title: session.title, version, elements: elements.length }).catch(() => undefined)
   }
-  const scene = (typeof jsonOrScene === 'string' ? JSON.parse(jsonOrScene) : jsonOrScene) as ScenePayload
-  syncBoardSeats(id, (scene.elements ?? []) as SceneElement[])
-  const key = elementsKey((scene.elements ?? []) as { id?: string; version?: number; versionNonce?: number; isDeleted?: boolean }[])
+  syncBoardSeats(id, elements)
+  const key = elementsKey(elements)
   const prefs = scenePrefsKey(scene.appState)
   // 外部文件可能保留原来的 ID、版本和 nonce，但实际内容已被改过。
   if (!replacing && key === session.lastElementsKey) {
@@ -224,31 +251,33 @@ export async function acceptSceneResult(
     // 页面显示的是纸色，用户这时再选纯白，设置指纹和磁盘一样，不写的话下次打开又变回纸色
     if (prefs === session.lastPrefsKey && session.backgroundMarked) return { version: session.version, scene }
     // 只改了背景色、网格这类画布设置：照样落盘，但不升版本号，免得 agent 手里的 base_version 白白失效
-    scene.flyingdraws = boardSceneMeta(session.version, session.title)
-    await atomicWriteJson(path, scene)
+    await write(session.version)
     // 写成功才记下；写失败时下一次同样的设置还会再存，不会被当成已存过跳掉
     session.lastPrefsKey = prefs
     session.backgroundMarked = true
-    saveCount += 1
     return { version: session.version, scene }
   }
   // 版本号和两个指纹都等写盘成功再提交：写失败时内存和磁盘保持一致，下一次同样的内容照样落盘。
   // 各个写入口都在 serialized() 里排队，这里不会有两次 acceptScene 交错。
   const nextVersion = session.version + 1
-  // 存的是页面当时显示的背景色，带上 exactBackground，下次载入原样恢复（用户选的纯白也留得住）
-  scene.flyingdraws = boardSceneMeta(nextVersion, session.title)
-  await atomicWriteJson(path, scene)
+  await write(nextVersion)
   session.version = nextVersion
   session.lastElementsKey = key
   session.lastPrefsKey = prefs
   session.backgroundMarked = true
-  saveCount += 1
   if (id === currentBoardId) pushHubState()
   return { version: session.version, scene }
 }
 
-export async function acceptScene(json: string, id = currentBoardId): Promise<number> {
-  return (await acceptSceneResult(json, id)).version
+/** 向页面要眼前这块画板现在的样子并落盘 */
+export async function syncFromPage(
+  boardId: string,
+  options: Omit<SnapshotOptions, 'complete'> = {}
+): Promise<{ version: number; scene: ScenePayload } & Pick<Snapshot, 'pngBase64' | 'view'>> {
+  const { scene, pngBase64, view } = await takeSnapshot(boardId, options)
+  const accepted = (await acceptPack(scene, boardId)) ??
+    (await acceptPack({ ...(await takeSnapshot(boardId, { complete: true })).scene, complete: true }, boardId))!
+  return { ...accepted, pngBase64, view }
 }
 
 export async function listDiskBoardIds(): Promise<string[]> {
@@ -317,20 +346,9 @@ export async function listBoards(): Promise<BoardInfo[]> {
   return items
 }
 
-export async function flushOutgoingScene(
-  boardId: string,
-  opts: { outgoingSceneJson?: string; updateRenderer?: boolean },
-  settle = false
-): Promise<void> {
-  // 在 serialized() 内向活着的页面现取快照，避免页面入队前拍的 outgoingSceneJson 盖掉刚完成的 agent 绘制结果
-  if (win && !win.isDestroyed()) {
-    const snap = await takeSnapshot(boardId, false, undefined, settle)
-    await acceptScene(snap.sceneJson, boardId)
-    return
-  }
-  if (typeof opts.outgoingSceneJson === 'string') {
-    await acceptScene(opts.outgoingSceneJson, boardId)
-  }
+/** 离开一块画板前把画面落盘。在 serialized() 内现取，不会盖掉刚完成的 agent 绘制结果 */
+export async function flushOutgoingScene(boardId: string, settle = false): Promise<void> {
+  if (win && !win.isDestroyed()) await syncFromPage(boardId, { settle })
 }
 
 export async function switchBoard(
@@ -339,7 +357,6 @@ export async function switchBoard(
     title?: string
     createOnly?: boolean
     requireExisting?: boolean
-    outgoingSceneJson?: string
     updateRenderer?: boolean
   } = {}
 ): Promise<{
@@ -365,7 +382,7 @@ export async function switchBoard(
   const prevBoardId = currentBoardId
   const switching = targetId !== prevBoardId
   // agent 要换画板时先等用户写完手上这一笔；用户自己切的不用等
-  if (switching) await flushOutgoingScene(prevBoardId, opts, opts.updateRenderer)
+  if (switching) await flushOutgoingScene(prevBoardId, opts.updateRenderer)
 
   const hadSession = sessions.has(targetId)
   let prevTargetJson: string | null = null
@@ -399,7 +416,7 @@ export async function switchBoard(
               if (!stale) break
               // 读文件这会儿用户又动了笔：补存好再换，旧画面没落盘就不拆
               if (Date.now() > deadline) throw new Error(`The user is busy drawing on board "${prevBoardId}". Try again in a moment.`)
-              await flushOutgoingScene(prevBoardId, opts, true)
+              await flushOutgoingScene(prevBoardId, true)
             }
             pageSwaps += 1
           }
@@ -426,13 +443,14 @@ export async function switchBoard(
     }
   })
 
+  void getSession(targetId).files?.prepare()
   const boards = await listBoards()
   const hubState = buildHubState(targetId)
   // 打开的就是当前画板、只换了标题：画面不用重载，但页面上显示的标题和画板列表要跟着换
   if (opts.updateRenderer && !switching && nextTitle !== undefined && win && !win.isDestroyed()) {
     await windowReady
     if (win && !win.isDestroyed()) {
-      await rpc('syncBoards', { board: loaded.board, title: loaded.title, version: loaded.version, boards, hubState })
+      await rpc('syncBoards', { board: loaded.board, title: loaded.title, version: loaded.version, path: loaded.path, boards, hubState })
     }
   }
 
@@ -453,7 +471,6 @@ export async function renameBoard(
   rawTo: string,
   opts: {
     title?: string | null
-    outgoingSceneJson?: string
     updateRenderer?: boolean
   } = {}
 ): Promise<{
@@ -474,7 +491,7 @@ export async function renameBoard(
   const fromPath = boardFilePath(BOARDS_DIR, fromId)
   const toPath = boardFilePath(BOARDS_DIR, toId)
 
-  if (fromId === currentBoardId) await flushOutgoingScene(fromId, opts)
+  if (fromId === currentBoardId) await flushOutgoingScene(fromId)
   const fromExists = existsSync(fromPath)
   if (!fromExists && fromId !== currentBoardId) {
     throw new Error(`画板「${rawFromId}」不存在`)
@@ -528,6 +545,7 @@ export async function renameBoard(
         board: currentBoardId,
         title: getSession(currentBoardId).title,
         version: getSession(currentBoardId).version,
+        path: boardFilePath(BOARDS_DIR, currentBoardId),
         boards,
         hubState
       })
@@ -549,7 +567,7 @@ export async function renameBoard(
 
 export async function deleteBoard(
   rawBoard: string | undefined,
-  opts: { outgoingSceneJson?: string; updateRenderer?: boolean } = {}
+  opts: { updateRenderer?: boolean } = {}
 ): Promise<{
   deleted: string
   board: string
@@ -588,7 +606,7 @@ export async function deleteBoard(
     }
     if (!loaded) throw new Error('其他画板都无法载入，已保留当前画板')
   } else {
-    await flushOutgoingScene(currentBoardId, opts)
+    await flushOutgoingScene(currentBoardId)
     loaded = await loadBoard(currentBoardId)
   }
 
@@ -627,7 +645,7 @@ export async function deleteBoard(
       if (deletedActive) {
         await rpc('loadScene', { board: loaded.board, title: loaded.title, version: loaded.version, json: loaded.json, discard: true })
       } else {
-        await rpc('syncBoards', { board: loaded.board, title: loaded.title, version: loaded.version, boards, hubState })
+        await rpc('syncBoards', { board: loaded.board, title: loaded.title, version: loaded.version, path: loaded.path, boards, hubState })
       }
     }
   }

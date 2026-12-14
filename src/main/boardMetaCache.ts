@@ -61,6 +61,12 @@ export class BoardMetaCache {
     }
   }
 
+  /** 自己刚写好的画板：元数据都知道，直接记上，下次列画板不用再整份读出来解析 */
+  async put(file: string, meta: Omit<BoardMeta, 'updatedAt'>): Promise<void> {
+    const st = await stat(file, { bigint: true })
+    this.entries.set(file, { sig: sigOf(st), meta: { ...meta, updatedAt: st.mtime.toISOString() } })
+  }
+
   /** 按顺序读一批画板，读不了的位置是 null；读完顺手清掉不在这批里的条目。 */
   async readAll(boards: ReadonlyArray<{ id: string; file: string }>): Promise<(BoardMeta | null)[]> {
     const metas = await Promise.all(boards.map((b) => this.read(b.id, b.file).catch(() => null)))

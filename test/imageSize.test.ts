@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseImageBytesSize, parseImageHeaderSize } from '../src/main/imageSize.ts'
+import { imageHeader } from '../src/shared/imageHeader.ts'
 
 test('parseImageHeaderSize 解析 PNG / GIF / WebP (VP8, VP8L, VP8X) / JPEG / SVG 的原始像素尺寸', () => {
   // 1. PNG (1280 x 720)
@@ -64,4 +65,23 @@ test('parseImageHeaderSize 解析 PNG / GIF / WebP (VP8, VP8L, VP8X) / JPEG / SV
   assert.deepEqual(parseImageHeaderSize(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`), { w: 1440, h: 900 })
 
   assert.equal(parseImageHeaderSize('not-a-data-url'), null)
+})
+
+test('只留开头也读得出同样的宽高：EXIF 很长的 JPEG、带大段内容的 SVG 和 PNG', () => {
+  const tail = Buffer.alloc(300_000, 7)
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]), Buffer.alloc(8), tail])
+  png.writeUInt32BE(1600, 16)
+  png.writeUInt32BE(520, 20)
+  const exif = Buffer.alloc(65_000)
+  exif.writeUInt16BE(0xffe1, 0)
+  exif.writeUInt16BE(64_998, 2)
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), exif, Buffer.from([0xff, 0xc0, 0, 17, 8, 0x03, 0x00, 0x04, 0x00, 3, 0, 0, 0]), tail])
+  const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="420" height="44"><image href="${tail.toString('base64')}"/></svg>`)
+  for (const [type, bytes, size] of [['png', png, { w: 1600, h: 520 }], ['jpeg', jpeg, { w: 1024, h: 768 }], ['svg+xml', svg, { w: 420, h: 44 }]] as const) {
+    const url = `data:image/${type};base64,${bytes.toString('base64')}`
+    const header = imageHeader(url)
+    assert.ok(header.length < 100_000, `${type} 留了 ${header.length} 个字符`)
+    assert.deepEqual(parseImageHeaderSize(url), size)
+    assert.deepEqual(parseImageHeaderSize(header), size)
+  }
 })

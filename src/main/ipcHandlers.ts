@@ -5,9 +5,10 @@ import { pickupHint, type Submission } from './requests'
 import { diffProposal, type DiffElement, type ProposalBaseline } from './diff'
 import type { DockState } from './dock'
 import { boardFilePath, isValidBoardId, sameBoardOnDisk } from './boards'
+import type { ScenePack } from '../shared/scenePack'
 import { BOARDS_DIR, libraryStore, TEST_INSTANCE } from './paths'
 import { ipc, currentBoardId, savedTheme } from './context'
-import { requestBoard, saveCount, pageSwaps, getSession, buildHubState, loadInitialBoard, acceptSceneResult, resolveExistingBoardId, listBoards, switchBoard, renameBoard, deleteBoard } from './boardState'
+import { requestBoard, saveCount, pageSwaps, getSession, buildHubState, loadInitialBoard, acceptPack, syncFromPage, resolveExistingBoardId, listBoards, switchBoard, renameBoard, deleteBoard } from './boardState'
 import { dock } from './window'
 import { serialized } from './draw'
 
@@ -18,10 +19,10 @@ ipc.handle('board:load', async () => {
 ipc.handle('board:list', async () => ({ current: currentBoardId, boards: await listBoards() }))
 // 页面带上这份内容属于哪块画板：自动保存是延时触发的，可能在 agent 切换、重命名或删除画板之后才到，
 // 只按「当前画板」存的话，上一块画板的内容会盖到新切过去的画板上。
-ipc.handle('board:save', (_e, json: unknown, board?: unknown, replacing?: boolean) => {
+ipc.handle('board:save', (_e, pack: ScenePack, board?: unknown, replacing?: boolean) => {
   const swaps = pageSwaps
   return serialized(async () => {
-    if (typeof json !== 'string') throw new Error('board:save expects a JSON string')
+    if (typeof pack?.json !== 'string') throw new Error('board:save expects a packed scene')
     const rawBoard = typeof board === 'string' && isValidBoardId(board) ? board : currentBoardId
     const boardId = (await resolveExistingBoardId(rawBoard)) ?? rawBoard
     const path = boardFilePath(BOARDS_DIR, boardId)
@@ -30,44 +31,20 @@ ipc.handle('board:save', (_e, json: unknown, board?: unknown, replacing?: boolea
       // 排队时 agent 把画面换走了也不存：换之前已经完整落盘，这份是旧画面，会盖掉之后在后台画上去的
       return { board: boardId, path, saveCount, version: 0, savedAt: new Date().toISOString(), skipped: true }
     }
-    const { version: ver } = await acceptSceneResult(json, boardId, replacing)
-    return { board: boardId, path, saveCount, version: ver, savedAt: new Date().toISOString(), skipped: false }
+    const accepted = await acceptPack(pack, boardId, replacing)
+    const saved = { board: boardId, path, saveCount, version: accepted?.version ?? 0, savedAt: new Date().toISOString(), skipped: false }
+    // 手上缺图片，没有写：页面会连图片整份再交一次
+    return accepted ? saved : { ...saved, incomplete: true }
   })
 })
-// 以下四个画板操作保留 currentSceneJson 入参以兼容渲染层，但 flushOutgoingScene 在 serialized() 内会优先现取页面快照，
-// 仅在窗口不可用时才回退使用入队前传入的 outgoingSceneJson。
-ipc.handle('board:create', (_e, payload: { name: string; title?: string; currentSceneJson?: string }) =>
-  serialized(() =>
-    switchBoard(payload.name, {
-      title: payload.title,
-      createOnly: true,
-      outgoingSceneJson: payload.currentSceneJson
-    })
-  )
+ipc.handle('board:create', (_e, payload: { name: string; title?: string }) =>
+  serialized(() => switchBoard(payload.name, { title: payload.title, createOnly: true }))
 )
-ipc.handle('board:switch', (_e, payload: { board: string; currentSceneJson?: string }) =>
-  serialized(() =>
-    switchBoard(payload.board, {
-      requireExisting: true,
-      outgoingSceneJson: payload.currentSceneJson
-    })
-  )
+ipc.handle('board:switch', (_e, payload: { board: string }) => serialized(() => switchBoard(payload.board, { requireExisting: true })))
+ipc.handle('board:rename', (_e, payload: { board?: string; name: string; title?: string | null }) =>
+  serialized(() => renameBoard(payload.board, payload.name, { title: payload.title }))
 )
-ipc.handle('board:rename', (_e, payload: { board?: string; name: string; title?: string | null; currentSceneJson?: string }) =>
-  serialized(() =>
-    renameBoard(payload.board, payload.name, {
-      title: payload.title,
-      outgoingSceneJson: payload.currentSceneJson
-    })
-  )
-)
-ipc.handle('board:delete', (_e, payload: { board: string; currentSceneJson?: string }) =>
-  serialized(() =>
-    deleteBoard(payload.board, {
-      outgoingSceneJson: payload.currentSceneJson
-    })
-  )
-)
+ipc.handle('board:delete', (_e, payload: { board: string }) => serialized(() => deleteBoard(payload.board)))
 ipc.handle('board:reveal', () => {
   const p = boardFilePath(BOARDS_DIR, currentBoardId)
   if (existsSync(p)) return shell.showItemInFolder(p)
@@ -81,7 +58,8 @@ export type SubmitPayload = {
   board?: string
   requestId: string | null
   note: string
-  sceneJson: string
+  scene: ScenePack // 存盘用
+  sceneJson: string // 给 agent 读，图片只带认宽高的开头
   pngBase64: string | null
   decision?: 'accepted' | 'rejected' | null
   skipped?: string[]
@@ -103,7 +81,7 @@ ipc.handle('hub:submit', (_e, payload: SubmitPayload) =>
     }
     const boardId = requestedBoard
     const hub = getSession(boardId).hub
-    const { version: ver, scene } = await acceptSceneResult(payload.sceneJson, boardId)
+    const { version: ver, scene } = (await acceptPack(payload.scene, boardId)) ?? (await syncFromPage(boardId))
     const decision = payload.decision === 'accepted' || payload.decision === 'rejected' ? payload.decision : null
     // 回应提议时，比出用户在提议上改了什么。拒绝时提议已经被删掉，只看用户自己加了什么没有意义，不比。
     const req = payload.requestId ? hub.get(payload.requestId) : undefined

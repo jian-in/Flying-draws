@@ -1,4 +1,5 @@
 import type { AgentApi } from '../../shared/agent'
+import type { ScenePack } from '../../shared/scenePack'
 export {}
 
 declare global {
@@ -57,19 +58,18 @@ declare global {
       loadBoard: () => Promise<BoardLoadResult>
       listBoards: () => Promise<{ current: string; boards: BoardSummary[] }>
       saveBoard: (
-        json: string,
+        pack: ScenePack,
         board?: string,
         replacing?: boolean
-      ) => Promise<{ board: string; path: string; saveCount: number; version: number; savedAt: string; skipped?: boolean }>
-      createBoard: (payload: { name: string; title?: string; currentSceneJson?: string }) => Promise<BoardLoadResult>
-      switchBoard: (payload: { board: string; currentSceneJson?: string }) => Promise<BoardLoadResult>
+      ) => Promise<{ board: string; path: string; saveCount: number; version: number; savedAt: string; skipped?: boolean; incomplete?: boolean }>
+      createBoard: (payload: { name: string; title?: string }) => Promise<BoardLoadResult>
+      switchBoard: (payload: { board: string }) => Promise<BoardLoadResult>
       renameBoard: (payload: {
         board?: string
         name: string
         title?: string | null
-        currentSceneJson?: string
       }) => Promise<BoardLoadResult>
-      deleteBoard: (payload: { board: string; currentSceneJson?: string }) => Promise<BoardLoadResult>
+      deleteBoard: (payload: { board: string }) => Promise<BoardLoadResult>
       revealBoard: () => Promise<void>
       loadLibrary: () => Promise<{ libraryItems: unknown[] } | null>
       saveLibrary: (data: { libraryItems: readonly unknown[] }) => Promise<void>
@@ -83,6 +83,7 @@ declare global {
         board?: string
         requestId: string | null
         note: string
+        scene: ScenePack
         sceneJson: string
         pngBase64: string | null
         decision?: 'accepted' | 'rejected' | null

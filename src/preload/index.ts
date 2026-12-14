@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { ScenePack } from '../shared/scenePack'
 
 // 渲染进程只能通过这几个函数和主进程打交道，拿不到完整的 Node 能力
 contextBridge.exposeInMainWorld('flyingdraws', {
@@ -40,13 +41,11 @@ contextBridge.exposeInMainWorld('flyingdraws', {
     ? () => ipcRenderer.invoke('test:capture-window') : undefined,
   loadBoard: () => ipcRenderer.invoke('board:load'),
   listBoards: () => ipcRenderer.invoke('board:list'),
-  saveBoard: (json: string, board?: string, replacing?: boolean) => ipcRenderer.invoke('board:save', json, board, replacing),
-  createBoard: (payload: { name: string; title?: string; currentSceneJson?: string }) =>
-    ipcRenderer.invoke('board:create', payload),
-  switchBoard: (payload: { board: string; currentSceneJson?: string }) => ipcRenderer.invoke('board:switch', payload),
-  renameBoard: (payload: { board?: string; name: string; title?: string | null; currentSceneJson?: string }) =>
-    ipcRenderer.invoke('board:rename', payload),
-  deleteBoard: (payload: { board: string; currentSceneJson?: string }) => ipcRenderer.invoke('board:delete', payload),
+  saveBoard: (pack: ScenePack, board?: string, replacing?: boolean) => ipcRenderer.invoke('board:save', pack, board, replacing),
+  createBoard: (payload: { name: string; title?: string }) => ipcRenderer.invoke('board:create', payload),
+  switchBoard: (payload: { board: string }) => ipcRenderer.invoke('board:switch', payload),
+  renameBoard: (payload: { board?: string; name: string; title?: string | null }) => ipcRenderer.invoke('board:rename', payload),
+  deleteBoard: (payload: { board: string }) => ipcRenderer.invoke('board:delete', payload),
   revealBoard: () => ipcRenderer.invoke('board:reveal'),
   loadLibrary: () => ipcRenderer.invoke('library:load'),
   saveLibrary: (data: { libraryItems: readonly unknown[] }) => ipcRenderer.invoke('library:save', data),
@@ -72,6 +71,7 @@ contextBridge.exposeInMainWorld('flyingdraws', {
     board?: string
     requestId: string | null
     note: string
+    scene: ScenePack
     sceneJson: string
     pngBase64: string | null
     decision?: 'accepted' | 'rejected' | null

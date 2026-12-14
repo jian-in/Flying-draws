@@ -8,6 +8,8 @@ const {
   extractPlacedResults,
   unmaskElements,
   visibleArea,
+  placementArea,
+  packScene,
   elementBox,
   boxesOverlap,
   snapshot,
@@ -88,6 +90,35 @@ test('visibleArea / elementBox / boxesOverlap: 处理负宽高、points 折线�
   assert.equal(boxesOverlap({ x: 0, y: 0, w: 10, h: 10 }, { x: 9, y: 9, w: 10, h: 10 }), true)
   assert.equal(boxesOverlap({ x: 0, y: 0, w: 10, h: 10 }, { x: 10, y: 0, w: 10, h: 10 }), false)
   assert.equal(boxesOverlap({ x: 0, y: 0, w: 10, h: 10 }, { x: 12, y: 0, w: 10, h: 10 }, 5), true)
+})
+
+test('placementArea: 新内容让开展开的小地图，右边和下边哪块大用哪块', () => {
+  const state = (width: number, height: number, zoom = 1) => ({ scrollX: 0, scrollY: 0, width, height, zoom: { value: zoom } })
+  const minimap = { x: 16, y: 104, w: 220, h: 160 }
+  assert.deepEqual(placementArea(state(1280, 784), null), visibleArea(state(1280, 784)))
+  // 宽画布放右边，窄画布（开着面板）放下边
+  assert.deepEqual(placementArea(state(1280, 784), minimap), { x: 248, y: 130, w: 1008, h: 574 })
+  assert.deepEqual(placementArea(state(880, 784), minimap), { x: 24, y: 276, w: 832, h: 428 })
+  // 小地图在视野外（不会发生，防坐标算错）时不缩
+  assert.deepEqual(placementArea(state(1280, 784), { x: -500, y: -500, w: 220, h: 160 }), visibleArea(state(1280, 784)))
+})
+
+test('packScene: 内容和整份导出一致，图片只带还没交过的', () => {
+  getExcalidrawStub().serializeAsJSON = (_elements, appState) =>
+    JSON.stringify({ type: 'excalidraw', version: 2, source: 'test', elements: [], appState, files: {} })
+  const img = (id: string, fileId: string, extra = {}) => makeEl(id, { type: 'image', fileId, ...extra })
+  const elements = [
+    makeEl('line', { type: 'arrow', lastCommittedPoint: [1, 2] }), makeEl('gone', { isDeleted: true }),
+    img('a', 'old'), img('b', 'new'), img('c', 'new'), img('d', 'deleted', { isDeleted: true }), img('e', 'no-data')
+  ]
+  const files = Object.fromEntries(['old', 'new', 'deleted', 'unused'].map((id) => [id, { id, dataURL: `data:${id}` }]))
+  const pack = packScene(elements, { viewBackgroundColor: '#fff' } as never, files as never, new Set(['old']))
+  assert.deepEqual(Object.keys(pack.files), ['new'])
+  const scene = JSON.parse(pack.json) as Record<string, unknown> & { elements: SceneEl[] }
+  assert.deepEqual(Object.keys(scene), ['type', 'version', 'source', 'elements', 'appState'])
+  assert.deepEqual(scene.elements.map((el) => el.id), ['line', 'a', 'b', 'c', 'e'])
+  assert.equal((scene.elements[0] as unknown as { lastCommittedPoint: null }).lastCommittedPoint, null)
+  assert.deepEqual(Object.keys(packScene(elements, {} as never, files as never, new Set()).files), ['old', 'new'])
 })
 
 function mockFileReader(t: TestContext): void {

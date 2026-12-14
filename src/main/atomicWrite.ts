@@ -18,7 +18,12 @@ export function atomicWriteBytes(filePath: string, bytes: Uint8Array): Promise<v
   return atomicWrite(filePath, Buffer.from(bytes))
 }
 
-function atomicWrite(filePath: string, text: string | Buffer): Promise<void> {
+/** 一段段依次写进同一个文件，不用先在内存里拼成一整份 */
+export function atomicWriteParts(filePath: string, parts: readonly (string | Uint8Array)[]): Promise<void> {
+  return atomicWrite(filePath, parts)
+}
+
+function atomicWrite(filePath: string, text: string | Buffer | readonly (string | Uint8Array)[]): Promise<void> {
   const prev = chains.get(filePath) ?? Promise.resolve()
   const run = prev.then(async () => {
     await mkdir(dirname(filePath), { recursive: true })

@@ -4,7 +4,7 @@ import { CaptureUpdateAction, convertToExcalidrawElements, newElementWith } from
 import { AUTO_TEXT_MAX_W, containerWidthFor, exitPoint, polylineMidpoint, type ShapeBox } from '../../../shared/geometry'
 import { frameLayoutStamp, frameMemberIds, isFrameKind, layoutFrameBoxes, type DrawPlan, type PlannedFrameLayout, type PlannedMove, type PlannedReroute } from '../../../shared/canvasPlan'
 import { type Api, type HiddenMap, type AuthorFilter, type SkeletonList, type SceneEl, type Loose, patch } from './types'
-import { unmaskElements, elementBox, snapshot, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, userIsBusy, showElements, AGENT_COLOR, PROPOSAL_OPACITY } from './scene'
+import { unmaskElements, elementBox, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, userIsBusy, showElements, AGENT_COLOR, PROPOSAL_OPACITY } from './scene'
 import { extractSeats, isDynamicSeats, applyAuthorFilter, masking } from './filters'
 
 // 元素在这一批改动里的几何变化。箭头跟随、标签重定位都只看这张表。
@@ -516,7 +516,7 @@ export async function applyPlan(
   preferredAgent: string | null,
   isStale: () => boolean,
   onDeferredChange?: (state: { agent: string | null; editingText: boolean } | null) => void
-): Promise<{ sceneJson: string }> {
+): Promise<void> {
   // 用户优先：等用户手上的动作做完再画；等超过 400ms 才显示等待提示
   const startedAt = Date.now()
   const deadline = startedAt + USER_BUSY_WAIT_MS
@@ -794,5 +794,4 @@ export async function applyPlan(
   }
   const shown = new Set([...fresh, ...markerElements, ...ghostElements].map((el) => el.id))
   showElements(api, nextAll.filter((el) => shown.has(el.id)), Boolean(proposalId))
-  return { sceneJson: (await snapshot(api, false, hidden)).sceneJson }
 }

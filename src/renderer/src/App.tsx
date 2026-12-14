@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { CaptureUpdateAction, convertToExcalidrawElements, Excalidraw, loadFromBlob, MainMenu, newElementWith, serializeAsJSON, useHandleLibrary } from '@excalidraw/excalidraw'
+import { CaptureUpdateAction, convertToExcalidrawElements, Excalidraw, loadFromBlob, MainMenu, newElementWith, useHandleLibrary } from '@excalidraw/excalidraw'
 import { displaySizeForImage, planImageLineage, type LineageCanvasElement } from '../../shared/lineage'
 import type { DrawPlan, MathRenderRequest, PendingChanges } from '../../shared/canvasPlan'
 import { StrokeWidthSlider } from './StrokeWidthSlider'
@@ -25,7 +25,7 @@ import { LIBRARY_CALLBACK_URL } from '../../shared/library'
 import { hasUnsafeCustomData, sanitizeElement, sanitizeScene } from '../../shared/sanitizeScene'
 import { scenePrefsKey } from '../../shared/scenePrefs'
 import type { OnChange, SceneArgs, Api, HiddenMap, AuthorFilter, SeatEntry, SkeletonList, SceneEl, Loose } from './canvas/types'
-import { SAVE_DELAY_MS, elementsVersion, extractPlacedResults, unmaskElements, visibleArea, snapshot, PAPER_COLOR, boardBackground, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, originalImage, userIsBusy, showElements, AGENT_COLOR } from './canvas/scene'
+import { SAVE_DELAY_MS, elementsVersion, extractPlacedResults, unmaskElements, placementArea, snapshot, exportScenePng, packScene, PAPER_COLOR, boardBackground, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, originalImage, userIsBusy, showElements, AGENT_COLOR } from './canvas/scene'
 import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter, reconcileHiddenState, masking } from './canvas/filters'
 import { applyPlan } from './canvas/applyPlan'
 import { backgroundApi } from './canvas/backgroundScene'
@@ -181,6 +181,18 @@ export default function App() {
     return window.flyingdraws.onDockState(setDock)
   }, [])
   const [sendTo, setSendTo] = useState<string | null>(null) // 「发给 agent」时点选的席位，null 是所有 agent
+  // 主进程手上已经有的图片，打包画面时不用再带。换画板时重置成那块画板文件里的
+  const handedFiles = useRef(new Set<string>())
+  const pack = useCallback((elements: SceneArgs[0], appState: SceneArgs[1], files: SceneArgs[2], complete = false) => {
+    const packed = packScene(elements, appState, files, complete ? new Set() : handedFiles.current)
+    for (const id of Object.keys(packed.files)) handedFiles.current.add(id)
+    return { ...packed, complete }
+  }, [])
+  // 眼前的画面，筛选和自测遮住的先还原
+  const packLive = useCallback(
+    (current: Api, complete?: boolean) => pack(unmaskElements(current.getSceneElements(), hiddenStateRef.current), current.getAppState(), current.getFiles(), complete),
+    [pack]
+  )
   const [initialData] = useState(() =>
     window.flyingdraws
       .loadBoard()
@@ -204,6 +216,7 @@ export default function App() {
         lastPlacedKeyRef.current = initPlaced.join('|')
         setPlacedResultIds(new Set(initPlaced))
         const viewBackgroundColor = boardBackground(scene.appState?.viewBackgroundColor, 'flyingdraws' in scene ? scene.flyingdraws : undefined)
+        handedFiles.current = new Set(Object.keys(scene.files ?? {}))
         const files = scene.files && prepareFormulaFiles(scene.elements ?? [], scene.files)
         return { ...scene, files, appState: { ...scene.appState, theme: initTheme, viewBackgroundColor } }
       })
@@ -341,6 +354,7 @@ export default function App() {
         : null
       const nextElements = parsed?.elements ?? []
       boardIdRef.current = res.board
+      handedFiles.current = new Set(Object.keys(parsed?.files ?? {}))
       unseenBoards.current.delete(res.board)
       sceneEpoch.current += 1
       selfTestRef.current?.reset()
@@ -426,8 +440,11 @@ export default function App() {
     const [elements, appState, files] = scene
     const epoch = sceneEpoch.current
     try {
-      const json = serializeAsJSON(unmaskElements(elements, hiddenStateRef.current), appState, files, 'local')
-      const res = await window.flyingdraws.saveBoard(json, boardIdRef.current, replacing)
+      const board = boardIdRef.current
+      const shown = unmaskElements(elements, hiddenStateRef.current)
+      let res = await window.flyingdraws.saveBoard(pack(shown, appState, files), board, replacing)
+      // 主进程手上缺图片（比如撤销删除后改过画板名）：连图片整份再交一次
+      if (res.incomplete) res = await window.flyingdraws.saveBoard(pack(shown, appState, files, true), board, replacing)
       // 存的过程中画布已经换成另一块画板：这次的结果和现在的画面无关，不动它的保存状态
       if (epoch !== sceneEpoch.current || attempt !== saveAttempt.current) return false
       if (res.skipped) {
@@ -849,18 +866,23 @@ export default function App() {
       try {
         if (!current) throw new Error('canvas is not ready')
         if (method === 'snapshot') {
-          const options = params as { image?: boolean; imageScope?: Parameters<typeof snapshot>[5]; settle?: boolean } | null
+          const options = params as { image?: boolean; imageScope?: Parameters<typeof snapshot>[5]; settle?: boolean; complete?: boolean } | null
           for (const deadline = Date.now() + USER_BUSY_WAIT_MS; options?.settle && userIsBusy(current); await sleep(100)) {
             if (Date.now() > deadline) throw new Error(`the user is busy drawing on board "${boardIdRef.current}"; wait a moment and try again`)
           }
           const board = boardIdRef.current
           handedOver.current = elementsVersion(current.getSceneElementsIncludingDeleted())
-          const snap = await snapshot(current, Boolean(options?.image), hiddenStateRef.current, false, undefined, options?.imageScope)
-          window.flyingdraws.rpcReply(id, { ...snap, board })
+          const scene = packLive(current, options?.complete)
+          const appState = current.getAppState()
+          const pngBase64 = options?.image
+            ? await exportScenePng(unmaskElements(current.getSceneElements(), hiddenStateRef.current), appState, current.getFiles(), options.imageScope)
+            : null
+          window.flyingdraws.rpcReply(id, { board, scene, pngBase64, view: placementArea(appState) })
         } else if (method === 'renderScene') {
           // 给不在眼前的画板截图
           const { sceneJson, imageScope } = params as { sceneJson: string; imageScope?: Parameters<typeof snapshot>[5] }
-          const { pngBase64 } = await snapshot(backgroundApi(sceneJson), true, undefined, false, undefined, imageScope)
+          const behind = backgroundApi(sceneJson)
+          const pngBase64 = await exportScenePng(behind.getSceneElements(), behind.getAppState(), behind.getFiles(), imageScope)
           window.flyingdraws.rpcReply(id, { pngBase64 })
         } else if (method === 'hasFocus') {
           window.flyingdraws.rpcReply(id, document.hasFocus())
@@ -875,10 +897,10 @@ export default function App() {
           }
           const agentName = typeof agent === 'string' && agent.trim() ? agent.trim() : null
           if (background) {
-            const drawn = await applyPlan(
-              backgroundApi(background.sceneJson), plan, proposalId, agentName, Boolean(seat), color ?? null, new Map(), () => 'all', agentName, () => false
-            )
-            window.flyingdraws.rpcReply(id, drawn)
+            const behind = backgroundApi(background.sceneJson)
+            await applyPlan(behind, plan, proposalId, agentName, Boolean(seat), color ?? null, new Map(), () => 'all', agentName, () => false)
+            // 交过来的画面不带图片，这里有的都是刚画上去的
+            window.flyingdraws.rpcReply(id, packScene(behind.getSceneElements(), behind.getAppState(), behind.getFiles(), new Set()))
             // 提议另有「等你回应」的提示
             if (!proposalId && !unseenBoards.current.has(background.board)) {
               unseenBoards.current.add(background.board)
@@ -889,22 +911,20 @@ export default function App() {
           if (agentName) primaryAgentRef.current = agentName
           const targetBoard = boardIdRef.current
           const targetEpoch = sceneEpoch.current
-          window.flyingdraws.rpcReply(
-            id,
-            await applyPlan(
-              current,
-              plan,
-              proposalId,
-              agentName,
-              Boolean(seat),
-              color ?? null,
-              hiddenStateRef.current,
-              () => filterRef.current,
-              primaryAgentRef.current,
-              () => boardIdRef.current !== targetBoard || sceneEpoch.current !== targetEpoch,
-              setDeferredDraw
-            )
+          await applyPlan(
+            current,
+            plan,
+            proposalId,
+            agentName,
+            Boolean(seat),
+            color ?? null,
+            hiddenStateRef.current,
+            () => filterRef.current,
+            primaryAgentRef.current,
+            () => boardIdRef.current !== targetBoard || sceneEpoch.current !== targetEpoch,
+            setDeferredDraw
           )
+          window.flyingdraws.rpcReply(id, packLive(current))
         } else if (method === 'renderMath') {
           const { items } = params as { items: MathRenderRequest[] }
           window.flyingdraws.rpcReply(id, await renderMathImages(Array.isArray(items) ? items : []))
@@ -922,6 +942,7 @@ export default function App() {
             board: string
             title: string | null
             version: number
+            path: string
             boards: BoardSummary[]
             hubState: HubState
           }
@@ -935,15 +956,15 @@ export default function App() {
               clearTimeout(timer.current)
               timer.current = null
             }
+            // 改名前主进程已经把交出去的画面存好；改名途中又多出来的几笔照常排一次保存
+            markSent({ epoch: sceneEpoch.current, version: handedOver.current })
           }
           boardIdRef.current = next.board
           setBoardInfo({ board: next.board, title: next.title }, prevBoard ?? undefined)
           setBoards(next.boards)
           lastInbox.current = next.hubState.inbox
           setHub(next.hubState)
-          setStatus((prev) =>
-            prev.kind === 'saved' ? { ...prev, version: next.version, savedAt: new Date().toISOString() } : prev
-          )
+          setStatus((prev) => (timer.current ? prev : { kind: 'saved', path: next.path, version: next.version, savedAt: new Date().toISOString() }))
           window.flyingdraws.rpcReply(id, { ok: true })
         } else {
           throw new Error(`unknown method ${method}`)
@@ -954,7 +975,7 @@ export default function App() {
     })
     void initialData.then(() => window.flyingdraws.ready())
     return off
-  }, [api, applyLoadedScene, initialData])
+  }, [api, applyLoadedScene, initialData, packLive, markSent])
 
   const handleSwitchBoard = useCallback(
     async (targetBoard: string) => {
@@ -964,8 +985,7 @@ export default function App() {
       setSwitchingBoard(true)
       const resumeSave = pausePendingSave()
       try {
-        const snap = await snapshot(current, false, hiddenStateRef.current)
-        const res = await window.flyingdraws.switchBoard({ board: targetBoard, currentSceneJson: snap.sceneJson })
+        const res = await window.flyingdraws.switchBoard({ board: targetBoard })
         applyLoadedScene(current, res)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
@@ -989,12 +1009,7 @@ export default function App() {
       const resumeSave = pausePendingSave()
       try {
         const trimmed = rawName.trim()
-        const snap = await snapshot(current, false, hiddenStateRef.current)
-        const res = await window.flyingdraws.createBoard({
-          name: trimmed,
-          title: /\s/.test(trimmed) ? trimmed : undefined,
-          currentSceneJson: snap.sceneJson
-        })
+        const res = await window.flyingdraws.createBoard({ name: trimmed, title: /\s/.test(trimmed) ? trimmed : undefined })
         applyLoadedScene(current, res)
         setCreating(false)
         setToast(`已新建画板「${res.board}」`)
@@ -1019,13 +1034,7 @@ export default function App() {
       const trimmed = rawName.trim()
       const snapVersion = elementsVersion(current.getSceneElementsIncludingDeleted())
       const snapPrefs = scenePrefsKey(current.getAppState())
-      const snap = await snapshot(current, false, hiddenStateRef.current)
-      const res = await window.flyingdraws.renameBoard({
-        board: boardInfo.board,
-        name: trimmed,
-        title: /\s/.test(trimmed) ? trimmed : null,
-        currentSceneJson: snap.sceneJson
-      })
+      const res = await window.flyingdraws.renameBoard({ board: boardInfo.board, name: trimmed, title: /\s/.test(trimmed) ? trimmed : null })
       sceneEpoch.current += 1
       const prevBoard = boardIdRef.current ?? boardInfo.board
       if (prevBoard !== res.board) proposalDecisionCacheRef.current.renameBoard(prevBoard, res.board)
@@ -1072,12 +1081,8 @@ export default function App() {
     setSwitchingBoard(true)
     // 成功后 applyLoadedScene 会取消旧定时器。删除失败则让待保存的笔迹照常落盘。
     try {
-      const snap = await snapshot(current, false, hiddenStateRef.current)
       const target = boardInfo.board
-      const res = await window.flyingdraws.deleteBoard({
-        board: target,
-        currentSceneJson: snap.sceneJson
-      })
+      const res = await window.flyingdraws.deleteBoard({ board: target })
       applyLoadedScene(current, res)
       setConfirmDelete(false)
       setToast(`画板「${res.deleted ?? target}」已移到回收站`)
@@ -1093,16 +1098,17 @@ export default function App() {
       if (!current) return
       const targetBoard = boardIdRef.current ?? undefined
       const sent = { epoch: sceneEpoch.current, version: elementsVersion(current.getSceneElementsIncludingDeleted()) }
+      const scene = packLive(current)
       const snap = await snapshot(current, true, hiddenStateRef.current)
       // 有 agent 正等着（或者这是在回应它的请求）时，画会直接交到它手上；否则先放进收件箱，
       // 主进程同时把一句取画的话放进剪贴板
-      const res = await window.flyingdraws.submit({ board: targetBoard, requestId, note, to, ...snap })
+      const res = await window.flyingdraws.submit({ board: targetBoard, requestId, note, to, scene, ...snap })
       if (res.delivered) setToast(`${to ?? 'agent'} 已经收到你的画`)
       else if (res.hint) setToast(`已复制一句话，去${to ? `「${to}」的` : ''}聊天里粘贴，它就会来取`)
       markSent(sent)
       setComposing(false)
     },
-    [markSent]
+    [markSent, packLive]
   )
 
   // 回应 agent 的提议：先把提议层上的元素合并或删掉，再把结果发给 agent
@@ -1142,11 +1148,12 @@ export default function App() {
       proposalDecisionCacheRef.current.set(requestId, { board: boardKey, accept, skipped })
     }
     const sent = { epoch: sceneEpoch.current, version: elementsVersion(current.getSceneElementsIncludingDeleted()) }
+    const scene = packLive(current)
     const snap = await snapshot(current, true, hiddenStateRef.current)
-    await window.flyingdraws.submit({ board: targetBoard, requestId, note, decision: accept ? 'accepted' : 'rejected', skipped, ...snap })
+    await window.flyingdraws.submit({ board: targetBoard, requestId, note, decision: accept ? 'accepted' : 'rejected', skipped, scene, ...snap })
     proposalDecisionCacheRef.current.delete(requestId)
     markSent(sent)
-  }, [markSent])
+  }, [markSent, packLive])
 
   const selectFilter = useCallback((next: AuthorFilter) => {
     const target: AuthorFilter = next !== 'all' && filterRef.current === next ? 'all' : next
@@ -1804,7 +1811,7 @@ export default function App() {
             const natH = bitmap.naturalHeight > 0 ? bitmap.naturalHeight : (image.meta?.naturalHeight || 480)
             const { w, h } = displaySizeForImage(natW, natH)
             const elements = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
-            const view = visibleArea(current.getAppState())
+            const view = placementArea(current.getAppState())
             const plan = planImageLineage({
               elements: elements as unknown as LineageCanvasElement[],
               image,

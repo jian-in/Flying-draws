@@ -392,7 +392,7 @@ test('applyPlan: userIsBusy 中止/签名冲突校验/missing ref 校验，以�
     markers: [{ frameId: 'mk1', noteId: 'mkn1', x: 10, y: 10, w: 120, h: 60, tone: 'change', note: '说明', targets: ['n1'], summary: '改' }],
     moveGhosts: [{ ghostId: 'gh1', frameId: 'mk1', targetKey: 'n1', elementIds: ['n1'], x: 80, y: 80, w: 120, h: 60, dx: 30, dy: 70, label: '移到这里', summary: '移动' }]
   })
-  const res = await applyPlan(
+  await applyPlan(
     api,
     plan,
     'prop-1',
@@ -404,7 +404,6 @@ test('applyPlan: userIsBusy 中止/签名冲突校验/missing ref 校验，以�
     'Fuxi',
     () => false
   )
-  assert.ok(res.sceneJson.includes('"n2"'))
   const n2 = elements.find((e) => e.id === 'n2')!
   assert.equal(n2.customData?.flyingdraws?.layer, 'proposal')
   assert.equal(n2.customData?.flyingdraws?.proposal, 'prop-1')

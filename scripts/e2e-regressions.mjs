@@ -74,14 +74,34 @@ try {
   await drop('sample.pdf', 'application/pdf', readFileSync('test/fixtures/study.pdf'))
   await click('自动识别例题')
   await until(() => js("document.querySelector('.fd-pdf-modal')?.innerText.includes('已识别 3 道')"), 'PDF 识别 3 题')
-  await click('放到画布')
+  // 先切走再确认：反过来的话，裁得快时图已经放进 A 了，就不会有「放回」
   await open('B')
+  await click('放到画布')
   await until(() => js("document.querySelector('.fd-pdf-ready')?.innerText.includes('放回「A」')"), '保留裁图')
   await click('已裁好 3 张')
   await until(() => disk('A').elements.filter(e => e.type === 'frame').length === 3, '放回 A')
   assert.equal(disk('A').elements.filter(e => e.type === 'image').length, 3)
   assert.equal(disk('B').elements.length, 0)
   console.log('PASS PDF 切板后保留裁图并放回原板')
+
+  // 图片只在第一次交给主进程，之后存盘都靠它补齐：删掉一张、改两次名再撤销，文件里还得是原来那三张
+  const pictures = () => Object.fromEntries(Object.values(disk('A').files).map(f => [f.id, f.dataURL]))
+  const original = pictures()
+  assert.equal(Object.keys(original).length, 3)
+  await js(`(() => {
+    const api = window.__flyingdrawsApi
+    const all = api.getSceneElementsIncludingDeleted()
+    const { id } = all.find(e => e.type === 'image')
+    api.updateScene({ elements: all.map(e => e.id === id ? { ...e, isDeleted: true, version: e.version + 1, versionNonce: 1 } : e), captureUpdate: 'IMMEDIATELY' })
+  })()`)
+  await until(() => Object.keys(pictures()).length === 2, '删掉的题图不再占着文件')
+  await call('canvas_rename', { board: 'A', new_board: 'A-改名' })
+  await call('canvas_rename', { board: 'A-改名', new_board: 'A' })
+  await js("document.querySelector('.excalidraw').focus()")
+  for (const type of ['rawKeyDown', 'keyUp']) await page.cdp('Input.dispatchKeyEvent', { type, key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: 2 })
+  await until(() => Object.keys(pictures()).length === 3, '撤销后题图回到文件里')
+  assert.deepEqual(pictures(), original)
+  console.log('PASS 删图、改名、撤销之后，题图一张不少、内容不变')
 
   // 用真的鼠标事件写一笔，写到一半时让 agent 去碰别的画板
   const strokes = () => disk('写字').elements.filter(e => e.type === 'freedraw')
@@ -97,9 +117,19 @@ try {
     await mouse('mouseReleased', 821, y)
   }
   await open('写字')
+  await call('canvas_draw', { ops: [{ op: 'add_node', id: 'first', label: '空画板上的第一个' }] })
+  assert.equal(await js(`(() => {
+    const api = window.__flyingdrawsApi, s = api.getAppState(), z = s.zoom.value
+    const map = document.querySelector('.fd-minimap').getBoundingClientRect(), canvas = document.querySelector('.fd-canvas').getBoundingClientRect()
+    return api.getSceneElements().some(e => {
+      const x = (e.x + s.scrollX) * z + canvas.left, y = (e.y + s.scrollY) * z + canvas.top
+      return x < map.right && x + e.width * z > map.left && y < map.bottom && y + e.height * z > map.top
+    })
+  })()`), false)
   await write(300)
   await until(() => strokes().length === 1, '没人打扰时的一笔')
-  const whole = strokes()[0].points.length
+  const whole = i => strokes()[i]?.width > 310
+  assert.ok(whole(0))
   await write(420, async () => {
     await call('canvas_draw', { board: 'B', as: '后台', ops: [{ op: 'add_node', id: 'n', label: '后台画的' }] })
     const read = await call('canvas_read', { board: 'B', image: 'always' })
@@ -107,7 +137,7 @@ try {
     assert.ok(read.content.some(c => c.type === 'image'))
   })
   await until(() => strokes().length === 2, '写到一半有人读写别的画板')
-  assert.equal(strokes()[1].points.length, whole)
+  assert.ok(whole(1))
   assert.equal(await board(), '写字')
   assert.ok(disk('B').elements.some(e => e.text === '后台画的'))
   assert.equal(await js("document.querySelector('.fd-toast')?.innerText"), '后台 在「B」画了新内容')
@@ -115,7 +145,7 @@ try {
   await write(540, async () => { opening = open('B'); await delay(300) })
   await opening
   assert.equal(await board(), 'B')
-  assert.equal(strokes()[2]?.points.length, whole)
+  assert.ok(whole(2))
   assert.ok(await js("window.__flyingdrawsApi.getSceneElements().some(e => e.text === '后台画的')"))
   console.log('PASS 写字时 agent 读写别的画板不切走画面，要打开别的画板也等松笔，笔迹都完整')
 
@@ -216,6 +246,35 @@ try {
   console.log('PASS Git 忽略文件实际写入后仍显示文件名和比对目录')
 
   await until(async () => !(await state()).busy, '上一轮收尾')
+
+  // A 的任务还在等审批就去 B 忙别的，B 上也跑过任务；回到 A 时，A 的结果图照样自动放上画布
+  const lastRun = async b => (await state()).items.filter(i => i.board === b).flatMap(i => i.runs).at(-1)
+  const finished = (b, label) => until(async () => !(await state()).busy && (await lastRun(b))?.status === 'completed', label, 20000)
+  await fillInput(input, 'NEED_PERM RESULT_IMAGE 出一张结果图')
+  await click('开始执行')
+  await until(async () => (await lastRun('A'))?.approvals?.length, 'A 等审批')
+  await open('B')
+  let approved = 0
+  await until(async () => {
+    const waiting = (await lastRun('A')).approvals.find(a => !a.answered)
+    if (waiting) {
+      await js(`window.flyingdraws.agent.approve(${JSON.stringify(waiting.requestId)}, true)`)
+      approved += 1
+    }
+    return approved === 2
+  }, '批准 A 的两步操作')
+  await finished('A', 'A 的任务在后台做完')
+  await js("window.flyingdraws.agent.connect('B')")
+  await until(ready, 'B 的代理就绪')
+  await fillInput(input, '在 B 上说句话')
+  await click('开始执行')
+  await finished('B', 'B 的任务')
+  await delay(5500)
+  const results = () => disk('A').elements.filter(e => e.customData?.flyingdraws?.result).length
+  assert.equal(results(), 0)
+  await open('A')
+  await until(() => results() === 1, 'A 的结果图自动上墙', 8000)
+  console.log('PASS 人在别的画板时做完的任务，回来后结果图照样自动上墙')
   // 在页面里补一个图形，相当于用户刚画完一笔；离题目卡片远一些
   const addShape = id => `(() => {
     const api = window.__flyingdrawsApi
@@ -247,6 +306,13 @@ try {
   await call('canvas_open', { board: 'A', title: '真题讲解', background: true })
   await until(() => js("document.querySelector('.fd-board-select').selectedOptions[0].textContent.startsWith('真题讲解')"), '当前画板换标题后页面跟着刷新')
   console.log('PASS 给当前画板换标题，页面马上显示')
+
+  await js(addShape('before-rename'))
+  await call('canvas_rename', { board: 'A', new_board: 'A-改名' })
+  await until(() => js('!!document.querySelector(".fd-save-ok")'), '改名后回到已保存')
+  assert.ok(disk('A-改名').elements.some(e => e.id === 'before-rename'))
+  await call('canvas_rename', { board: 'A-改名', new_board: 'A', title: '真题讲解' })
+  console.log('PASS 刚画完就被 agent 改名，笔迹在，状态不会停在保存中')
 
   // 三张卡片都讲过、都到期：复习第一张时把第二张的讲解删光，评分后应接着第三张
   for (const frame of ['F2', 'F3']) await draw({ op: 'add_math', frame, latex: '3+3=6' })

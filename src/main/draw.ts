@@ -9,8 +9,9 @@ import { SEAT_COLORS, nextSeatColor } from './seats'
 import { validateBoardId } from './boards'
 import type { CanvasReadScope } from '../shared/canvasReadScope'
 import { agent, win, currentBoardId, windowReady } from './context'
-import { rpc, takeSnapshot, type Snapshot } from './rpc'
-import { HISTORY_LIMIT, seatRegistry, getSession, syncBoardSeats, acceptSceneResult, loadBoard, resolveExistingBoardId, type ScenePayload } from './boardState'
+import type { ScenePack } from '../shared/scenePack'
+import { rpc, type Snapshot } from './rpc'
+import { HISTORY_LIMIT, seatRegistry, getSession, syncBoardSeats, acceptPack, openBoard, syncFromPage, resolveExistingBoardId, type ScenePayload } from './boardState'
 import { bringToFront } from './window'
 
 // ---------- 给 agent 的响应 ----------
@@ -87,19 +88,16 @@ export async function readBoard(
   boardId: string,
   withImage: boolean,
   imageScope?: CanvasReadScope
-): Promise<{ version: number; scene: ScenePayload } & Pick<Snapshot, 'sceneJson' | 'pngBase64' | 'view'>> {
-  if (boardId === currentBoardId) {
-    const { sceneJson, pngBase64, view } = await takeSnapshot(boardId, withImage, imageScope)
-    return { ...(await acceptSceneResult(sceneJson, boardId)), sceneJson, pngBase64, view }
-  }
-  const { json: sceneJson, version } = await loadBoard(boardId)
-  if (!sceneJson) throw new Error(`Board "${boardId}" has no file on disk.`)
+): Promise<{ version: number; scene: ScenePayload } & Pick<Snapshot, 'pngBase64' | 'view'>> {
+  if (boardId === currentBoardId) return syncFromPage(boardId, { image: withImage, imageScope })
+  const { json: sceneJson, scene, version } = await openBoard(boardId)
+  if (!scene) throw new Error(`Board "${boardId}" has no file on disk.`)
   let pngBase64: string | null = null
   if (withImage) {
     await windowReady
     ;({ pngBase64 } = await rpc<Pick<Snapshot, 'pngBase64'>>('renderScene', { sceneJson, imageScope }, 20_000))
   }
-  return { version, scene: JSON.parse(sceneJson) as ScenePayload, sceneJson, pngBase64, view: null }
+  return { version, scene, pngBase64, view: null }
 }
 
 export const viewerOf = (body: Record<string, unknown>): string | null =>
@@ -132,7 +130,7 @@ export async function drawOps(
   body: Record<string, unknown>,
   proposalId: string | null,
   signal?: AbortSignal
-): Promise<{ ok: boolean; result: Record<string, unknown>; sceneJson?: string; elements?: DiffElement[]; pending?: PendingChanges | null; boardId: string }> {
+): Promise<{ ok: boolean; result: Record<string, unknown>; elements?: DiffElement[]; pending?: PendingChanges | null; boardId: string }> {
   const boardId = await targetBoard(body.board, signal)
   const onScreen = boardId === currentBoardId
   // 落点要靠页面量文字；窗口最小化时，只有动用户眼前这块才把它叫回来
@@ -315,16 +313,17 @@ export async function drawOps(
   }
 
   throwIfAborted(signal)
-  const applied = await rpc<{ sceneJson: string }>(
+  const applied = await rpc<ScenePack>(
     'applyPlan',
     {
       plan, proposalId, agent: actor.agent, seat: actor.seat, color: actor.color,
-      // 不在用户眼前的画板：页面在内存里画好交回来，画面不动
-      ...(onScreen ? {} : { background: { board: boardId, title: session.title, sceneJson: snap.sceneJson } })
+      // 不在用户眼前的画板：页面在内存里画好交回来，画面不动。落点用不着图片，不带过去
+      ...(onScreen ? {} : { background: { board: boardId, title: session.title, sceneJson: JSON.stringify({ ...parsedSnap, files: undefined }) } })
     },
     14_000
   )
-  const { version: newVer, scene: parsedAfter } = await acceptSceneResult(applied.sceneJson, boardId)
+  const { version: newVer, scene: parsedAfter } =
+    (await acceptPack(onScreen ? applied : { ...applied, complete: true }, boardId)) ?? (await syncFromPage(boardId))
   const afterElements = (parsedAfter.elements ?? []) as VersionedElement[]
   const afterFiles = (parsedAfter.files ?? null) as Record<string, SceneFile> | null
   const after = buildGraph(afterElements as SceneElement[], afterFiles)
@@ -373,7 +372,6 @@ export async function drawOps(
   return {
     ok: true,
     boardId,
-    sceneJson: applied.sceneJson,
     elements: afterElements as DiffElement[],
     pending,
     result: {
