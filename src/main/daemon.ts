@@ -35,8 +35,7 @@ function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
       if (failed) return
       size += c.length
       if (size > MAX_BODY) {
-        failed = true
-        req.pause()
+        failed = true // 后面的照样读，读到就扔
         reject(new HttpError(413, 'body too large'))
         return
       }
@@ -72,13 +71,13 @@ export async function startDaemon(
   let expectedHost = ''
 
   const server = http.createServer(async (req, res) => {
-    const send = (status: number, payload: unknown, closeConn = false, onFlushed?: () => void) => {
+    const send = (status: number, payload: unknown, closeConn = false) => {
       if (res.headersSent || res.destroyed || res.writableEnded) return
       res.writeHead(status, {
         'content-type': 'application/json; charset=utf-8',
         ...(closeConn ? { connection: 'close' } : {})
       })
-      res.end(JSON.stringify(payload), onFlushed)
+      res.end(JSON.stringify(payload))
     }
     try {
       // 只接受本机非浏览器的调用：浏览器请求会带 Origin，Host 不是 127.0.0.1 的可能是 DNS 重绑定
@@ -98,21 +97,15 @@ export async function startDaemon(
       send(200, await handler(body, { signal: aborter.signal }))
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500
-      let onFlushed: (() => void) | undefined
-      if (status === 413) {
-        req.pause()
-        onFlushed = () => {
-          const socket = req.socket
-          if (!socket || socket.destroyed) return
-          if (!socket.writableEnded) socket.end()
-          const timer = setTimeout(() => {
-            if (!socket.destroyed) socket.destroy()
-          }, 1000)
-          timer.unref()
-          socket.once('close', () => clearTimeout(timer))
-        }
+      // 等对方把剩下的请求体发完再回：还有没读的数据就关连接，系统会直接重置，对方连「太大了」都收不到。最多等 1 秒
+      if (status === 413 && !req.readableEnded) {
+        await new Promise<void>((resolve) => {
+          req.once('end', resolve)
+          req.once('close', resolve)
+          setTimeout(resolve, 1000).unref()
+        })
       }
-      send(status, { error: err instanceof Error ? err.message : String(err) }, status === 413, onFlushed)
+      send(status, { error: err instanceof Error ? err.message : String(err) }, status === 413)
     }
   })
   // 长轮询最多挂 60 秒，关掉 Node 默认的请求超时

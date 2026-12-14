@@ -288,9 +288,25 @@ test('startDaemon：客户端断开后 handler 再 reject 或 resolve 不会抛�
   }
 })
 
+test('startDaemon：请求体超出很多时，对方收到的是 413，不是连接被重置', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'flyingdraws-daemon-'))
+  const { info, close } = await startDaemon(join(dir, 'daemon.json'), { '/echo': async () => ({ ok: true }) })
+  try {
+    for (let i = 0; i < 5; i++) {
+      const res = await fetch(`http://127.0.0.1:${info.port}/echo`, {
+        method: 'POST', headers: { 'x-flyingdraws-token': info.token }, body: new Uint8Array(MAX_BODY * 3)
+      })
+      assert.equal(res.status, 413)
+      assert.match(await res.text(), /body too large/)
+    }
+  } finally {
+    await close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('startDaemon：多块流式超过 MAX_BODY 的请求（fetch ReadableStream 与原始 TCP chunked）稳定返回 413 且服务保持健康', async () => {
-  // 第一块差 400 KiB 到上限，第二块 500 KiB，合起来超过上限约 100 KiB（和原来 1 MiB 上限时超出的量相当，
-  // 超出部分小，服务端回 413 时客户端已经写完，不会因为还在发大块数据被连接重置）
+  // 第一块差 400 KiB 到上限，第二块 500 KiB，合起来超过上限约 100 KiB
   const first = MAX_BODY - 400 * 1024
   const second = 500 * 1024
   const dir = mkdtempSync(join(tmpdir(), 'flyingdraws-daemon-'))
