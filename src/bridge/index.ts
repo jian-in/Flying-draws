@@ -649,12 +649,12 @@ const boardSchema = z
   .string()
   .min(1)
   .optional()
-  .describe('Optional board id/name (e.g. "default", "login-flow"). Omit to use the currently active board.')
+  .describe('Board id/name, e.g. "login-flow". Default: the active board.')
 const asSchema = z
   .string()
   .min(1)
   .optional()
-  .describe('Optional seat/author name for collaborative drawing (e.g. "architect", "reviewer"). Gives your drawings a distinct color and seat tag; remembered for subsequent calls in this session.')
+  .describe('Your seat name (e.g. "reviewer"): its own color and tag on the canvas, remembered for later calls.')
 
 let sessionSeat: string | undefined = process.env.FLYINGDRAWS_SEAT?.trim() || undefined
 const rememberSeat = (as: string | undefined): string | undefined => {
@@ -918,7 +918,9 @@ const existingNode = 'An existing node id like "N1" from your latest canvas_read
 const existingText = 'An existing free text id like "T1" from your latest canvas_read.'
 const existingStrokes = 'An existing hand-drawn stroke or stroke group id like "S1" from your latest canvas_read.'
 const existingFrame = 'An existing problem frame id like "F1", "id:<element id>", or its exact title.'
-const framePlacement = z.string().trim().min(1).optional().describe(
+// 参数说明随每次请求一起发给模型：几种操作共用的字段只在第一次出现的地方写清楚，后面的只留类型
+const framePlacementPlain = z.string().trim().min(1).optional()
+const framePlacement = framePlacementPlain.describe(
   existingFrame + ' You can also use the id of an add_frame in this batch. Without coordinates or near, stack inside its top-left padding.'
 )
 const problemCardGuidance =
@@ -1015,13 +1017,13 @@ const addOps = [
     near: z.string().optional().describe('Put the text just below this node (new id or existing id like "N1").'),
     x: z.number().optional(),
     y: z.number().optional(),
-    frame: framePlacement
+    frame: framePlacementPlain
   })
 ] as const
 
-// 图片和公式共用的落点参数
+// 图片和公式共用的落点参数，说明写在 add_math 上
 const imagePlaceFields = {
-  frame: framePlacement,
+  frame: framePlacementPlain,
   id: z
     .string()
     .trim()
@@ -1040,6 +1042,15 @@ const imagePlaceFields = {
     .describe('Used with "near" (default "below"). "below"/"above" line up the left edges; "right"/"left" line up the top edges.'),
   gap: z.number().min(0).max(400).optional().describe('Used with "near": spacing in px (default 24).'),
   x: z.number().optional().describe('Exact top-left canvas position, together with y. Omit x, y and near to stack it under the new content.'),
+  y: z.number().optional()
+}
+const imagePlaceFieldsPlain = {
+  frame: framePlacementPlain,
+  id: z.string().trim().min(1).optional(),
+  near: z.string().trim().min(1).optional().describe('frame, id, near, side, gap, x and y work as in add_math.'),
+  side: z.enum(['right', 'left', 'below', 'above']).optional(),
+  gap: z.number().min(0).max(400).optional(),
+  x: z.number().optional(),
   y: z.number().optional()
 }
 
@@ -1067,7 +1078,7 @@ const addImageOps = [
     data: z.string().min(1).optional().describe('Base64 image data, or a data URL like "data:image/png;base64,…".'),
     width: z.number().min(4).max(8000).optional().describe('Width on the canvas in px. Give only width or only height to keep the aspect ratio. Default: the image size, at most 1200 px on the long side.'),
     height: z.number().min(4).max(8000).optional().describe('Height on the canvas in px.'),
-    ...imagePlaceFields
+    ...imagePlaceFieldsPlain
   })
 ] as const
 
@@ -1100,7 +1111,7 @@ const derivationOp = z.object({
   step_gap: z.number().min(0).max(200).optional().describe('Vertical spacing between steps in px (default 10).'),
   font_size: z.number().min(8).max(120).optional().describe('Height of normal letters in px (default 20).'),
   color: z.string().optional().describe('Formula color as hex (default "#1e1e1e"). The "why" notes stay gray.'),
-  ...imagePlaceFields,
+  ...imagePlaceFieldsPlain,
   id: z
     .string()
     .trim()
@@ -1133,7 +1144,7 @@ const plotOp = z.object({
     .describe('Points to mark, e.g. extrema or intersections, with an optional plain-text label like "(1, 2)".'),
   width: z.number().min(160).max(1200).optional().describe('Width in px (default 420).'),
   height: z.number().min(120).max(900).optional().describe('Height in px (default 300).'),
-  ...imagePlaceFields
+  ...imagePlaceFieldsPlain
 })
 
 // 批改批注：代理认字并给判断，桥接先本地验算再画（见 ./grade.ts）
@@ -1152,7 +1163,7 @@ const gradeOp = z.object({
     .min(1)
     .max(MAX_GRADE_STEPS),
   x: z.number().describe('Left edge of the mark column (from the task).'),
-  frame: framePlacement
+  frame: framePlacementPlain
 })
 
 // 照图还原：坐标都在 space 坐标系里（通常就是原图像素），画布负责换算，不用算画布坐标
@@ -1199,8 +1210,34 @@ const traceOp = z.object({
   elements: z.array(traceElement).min(1).max(500).describe('Every box, text and line you see in the image, with positions, colors and text as in the image.')
 })
 
-const drawOpSchema = z.discriminatedUnion('op', [...addOps, ...addImageOps, derivationOp, plotOp, gradeOp, ...modifyOps, traceOp])
+const drawOps = [...addOps, ...addImageOps, derivationOp, plotOp, gradeOp, ...modifyOps, traceOp] as const
+const drawOpSchema = z.discriminatedUnion('op', drawOps)
 type DrawOpInput = z.infer<typeof drawOpSchema>
+
+// canvas_propose 收的操作和 canvas_draw 完全一样。整份参数说明有二十多 KB，每次请求都会带上，
+// 所以这里只列操作名，字段以 canvas_draw 的为准，收到后再按同一套规则校验。
+const opNames = drawOps.map((op) => op.shape.op.value) as [DrawOpInput['op'], ...DrawOpInput['op'][]]
+const proposedOpSchema = z.looseObject({ op: z.enum(opNames) })
+
+/** "add_text {text*, near, x, y, frame}"，* 为必填：校验没过时告诉代理这个操作要哪些字段 */
+function opSignature(name: DrawOpInput['op']): string {
+  const op = drawOps.find((candidate) => candidate.shape.op.value === name)!
+  const fields = Object.entries(op.shape as Record<string, z.ZodType>)
+    .filter(([key]) => key !== 'op')
+    .map(([key, field]) => (field.safeParse(undefined).success ? key : `${key}*`))
+  return `${name} {${fields.join(', ')}}`
+}
+
+function parseProposedOps(ops: readonly z.infer<typeof proposedOpSchema>[]): { ops: DrawOpInput[] } | { error: string } {
+  const parsed = z.array(drawOpSchema).safeParse(ops)
+  if (parsed.success) return { ops: parsed.data }
+  const issues = parsed.error.issues.slice(0, 5)
+  const lines = issues.map((issue) => `${z.core.toDotPath(['ops', ...issue.path])}: ${issue.message}`)
+  const names = [...new Set(issues.map((issue) => ops[Number(issue.path[0])]?.op).filter((name) => name !== undefined))]
+  return {
+    error: `${lines.join('; ')}. Expected fields (* required): ${names.map(opSignature).join('; ')}. The canvas_draw schema describes each field.`
+  }
+}
 
 const MAX_IMAGE_FILE_BYTES = 3 * 1024 * 1024
 
@@ -1359,25 +1396,25 @@ server.registerTool(
   {
     title: 'Draw your understanding and ask the user to confirm',
     description:
-      'Draw your understanding, plan, or suggested edits on the canvas as a proposal and ask the user to confirm it. ' +
-      'Use this instead of canvas_draw when you are not sure you understood the user, or want confirmation before changing/moving/deleting their elements: ' +
-      'new elements appear translucent, with dashed outlines for shapes. Proposed edits/deletions/restyles are shown as dashed preview markers, and proposed moves also show a draggable dashed landing frame ' +
-      '(the user can drag the landing frame to fine-tune the destination, or delete either the origin marker or landing frame to decline that single move). ' +
-      'Takes the same ops as canvas_draw (including move and modifications to user or other-agent elements). Returns a request_id immediately; then call canvas_wait with that request_id to get the answer. ' +
-      problemCardGuidance +
-      'If accepted, additions and approved changes become part of the canvas and you are told what the user changed, adjusted, or declined. If rejected, the proposal is removed. ' +
-      'The request survives a restart of the canvas app, so keep using the same request_id.',
+      'Draw your understanding, plan or suggested edits as a proposal and ask the user to confirm it. ' +
+      'Use this instead of canvas_draw when you are not sure you understood the user, or before changing, moving or deleting their elements. ' +
+      'New elements look translucent and dashed, edits show as dashed markers, and the user can adjust or decline each move. ' +
+      'ops take exactly the same shapes as in canvas_draw: read the canvas_draw schema before you fill them. ' +
+      'Returns a request_id immediately; then call canvas_wait with that request_id to get the answer (it survives a restart of the canvas app). ' +
+      'If accepted, the changes become part of the canvas and you are told what the user adjusted or declined. If rejected, the proposal is removed.',
     inputSchema: {
       board: boardSchema,
       as: asSchema,
-      ops: z.array(drawOpSchema).min(1).describe('What to add, move, change, restyle, or delete as the proposal, applied together as one batch.'),
+      ops: z.array(proposedOpSchema).min(1).describe('The proposal as one batch. Each op has the fields canvas_draw defines for it, e.g. {"op":"add_math","latex":"x^2","near":"N1"}.'),
       question: z.string().min(1).describe('What you want the user to confirm, in the user\'s language, e.g. "Is this the flow you meant?". Shown on the canvas.'),
       direction: directionSchema,
       base_version: baseVersionSchema
     }
   },
   ({ board, as, ops, question, direction, base_version }, extra) => guarded(async () => {
-    const expanded = expandDerivations(ops)
+    const checked = parseProposedOps(ops)
+    if ('error' in checked) return { content: text(`Nothing was drawn: ${checked.error}`).content, isError: true }
+    const expanded = expandDerivations(checked.ops)
     if ('error' in expanded) return { content: text(`Nothing was drawn: ${expanded.error}`).content, isError: true }
     const invalidOp = validateDrawOps(expanded.ops)
     if (invalidOp) return { content: text(`Nothing was drawn: ${invalidOp}`).content, isError: true }
@@ -1414,23 +1451,17 @@ server.registerTool(
   {
     title: 'Draw on the canvas',
     description:
-      'Draw, move, edit, restyle, or delete elements on the Flying draws canvas immediately. ' +
+      'Draw, move, edit, restyle, or delete elements on the Flying draws canvas immediately. Returns the updated canvas description. ' +
       'New nodes are laid out automatically below existing content unless x/y are given. ' +
       problemCardGuidance +
-      'You can move, modify, restyle (color, fill, shape, width, height), or delete any settled element on the canvas ' +
-      '(including those drawn by the user or other agents, except unanswered proposals): ' +
-      'move (by near+side, dx/dy, or top-left x+y; connected arrows follow), update_node (auto-widens from center for long text), delete_node, delete_image (I1 or stable element id), update_edge, delete_edge, update_text (T1), delete_text (T1), delete_strokes (S1), set_style. ' +
+      'You can change any settled element, including those drawn by the user or other agents, but not unanswered proposals. ' +
       'To refer to elements already on the canvas (N1, T1, S1, I1, F1), pass the version from the read where you saw them as base_version; ' +
-      'it still works if unrelated parts of the canvas changed since, unless an element you modify/move was changed by someone else. ' +
-      'Note that element short ids (like N1, N2) follow reading order and may renumber after moving — check the returned moved mapping and updated summary. ' +
-      'To turn a diagram image on the canvas (I1) into editable shapes, use trace_image: describe its boxes, texts and lines in the image\'s own pixel coordinates; the canvas scales them and keeps their colors. ' +
-      'For math, use add_math with LaTeX: the canvas typesets it with KaTeX (real fractions, integrals, matrices) and later reads show the LaTeX. ' +
-      'For a derivation or calculation with several steps, use add_derivation: one transformation per step (substituting, cancelling, simplifying are separate steps), ' +
-      'each step after the first with a short "why"; it stacks the steps and lines up the "=" signs. Use add_math for a single standalone formula. Never skip steps, and never write fractions as a/b in plain text. ' +
-      'To graph a function (monotonicity, extrema, limits, area under a curve), use add_plot with the LaTeX of y in terms of x and an x_range: the canvas samples it exactly, draws axes and ticks, breaks the curve at vertical asymptotes and marks the points you list. ' +
-      'To place a picture or chart you made yourself, use add_image with a file path, SVG markup or base64 data. ' +
-      'Only these tools change the canvas: do not edit board files or paste into the app window. ' +
-      'Returns the updated canvas description. Things you drew are tagged with your agent name in later reads.',
+      'it still works if only unrelated parts of the canvas changed since. ' +
+      'Short ids follow reading order and may renumber after moving: check the returned mapping. ' +
+      'Math: add_math for a single formula, add_derivation for a derivation or calculation with several steps. Never skip steps, and never write fractions as a/b in plain text. ' +
+      'Graph of a function (monotonicity, extrema, limits, area): add_plot. A picture or chart you made yourself: add_image. ' +
+      'A diagram image on the canvas into editable shapes: trace_image. ' +
+      'Only these tools change the canvas: do not edit board files or paste into the app window.',
     inputSchema: {
       board: boardSchema,
       as: asSchema,

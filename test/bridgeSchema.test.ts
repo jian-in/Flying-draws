@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -57,7 +56,9 @@ let tempRoot = ''
 let bridgeEntry = ''
 
 before(() => {
-  tempRoot = mkdtempSync(join(tmpdir(), 'flyingdraws-bridge-schema-'))
+  // 编译到仓库里再跑：放在系统临时目录时，Node 会先沿上级目录找到用户主目录里装的别的版本的 zod
+  mkdirSync(join(ROOT, 'out'), { recursive: true })
+  tempRoot = mkdtempSync(join(ROOT, 'out', 'bridge-schema-'))
   const outDir = join(tempRoot, 'bridge-out')
   const tscBin = join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc')
   execFileSync(process.execPath, [tscBin, '-p', join(ROOT, 'tsconfig.bridge.json'), '--outDir', outDir], {
@@ -133,8 +134,7 @@ test('MCP bridge exposes all 10 tools with Codex/OpenAI-compatible inputSchemas 
     command: process.execPath,
     args: [bridgeEntry, '--mcp'],
     env: {
-      FLYINGDRAWS_HOME: homeDir,
-      NODE_PATH: join(ROOT, 'node_modules')
+      FLYINGDRAWS_HOME: homeDir
     },
     stderr: 'pipe'
   })
@@ -152,6 +152,21 @@ test('MCP bridge exposes all 10 tools with Codex/OpenAI-compatible inputSchemas 
   for (const tool of listed.tools) {
     assertCodexCompatibleSchema(tool.inputSchema, `${tool.name}.inputSchema`)
   }
+
+  // 这些说明随每次模型请求一起发出。canvas_propose 只列操作名，不再抄一遍 canvas_draw 的参数；
+  // 真要加内容可以调上限，但别让整份参数又出现两次。
+  const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
+  const toolOf = (name: string) => listed.tools.find((tool) => tool.name === name)!
+  assert.ok(size(toolOf('canvas_propose')) < 4_000, `canvas_propose 的说明有 ${size(toolOf('canvas_propose'))} 字节`)
+  assert.ok(size(listed.tools) < 38_000, `全部画布工具的说明有 ${size(listed.tools)} 字节`)
+  type OpsSchema = { items: { oneOf: { properties: { op: { const: string } } }[]; properties: { op: { enum: string[] } } } }
+  const opsOf = (name: string) => (toolOf(name).inputSchema.properties as Record<string, unknown>).ops as OpsSchema
+  assert.deepEqual(
+    [...opsOf('canvas_propose').items.properties.op.enum].sort(),
+    opsOf('canvas_draw').items.oneOf.map((op) => op.properties.op.const).sort(),
+    'canvas_propose 列出的操作必须和 canvas_draw 一致'
+  )
+  assert.match(toolOf('canvas_propose').description ?? '', /canvas_draw schema/)
 
   // Verify trace_image line points still enforce exact 2-number [x, y] arrays at runtime.
   const makeTraceArgs = (points: unknown[], withQuestion: boolean) => ({
@@ -290,6 +305,15 @@ test('MCP bridge exposes all 10 tools with Codex/OpenAI-compatible inputSchemas 
     }
     assert.equal(rejected, true, `canvas_draw must reject ${JSON.stringify(badImage)}`)
   }
+  // 提议的参数说明是精简的，写错时要说清楚哪一项不对、这个操作有哪些字段
+  const vague = await client.callTool({
+    name: 'canvas_propose',
+    arguments: { question: '这样可以吗？', ops: [{ op: 'add_node', id: 'a' }, { op: 'add_edge', from: 'a' }] }
+  })
+  assert.equal(vague.isError, true)
+  const explained = JSON.stringify(vague.content)
+  for (const part of ['ops[1].to', 'add_edge {from*, to*, label}', 'canvas_draw schema']) assert.ok(explained.includes(part), `${part}: ${explained}`)
+  assert.ok(!explained.includes('add_node {'), '只解释写错的操作')
   const missing = await client.callTool({ name: 'canvas_draw', arguments: { ops: [{ op: 'add_image', path: join(tempRoot, 'missing.png') }] } })
   assert.equal(missing.isError, true, 'a missing image file is reported, not sent')
   assert.equal(drawOrProposeHits().length, hitsBeforeImages, 'invalid image ops must be rejected before reaching daemon')
