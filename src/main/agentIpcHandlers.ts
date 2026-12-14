@@ -6,6 +6,7 @@ import type {
   AcpBackendConfig,
   AgentDeltaEvent,
   AgentEngine,
+  AgentInterjectInput,
   AgentState,
   AgentSubmission,
   ProviderDraft
@@ -40,6 +41,7 @@ export type AgentIpcTarget = Pick<
   | 'deleteTask'
   | 'submit'
   | 'execute'
+  | 'interject'
   | 'cancel'
   | 'approve'
   | 'clearAllowedCommands'
@@ -139,6 +141,23 @@ export function validateProviderDraft(raw: unknown): ProviderDraft {
   }
 }
 
+/** 随消息带上的画板、文字和画面；发送和插话共用 */
+function validateMessage(input: unknown, board: string): AgentInterjectInput {
+  if (!isPlainObject(input)) throw new Error('参数无效')
+  if (typeof input.board !== 'string' || input.board !== board) throw new Error('画板已切换，请重新发送')
+  if (typeof input.goal !== 'string') throw new Error('参数无效')
+  if (!isPlainObject(input.capture)) throw new Error('参数无效')
+  if (
+    typeof input.capture.sceneJson !== 'string' ||
+    (input.capture.pngBase64 !== null && typeof input.capture.pngBase64 !== 'string') ||
+    !Array.isArray(input.capture.selectedIds) ||
+    !input.capture.selectedIds.every(id => typeof id === 'string')
+  ) {
+    throw new Error('参数无效')
+  }
+  return input as unknown as AgentInterjectInput
+}
+
 export function attachAgentIpc<TWindow extends AgentIpcWindow = AgentIpcWindow>({
   service,
   window,
@@ -224,19 +243,10 @@ export function attachAgentIpc<TWindow extends AgentIpcWindow = AgentIpcWindow>(
   ipc.handle('agent:submit', (_event, input: unknown) => {
     if (!isPlainObject(input)) throw new Error('参数无效')
     if (input.mode !== 'direct' && input.mode !== 'plan') throw new Error('任务模式无效')
-    if (typeof input.board !== 'string' || input.board !== board()) throw new Error('画板已切换，请重新发送')
-    if (typeof input.goal !== 'string') throw new Error('参数无效')
-    if (!isPlainObject(input.capture)) throw new Error('参数无效')
-    if (
-      typeof input.capture.sceneJson !== 'string' ||
-      (input.capture.pngBase64 !== null && typeof input.capture.pngBase64 !== 'string') ||
-      !Array.isArray(input.capture.selectedIds) ||
-      !input.capture.selectedIds.every(id => typeof id === 'string')
-    ) {
-      throw new Error('参数无效')
-    }
+    validateMessage(input, board())
     return service.submit(input as unknown as AgentSubmission)
   })
+  ipc.handle('agent:interject', (_event, input: unknown) => service.interject(validateMessage(input, board())))
   ipc.handle('agent:execute', (_event, text: unknown) => {
     if (typeof text !== 'string') throw new Error('参数无效')
     const itemBoard = service.activeItemBoard()

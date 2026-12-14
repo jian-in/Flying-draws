@@ -292,6 +292,26 @@ export class BoundedImageCache {
   }
 }
 
+export type ReplyPart = { kind: 'reply' | 'said'; text: string }
+
+/** 把途中插的话放回回复里它被听到的位置；还没听到的、没送到的另外单独显示 */
+export function replyParts(run: Pick<AgentRun, 'reply' | 'interjections'>): ReplyPart[] {
+  const parts: ReplyPart[] = []
+  let from = 0
+  const pushReply = (to: number) => {
+    const text = run.reply.slice(from, to).trim()
+    if (text) parts.push({ kind: 'reply', text })
+    from = Math.max(from, to)
+  }
+  for (const note of run.interjections ?? []) {
+    if (note.at === undefined) continue
+    pushReply(note.at)
+    parts.push({ kind: 'said', text: note.text })
+  }
+  pushReply(run.reply.length)
+  return parts
+}
+
 /** 一轮里任何看得见的进展（流式文字、思考、工具、审批、状态）都会改变这个签名 */
 export function runActivitySignature(run: Pick<AgentRun, 'id' | 'status' | 'reply' | 'draft' | 'thinking' | 'thinkingDraft' | 'tools' | 'approvals'> | undefined): string {
   if (!run) return ''

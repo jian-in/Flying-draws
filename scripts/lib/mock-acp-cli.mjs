@@ -347,7 +347,8 @@ function runMockServer() {
         })
         return
       }
-      if (text.includes('WAIT_CANCEL')) {
+      // 只认第一行：插话的提示里会引用上一轮的要求
+      if (text.split('\n')[0].includes('WAIT_CANCEL')) {
         ignoreCancel = false
         activePrompt = { id: msg.id, sid }
         send({

@@ -275,6 +275,25 @@ export async function runAcpE2e({ home, debugPort, onCheck } = {}) {
     const runCancelled = await waitFinished(runFollowUp.id)
     recordCheck('ACP-CANCEL', runCancelled.status === 'cancelled', 'ACP 运行中点击停止 cleanly 转为 cancelled')
 
+    // S11: Interject while an ACP run is active
+    await sendGoal('WAIT_CANCEL 等着被插话打断')
+    await page.click('开始执行')
+    await page.until(async () => (await state()).busy === true, '进入工作状态')
+    const runInterrupted = await activeRun()
+    await sendGoal('换个做法')
+    await page.click('插话')
+    const runRedirected = await page.until(async () => {
+      const run = await activeRun()
+      return !(await state()).busy && run?.goal === '换个做法' && run.status !== 'running' ? run : null
+    }, '插话后的下一轮结束')
+    const interruptedNow = (await state()).items.flatMap(item => item.runs).find(run => run.id === runInterrupted.id)
+    const redirectedPrompt = readMockLogs().findLast(l => l.event === 'prompt')?.textSlice ?? ''
+    recordCheck('ACP-INTERJECT',
+      interruptedNow?.status === 'cancelled' && runRedirected.status === 'completed' &&
+        redirectedPrompt.startsWith('换个做法') && redirectedPrompt.includes('WAIT_CANCEL 等着被插话打断'),
+      'ACP 运行中插话：停下当前一轮，带着原来的要求发出新话',
+      `interrupted=${interruptedNow?.status}, redirected=${runRedirected.status}`)
+
     return { failures, results }
   } finally {
     if (electron) await electron.stop(page).catch(() => {})

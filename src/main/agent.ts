@@ -40,6 +40,8 @@ import {
   type AgentRun,
   type AgentRunReview,
   type AgentState,
+  type AgentInterjection,
+  type AgentInterjectInput,
   type AgentSubmission,
   type AgentTelemetry,
   type AgentWorkItem,
@@ -165,6 +167,8 @@ export class AgentService extends EventEmitter {
   private acpCancelRequested = false
   /** 轮次已经建好、还在拍快照或落盘、没发给代理：这期间点停止先记在这里，发送前再看 */
   private preparingRun: { id: string; stopped: boolean } | null = null
+  /** 用户点停止的次数：插话等上一轮收尾时又点了停止，这句话就不发了 */
+  private stopRequests = 0
   /** 正在收尾的 ACP 轮次：代理已经结束这一轮（或请求报错），宿主还在等图片、结算快照、落盘 */
   private acpFinishingRunId: string | null = null
   /** 当前轮次的宿主收尾（不含等待代理回复），退出应用时等它结算、落盘。 */
@@ -1251,19 +1255,86 @@ export class AgentService extends EventEmitter {
       run.reply || run.draft || run.thinking || run.thinkingDraft || run.plan
     )
   }
-  async submit(input: AgentSubmission): Promise<void> {
+  /** interrupted：这条消息是插话，打断了这一轮 */
+  async submit(input: AgentSubmission, interrupted?: AgentRun): Promise<void> {
     return this.withTransition(async () => {
       this.requireIdle()
       if (this.preparingBoard) throw new Error('上一项任务正在准备，请稍候')
       if (this.changingBoards.has(input.board)) throw new Error('画板正在更新，请稍后发送')
       this.preparingBoard = input.board
-      try { await this.submitPrepared(input) }
+      try { await this.submitPrepared(input, interrupted) }
       finally { this.preparingBoard = null }
     })
   }
-  private async submitPrepared(input: AgentSubmission): Promise<void> {
+  private requireSendable(input: AgentInterjectInput): void {
     if (!input.goal.trim() || input.goal.length > 16_000) throw new Error('请填写目标（最多 16000 字符）')
     if (input.capture.pngBase64 && Buffer.byteLength(input.capture.pngBase64, 'base64') > 5 * 1024 * 1024) throw new Error('画布截图超过 5 MiB，请缩小选区后发送')
+  }
+  private captureImages(capture: AgentInterjectInput['capture']): { media_type: string; data: string }[] {
+    return this.state.vision && capture.pngBase64 ? [{ media_type: 'image/png', data: capture.pngBase64 }] : []
+  }
+  /**
+   * 任务进行中插一句话，打断正在做的事、按新要求继续。
+   * Fuxi 内核支持时留在同一轮：正在输出的回复立刻停下，已经在跑的工具跑完再听。
+   * 外部代理和旧内核没有这个能力：停掉这一轮，收尾后把这句话作为下一轮发出去。
+   */
+  async interject(input: AgentInterjectInput): Promise<void> {
+    this.requireSendable(input)
+    const stops = this.stopRequests
+    // 还在准备的那一轮先让它发出去，不然代理没见过原来的要求
+    if (!(await this.waitUntil(() => !this.transitioning))) throw new Error('上一条消息还在准备，请稍后再插话')
+    const item = this.item()
+    const run = this.currentRun()
+    if (this.state.busy && item && item.board !== input.board) throw new Error(`正在处理画板「${item.board}」的任务，请切回那块画板再插话`)
+    if (this.state.busy && run && await this.steer(run, input)) return
+    if (this.state.busy) {
+      // 已经自己做完、只差收尾的不用停；停的瞬间恰好结束会报错，以下面等到的结果为准
+      if (run?.status === 'running') await this.cancelCurrent().catch(() => undefined)
+      if (!(await this.waitUntil(() => !this.state.busy && !this.transitioning))) throw new Error('上一轮还没停下来，请稍后再发')
+    }
+    if (stops !== this.stopRequests) throw new Error('已停止，这句话没有发出')
+    const interrupted = run?.status === 'cancelled' || run?.status === 'interrupted' ? run : undefined
+    await this.submit({
+      ...input,
+      mode: run?.mode === 'plan' ? 'plan' : 'direct',
+      resume: Boolean(interrupted?.taskId && interrupted.mode !== 'plan' && this.currentEngine() === 'fuxi')
+    }, interrupted)
+  }
+  /** 把话直接递给正在跑的 Fuxi 任务；内核不支持、或任务恰好结束了就返回 false。 */
+  private async steer(run: AgentRun, input: AgentInterjectInput): Promise<boolean> {
+    const client = this.client
+    if (this.currentEngine() !== 'fuxi' || !client?.alive || !client.canSteer || run.status !== 'running') return false
+    const text = canvasPrompt(input.goal, input.board, input.capture, undefined, {
+      followUp: true, seat: this.activeSeat(), engine: 'fuxi', interrupted: run.goal
+    })
+    const said: AgentInterjection = { text: input.goal.trim() }
+    run.interjections = [...(run.interjections ?? []), said]
+    this.changed()
+    try {
+      await client.request('run.steer', { run_id: run.id, text, images: this.captureImages(input.capture) })
+    } catch (error) {
+      run.interjections = run.interjections.filter(note => note !== said)
+      this.changed()
+      // 任务正好在收尾：等它结束，这句话作为下一轮发出去
+      if (await this.waitUntil(() => run.status !== 'running', 2_000)) return false
+      throw error
+    }
+    // 等着用户点头的操作不再等：用户改了主意，按拒绝处理，代理才能马上听到
+    for (const approval of run.approvals.filter(approval => !approval.answered)) {
+      await this.approve(approval.requestId, false).catch(() => undefined)
+    }
+    return true
+  }
+  private async waitUntil(ready: () => boolean, timeoutMs = 30_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    while (!ready()) {
+      if (this.closing || Date.now() > deadline) return false
+      await new Promise(resolve => setTimeout(resolve, 40))
+    }
+    return true
+  }
+  private async submitPrepared(input: AgentSubmission, interrupted?: AgentRun): Promise<void> {
+    this.requireSendable(input)
     const graph = parseCaptureGraph(input.capture)
     const annotations = extractImageAnnotations(graph)
     const capturedSourceImageRef = resolveSourceImageRef(graph, annotations, input.capture.selectedIds)
@@ -1286,7 +1357,8 @@ export class AgentService extends EventEmitter {
     let text: string
     try {
       text = canvasPrompt(input.goal, input.board, input.capture, previous, {
-        followUp, graph, seat: this.activeSeat(), engine, acpPreset: engine === 'acp' ? this.currentAcpPreset() : undefined
+        followUp, graph, seat: this.activeSeat(), engine, acpPreset: engine === 'acp' ? this.currentAcpPreset() : undefined,
+        interrupted: interrupted?.goal
       })
       if (input.resume === true && engine === 'fuxi' && !(previous?.taskId && previous.mode !== 'plan' && ['interrupted', 'cancelled', 'failed'].includes(previous.status))) {
         throw new Error('没有可续接的原任务，请开始新任务')
@@ -1310,7 +1382,7 @@ export class AgentService extends EventEmitter {
     if (annotations.length) run.annotations = annotations
     const sourceImageRef = capturedSourceImageRef ?? (resume ? previous?.sourceImageRef : undefined)
     if (sourceImageRef) run.sourceImageRef = sourceImageRef
-    const images = this.state.vision && input.capture.pngBase64 ? [{ media_type: 'image/png', data: input.capture.pngBase64 }] : []
+    const images = this.captureImages(input.capture)
     try {
       if (mode !== 'plan') await this.beginBaseline(run, item.cwd)
       if (engine === 'acp') await this.persist()
@@ -1899,6 +1971,10 @@ export class AgentService extends EventEmitter {
     })
   }
   async cancel(): Promise<void> {
+    this.stopRequests++
+    await this.cancelCurrent()
+  }
+  private async cancelCurrent(): Promise<void> {
     const run = this.currentRun()
     if (!this.state.busy || !run) return
     // 还没发给代理：代理那边没有可停的，记下来，准备完就不发送了
@@ -2163,7 +2239,9 @@ export class AgentService extends EventEmitter {
       persist: () => this.persist(),
       report: error => this.report(error),
       enqueueImageSave: (run, image, toolName, rawContent) => this.enqueueImageSave(run, image, toolName, rawContent),
-      autoApproveRemembered: (run, approval, toolId) => this.autoApproveRemembered(run, approval, toolId)
+      autoApproveRemembered: (run, approval, toolId) => this.autoApproveRemembered(run, approval, toolId),
+      // 没拒成就留着卡片，让用户自己点
+      rejectApproval: approval => { void this.approve(approval.requestId, false).catch(() => undefined) }
     }
   }
   private handleEvent(event: HostEvent): void {

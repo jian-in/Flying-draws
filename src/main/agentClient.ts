@@ -38,6 +38,8 @@ export class AgentClient extends EventEmitter {
   private pending = new Map<number, Pending>()
   private serial = 0
   private starting: Promise<void> | null = null
+  /** 内核支持 run.steer：任务进行中能插话。旧内核没有，由调用方停下再续 */
+  canSteer = false
 
   constructor(launch: { command: string; args: string[]; env?: NodeJS.ProcessEnv }) { super(); this.launch = launch }
   get alive(): boolean { return this.child !== null && this.child.exitCode === null && this.child.signalCode === null && !this.child.killed }
@@ -118,8 +120,9 @@ export class AgentClient extends EventEmitter {
       this.fail(new Error(`Fuxi 内核已退出${code === null ? '' : `（${code}）`}`), child)
     })
     try {
-      const hello = await this.request('initialize', { protocol: 1, client: { name: 'Flying draws', version: '0.0.1' } }) as { protocol?: number }
+      const hello = await this.request('initialize', { protocol: 1, client: { name: 'Flying draws', version: '0.0.1' } }) as { protocol?: number; capabilities?: { steer?: boolean } }
       if (hello?.protocol !== 1) throw new Error('内核协议版本不兼容，请重新构建随应用分发的 Fuxi')
+      this.canSteer = hello.capabilities?.steer === true
     } catch (error) {
       void killTree(child)
       this.fail(error instanceof Error ? error : new Error('内核初始化失败'), child)

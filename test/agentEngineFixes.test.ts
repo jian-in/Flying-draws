@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentService } from '../src/main/agent.ts'
+import { replyParts } from '../src/renderer/src/agentPanelHelpers.ts'
 import type { AgentDeltaEvent, AgentState, AgentWorkItem } from '../src/shared/agent.ts'
 
 async function makeTempHome(t: test.TestContext, prefix: string): Promise<string> {
@@ -766,4 +767,104 @@ test('E2-07: openTask(missingItem) 后切到 board-b（ACP 与 Fuxi）不串联 
     assert.equal(snap.workspaceWarning, undefined)
     assert.equal(snap.workspace, expectedWorkspace(home, 'board-b'))
   }
+})
+
+const say = (goal: string) => ({ board: 'default', goal, capture: { sceneJson: '{"elements":[]}', selectedIds: [] as string[], pngBase64: null } })
+const opened = { session_id: 's1', provider: 'p', model: 'm', setup_needed: false, vision: false, choices: [] }
+
+test('Fuxi 插话：内核支持时留在同一轮，原要求一起带上，等着点头的操作按拒绝处理，插话排在已有回复后面', async t => {
+  const home = await makeTempHome(t, 'fd-fuxi-steer-')
+  const sent: { method: string; params: Record<string, unknown> }[] = []
+  const { service, live } = makeFakeFuxiService(t, home, async (method, params) => {
+    sent.push({ method, params })
+    return method === 'workspace.open' ? opened : {}
+  })
+  ;(live.client as { canSteer: boolean }).canSteer = true
+  await service.submit({ ...say('画一个圆'), mode: 'direct' })
+  const run = () => service.snapshot().items[0].runs.at(-1)!
+  const runId = run().id
+  const emit = (event: string, data: Record<string, unknown>) => live.onEvent({ type: 'event', seq: 1, run_id: runId, req: 1, event, data })
+  emit('text_delta', { text: '先画一个' })
+  emit('approval_request', { request_id: 'a1', id: 't1', name: 'canvas_draw', description: '画圆' })
+
+  await service.interject(say('改成方的'))
+  const steer = sent.find(item => item.method === 'run.steer')!
+  assert.equal(steer.params.run_id, runId)
+  assert.match(String(steer.params.text), /^改成方的\n/)
+  assert.match(String(steer.params.text), /原来的要求：「画一个圆」/)
+  assert.deepEqual(sent.find(item => item.method === 'approval.respond')?.params, { request_id: 'a1', decision: 'reject' })
+  assert.equal(sent.some(item => item.method === 'run.cancel'), false)
+  // 同一批里排在后面的操作也不再弹出来问
+  emit('approval_request', { request_id: 'a2', id: 't2', name: 'canvas_draw', description: '再画一个圆' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(sent.at(-1), { method: 'approval.respond', params: { request_id: 'a2', decision: 'reject' } })
+  assert.equal(run().approvals.every(approval => approval.answered), true)
+  assert.deepEqual(run().interjections, [{ text: '改成方的' }])
+  assert.equal(service.snapshot().busy, true)
+
+  emit('assistant_message', { message: { role: 'assistant', content: [{ type: 'text', text: '先画一个' }] } })
+  emit('steer_accepted', { text: '…' })
+  emit('assistant_message', { message: { role: 'assistant', content: [{ type: 'text', text: '好，改成方的。' }] } })
+  assert.equal(service.snapshot().items[0].runs.length, 1)
+  assert.deepEqual(replyParts(run()), [
+    { kind: 'reply', text: '先画一个' }, { kind: 'said', text: '改成方的' }, { kind: 'reply', text: '好，改成方的。' }
+  ])
+
+  // 听到之后恢复正常询问
+  emit('approval_request', { request_id: 'a3', id: 't3', name: 'canvas_draw', description: '画方块' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(run().approvals.at(-1)?.answered, false)
+
+  // 没来得及听到就结束：记成没送到
+  await service.interject(say('再大一点'))
+  emit('steer_rejected', { text: '…', message: '任务已结束' })
+  assert.deepEqual(run().interjections?.at(-1), { text: '再大一点', undelivered: true })
+})
+
+test('Fuxi 插话：旧内核停下这一轮，收尾后续接原任务；任务恰好自己结束就当下一条发；等收尾时点停止就不发', async t => {
+  const home = await makeTempHome(t, 'fd-fuxi-steer-old-')
+  const sent: { method: string; params: Record<string, unknown> }[] = []
+  let onCancel: (runId: string) => void = () => undefined
+  let onSteer: () => void = () => undefined
+  const { service, live } = makeFakeFuxiService(t, home, async (method, params) => {
+    sent.push({ method, params })
+    if (method === 'run.cancel') onCancel(String(params.run_id))
+    if (method === 'run.steer') { onSteer(); throw new Error('这个 run 没有在运行') }
+    return method === 'workspace.open' ? opened : {}
+  })
+  const run = () => service.snapshot().items[0].runs.at(-1)!
+  const finish = (runId: string, status: string) => {
+    live.onEvent({ type: 'event', seq: 1, run_id: runId, req: 1, event: 'run_finished', data: { task_id: 'task-1', outcome: { status } } })
+    live.onEvent({ type: 'event', seq: 2, run_id: runId, req: 1, event: 'done', data: {} })
+  }
+  const last = () => sent.filter(item => item.method.startsWith('run.')).at(-1)!
+
+  await service.submit({ ...say('画一个圆'), mode: 'direct' })
+  onCancel = runId => { setTimeout(() => finish(runId, 'cancelled'), 20) }
+  await service.interject(say('改成方的'))
+  assert.equal(service.snapshot().items[0].runs[0].status, 'cancelled')
+  assert.equal(last().method, 'run.resume')
+  assert.equal(last().params.task_id, 'task-1')
+  assert.match(String(last().params.text), /^改成方的\n[\s\S]*原来的要求：「画一个圆」/)
+  assert.equal(run().status, 'running')
+
+  // 支持插话的内核：话还没递到，任务正好做完了
+  ;(live.client as { canSteer: boolean }).canSteer = true
+  onSteer = () => finish(run().id, 'completed')
+  await service.interject(say('再画一个三角形'))
+  assert.equal(last().method, 'run.start')
+  assert.doesNotMatch(String(last().params.text), /原来的要求/)
+  assert.equal(service.snapshot().items[0].runs.length, 3)
+  assert.equal(service.snapshot().items[0].runs[1].interjections?.length, 0)
+
+  // 等上一轮收尾时用户点了停止：整件事到此为止
+  ;(live.client as { canSteer: boolean }).canSteer = false
+  onCancel = () => undefined
+  const waiting = assert.rejects(service.interject(say('算了换一个')), /已停止，这句话没有发出/)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  await service.cancel()
+  finish(run().id, 'cancelled')
+  await waiting
+  assert.equal(service.snapshot().items[0].runs.length, 3)
+  assert.equal(service.snapshot().busy, false)
 })

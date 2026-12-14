@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('flyingdraws', {
     deleteTask: (id: string) => ipcRenderer.invoke('agent:delete', id),
     submit: (input: unknown) => ipcRenderer.invoke('agent:submit', input),
     execute: (text: string) => ipcRenderer.invoke('agent:execute', text),
+    interject: (input: unknown) => ipcRenderer.invoke('agent:interject', input),
     cancel: () => ipcRenderer.invoke('agent:cancel'),
     approve: (requestId: string, approved: boolean, remember?: boolean, always?: boolean) => ipcRenderer.invoke('agent:approve', requestId, approved, remember, always),
     clearAllowedCommands: () => ipcRenderer.invoke('agent:clear-allowed'),

@@ -59,6 +59,7 @@ function createHarness() {
     async deleteTask(id) { calls.push({ method: 'deleteTask', args: [id] }) },
     async submit(input) { calls.push({ method: 'submit', args: [input] }) },
     async execute(text) { calls.push({ method: 'execute', args: [text] }) },
+    async interject(input) { calls.push({ method: 'interject', args: [input] }) },
     async cancel() { calls.push({ method: 'cancel', args: [] }) },
     async approve(req, ok, rem, alw) { calls.push({ method: 'approve', args: [req, ok, rem, alw] }) },
     async clearAllowedCommands() { calls.push({ method: 'clearAllowedCommands', args: [] }) },
@@ -195,4 +196,11 @@ test('E2-14: agent:model / submit / approve / review / open 参数严格校验',
     async () => h.handlers.get('agent:submit')!({}, { board: 'b1', mode: 'direct', goal: 'hi', capture: [] }),
     /参数无效/
   )
+
+  // 插话和发送查同样的画板、文字和画面
+  const said = { board: 'b1', goal: '换个做法', capture: { sceneJson: '{}', pngBase64: null, selectedIds: [] } }
+  await assert.rejects(async () => h.handlers.get('agent:interject')!({}, { ...said, board: 'other' }), /画板已切换/)
+  await assert.rejects(async () => h.handlers.get('agent:interject')!({}, { ...said, capture: [] }), /参数无效/)
+  await h.handlers.get('agent:interject')!({}, said)
+  assert.deepEqual(h.calls.filter(call => call.method === 'interject'), [{ method: 'interject', args: [said] }])
 })

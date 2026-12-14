@@ -14,6 +14,7 @@ import {
   parseTokenLimits,
   quietNotice,
   readableIpcError,
+  replyParts,
   REPLY_FONT_DEFAULT,
   REPLY_FONT_MAX,
   REPLY_FONT_MIN,
@@ -279,6 +280,8 @@ export function AgentPanel({
     item.board === board && !item.archived && (item.engine ?? 'fuxi') === engine && (!isAcp || (item.acpPreset ?? 'antigravity') === acpPreset)
   )
   const disabled = working || state.busy || state.connection !== 'ready'
+  // 正在跑的是这块画板的任务：输入框照常能打字，发出去就打断它
+  const canInterject = state.busy && state.connection === 'ready' && active?.board === board
   const approvals = last?.approvals.filter(a => !a.answered) ?? []
   const currentApproval = approvals[0] ?? null
   // 代理在跑却很久没有任何输出时提醒一句（Antigravity 遇到 429 会静默重试很久）
@@ -508,6 +511,14 @@ export function AgentPanel({
     catch (error) { setError(readableIpcError(error)); return false }
     finally { setWorking(false) }
   }
+  /** 发送输入框里的话：先清空，没发成再放回来。等待期间用户接着打的字不受影响。 */
+  async function sendDraft(action: () => Promise<unknown>): Promise<void> {
+    const key = draftKey
+    const text = goal
+    setGoal('')
+    if (await act(action)) { updateFollow(true); scrollToBottom(); return }
+    if (text) setDrafts(previous => previous.get(key) ? previous : new Map(previous).set(key, text))
+  }
   async function fetchModels() {
     if (!provider.base_url.trim() || !provider.credential.trim()) {
       setModelsError('先填服务地址和 API Key，再拉取模型列表')
@@ -537,11 +548,16 @@ export function AgentPanel({
   async function send() {
     if (!goal.trim() || disabled || taskLocked) return
     const text = goal
-    const success = await act(async () => {
+    await sendDraft(async () => {
       const context = await capture()
       await api.submit({ board, goal: text, capture: context, mode: planFirst && planSupported ? 'plan' : 'direct', resume: resumePrevious })
     })
-    if (success) { setGoal(''); updateFollow(true); scrollToBottom() }
+  }
+  // 任务进行中插一句话：打断正在做的事，按新要求继续
+  async function interject() {
+    if (!goal.trim() || working || !canInterject) return
+    const text = goal
+    await sendDraft(async () => api.interject({ board, goal: text, capture: await capture() }))
   }
   // 把选中的图片照原样转成可编辑的方框、文字和线条：结果以提议的形式画在原图旁边，确认后才落到画布上
   async function traceSelected() {
@@ -559,33 +575,31 @@ export function AgentPanel({
   async function explainSelectedProblem() {
     if (!selectedProblem || !prepareProblem || disabled || !state.vision || taskLocked) return
     const note = goal
-    const success = await act(async () => {
+    await sendDraft(async () => {
       const { frameRef, title, focus, capture: context } = await prepareProblem()
       await api.submit({
         board, goal: explainProblemGoal({ frameRef, title, note, focus }), display: explainProblemDisplay(note),
         capture: context, mode: 'direct', resume: false
       })
     })
-    if (success) { setGoal(''); updateFollow(true); scrollToBottom() }
   }
   // 讲题时选中一条或几条公式追问：代理在旁边用提议补出中间过程。输入框里有字就当成追问的问题
   async function explainSelectedSteps() {
     if (selectedFormulas < 1 || disabled || taskLocked) return
     const question = goal
-    const success = await act(async () => {
+    await sendDraft(async () => {
       const context = await capture()
       await api.submit({
         board, goal: explainStepGoal(question, selectedFormulas), display: explainStepDisplay(question, selectedFormulas),
         capture: context, mode: 'direct', resume: false
       })
     })
-    if (success) { setGoal(''); updateFollow(true); scrollToBottom() }
   }
   // 选中自己手写的解答：代理逐步判断对错，在右侧一列标 ✓ / ✗，第一处错误在下方给出正确写法。输入框里有字就当成补充说明
   async function gradeSelectedInk() {
     if (!selectedInk || !prepareGrading || disabled || !state.vision || taskLocked) return
     const note = goal
-    const success = await act(async () => {
+    await sendDraft(async () => {
       const { target, capture: context } = await prepareGrading()
       await api.submit({
         board,
@@ -594,11 +608,11 @@ export function AgentPanel({
         capture: context, mode: 'direct', resume: false
       })
     })
-    if (success) { setGoal(''); updateFollow(true); scrollToBottom() }
   }
   async function execute() {
     if (disabled || taskLocked) return
-    if (await act(() => api.execute(goal.trim()))) { setGoal(''); updateFollow(true); scrollToBottom() }
+    const text = goal.trim()
+    await sendDraft(() => api.execute(text))
   }
   async function saveModel() {
     const parsed = parseTokenLimits(limitsText.contextWindow, limitsText.maxTokens)
@@ -1218,6 +1232,7 @@ export function AgentPanel({
             ) : active.runs.map((run, index) => {
               const usageText = run.status !== 'running' ? formatRunUsage(run.usage) : ''
               const plan = planDisplay(run, active.engine === 'acp')
+              const unheard = run.interjections?.filter(note => note.at === undefined) ?? []
               const runningTool = run.status === 'running' ? run.tools.filter(tool => tool.status === 'running').at(-1) : undefined
               return <article className="fd-agent-run" key={run.id}>
               <div className="fd-agent-run-meta"><span>第 {index + 1} 轮</span>{run.mode === 'direct' ? null : <span>{run.mode === 'plan' ? '规划' : run.mode === 'execute' ? '执行' : '续接'}</span>}{run.status === 'running' ? <span className="fd-agent-run-status fd-agent-run-running">{LABEL.running}</span> : null}</div>
@@ -1232,8 +1247,14 @@ export function AgentPanel({
                 {plan.note ? <div className="fd-agent-plan-note"><strong>补充说明</strong><AgentMarkdown text={plan.note} /></div> : null}
               </div> : null}
               {/* A plan's text is the model's reply; show it once, inside the plan box. */}
-              {run.reply && !run.plan ? <div className="fd-agent-reply"><AgentMarkdown text={run.reply} /></div> : null}
+              {replyParts(run).map((part, partIndex) => part.kind === 'said'
+                ? <p key={partIndex} className="fd-agent-goal fd-agent-said">{part.text}</p>
+                : run.plan ? null : <div key={partIndex} className="fd-agent-reply"><AgentMarkdown text={part.text} /></div>)}
               {run.draft ? <div className="fd-agent-reply fd-agent-draft"><AgentMarkdown text={run.draft} draft /></div> : null}
+              {unheard.map((note, noteIndex) => <div key={noteIndex} className="fd-agent-unheard">
+                <p className="fd-agent-goal fd-agent-said">{note.text}</p>
+                <p className="fd-agent-small">{note.undelivered || run.status !== 'running' ? '没来得及告诉它，任务已经结束' : runningTool ? '等手头这一步做完就听' : '正在打断…'}</p>
+              </div>)}
               {run.verificationWarning ? <p className="fd-agent-small fd-agent-warning">{run.verificationWarning}</p> : null}
               {run.status === 'unverified' && !run.verificationWarning ? <p className="fd-agent-small">本轮已结束，仍有结果未经独立检查，请结合产物确认。</p> : null}
               {run.status === 'needs_review' || (run.status === 'unverified' && run.compareImageId) ? <ReviewBox
@@ -1341,13 +1362,16 @@ export function AgentPanel({
                 {state.workspace ? <button className="fd-agent-scope-dir" type="button" title={state.workspace} disabled={disabled} onClick={() => void act(() => api.chooseWorkspace(board))}>{workspaceLabel}</button> : null}
                 {selectedCount > 0 && onClearSelection ? <button type="button" disabled={state.busy} onClick={onClearSelection}>取消选区</button> : null}
               </div> : null}
-              <textarea ref={composerRef} aria-label="任务目标" placeholder={readOnlyTask ? '原工作目录已不存在，记录只能查看：请先点上方「开始新任务」' : resumeFailure ? (resumeFailure.reason === 'error' ? '原会话未恢复：请先点上方「重试恢复」或「开始新任务」' : '原会话只能查看：请先点上方「开始新任务」') : last?.status === 'planned' ? '可补充调整，Enter 确认执行，Shift+Enter 换行' : isAcp ? `对 ${acpBrand} 说点什么，或圈出画布再发\nEnter 发送，Shift+Enter 换行` : '想让 Agent 做什么？\nEnter 发送，Shift+Enter 换行'} value={goal} disabled={state.busy || state.setupNeeded || taskLocked} onChange={e => setGoal(e.target.value)} onKeyDown={e => {
+              <textarea ref={composerRef} aria-label="任务目标" placeholder={readOnlyTask ? '原工作目录已不存在，记录只能查看：请先点上方「开始新任务」' : resumeFailure ? (resumeFailure.reason === 'error' ? '原会话未恢复：请先点上方「重试恢复」或「开始新任务」' : '原会话只能查看：请先点上方「开始新任务」') : canInterject ? '想改主意就直接说，Enter 打断它并按新要求继续\nShift+Enter 换行' : last?.status === 'planned' ? '可补充调整，Enter 确认执行，Shift+Enter 换行' : isAcp ? `对 ${acpBrand} 说点什么，或圈出画布再发\nEnter 发送，Shift+Enter 换行` : '想让 Agent 做什么？\nEnter 发送，Shift+Enter 换行'} value={goal} disabled={(state.busy && !canInterject) || state.setupNeeded || taskLocked} onChange={e => setGoal(e.target.value)} onKeyDown={e => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); if (taskLocked) return; if (last?.status === 'planned') void execute(); else void send() }
+                if (e.key === 'Enter' && !e.shiftKey && !e.altKey) { e.preventDefault(); if (taskLocked) return; if (state.busy) void interject(); else if (last?.status === 'planned') void execute(); else void send() }
               }} rows={3} />
               <div className="fd-agent-actions">
                 {resumePrevious ? <span className="fd-agent-small">沿用原任务的目标与预算</span> : <label className="fd-agent-check" title={planSupported ? undefined : `${acpBrand} 没有提供规划模式，只能直接执行`}><input type="checkbox" checked={planFirst && planSupported} disabled={disabled || !planSupported} onChange={e => setPlanFirst(e.target.checked)} />先拟计划</label>}
-                {state.busy ? <button key="stop" className="fd-agent-stop" onClick={() => { queue.notifyUserCancel(); void act(() => api.cancel()) }}>停止</button>
+                {state.busy ? <>
+                    <button key="stop" className="fd-agent-stop" onClick={() => { queue.notifyUserCancel(); void act(() => api.cancel()) }}>停止</button>
+                    {canInterject && goal.trim() ? <button key="interject" className="fd-agent-primary" disabled={working} title="打断正在做的事，按这句话继续" onClick={() => void interject()}>插话 ↗</button> : null}
+                  </>
                   : last?.status === 'planned' ? <button key="execute" className="fd-agent-primary" disabled={disabled || taskLocked} onClick={() => void execute()}>确认并执行 ↗</button>
                     : <button key="send" className="fd-agent-primary" disabled={disabled || state.setupNeeded || !goal.trim() || taskLocked} onClick={() => void send()}>{resumePrevious ? '继续原任务' : planFirst && planSupported ? '拟定计划' : '开始执行'} ↗</button>}
               </div>

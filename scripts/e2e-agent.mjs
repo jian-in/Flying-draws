@@ -39,6 +39,8 @@ const provider = createServer(async (req, res) => {
     calls++
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
     if (stage === 'hang') { res.write(': waiting\n\n'); return }
+    // 说到一半就停住，不结束也不报错：插话要能把它打断
+    if (stage === 'stall') { res.write(`data: ${JSON.stringify({ id: 'fd-test', choices: [{ index: 0, delta: { content: '先按原来的想法画一个圆，' }, finish_reason: null }] })}\n\n`); return }
     const send = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'fd-test', choices: [{ index: 0, delta, finish_reason }] })}\n\n`)
     if (['draw', 'read', 'execute'].includes(stage) && calls === 1) {
       const remote = stage === 'read' ? 'canvas_read' : 'canvas_draw'
@@ -270,6 +272,39 @@ try {
   await client.callTool({ name: 'canvas_rename', arguments: { board: 'agent-history-check', new_board: 'default' } })
   assert.equal((await activeItem()).board, 'default')
   console.log('✔ 显式续接保留原task，画板重命名保留任务归属，运行时禁止改名')
+  // 运行中插话：输入框照常能打字，Enter 打断正在输出的回复。内核有 run.steer 就留在同一轮；旧内核停下这一轮再续接原任务
+  stage = 'stall'; calls = 0
+  await goal('画一个圆')
+  await click('开始执行')
+  await until(() => js(`document.querySelector('.fd-agent-draft')?.textContent.includes('先按原来的想法')`), '回复说到一半')
+  const interrupting = (await activeItem()).runs.at(-1)
+  await goal('改成方的')
+  await until(() => js(`[...document.querySelectorAll('.fd-agent-actions button')].map(b=>b.textContent.trim()).join('|')==='停止|插话 ↗'`), '停止和插话按钮')
+  const typingShot = await cdp('Page.captureScreenshot', { format: 'png' })
+  await writeFile(join(output, 'agent-interject-typing.png'), Buffer.from(typingShot.result.data, 'base64'))
+  stage = 'steer'; calls = 0
+  const steerAt = Date.now()
+  for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+  const steered = await until(async () => {
+    const run = (await activeItem()).runs.at(-1)
+    return !(await state()).busy && run.status !== 'running' && (run.id !== interrupting.id || run.status !== 'cancelled') ? run : null
+  }, '插话后完成', 30000)
+  assert.ok(Date.now() - steerAt < 10000, '插话后没有及时打断')
+  const sameRound = steered.id === interrupting.id
+  if (!sameRound) assert.deepEqual([steered.mode, (await activeItem()).runs.at(-2).status], ['resume', 'cancelled'])
+  assert.equal(steered.taskId, interrupting.taskId)
+  assert.ok(['completed', 'unverified'].includes(steered.status), steered.error || steered.status)
+  const steerRequest = requests.find(request => request.stage === 'steer')
+  assert.ok(steerRequest.text.includes('原来的要求：「画一个圆」') && steerRequest.text.includes('改成方的') && steerRequest.images > 0, '打断后的请求应带上原来的要求、新话和当前画面')
+  if (sameRound) assert.ok(steerRequest.text.includes('先按原来的想法画一个圆'), '说到一半的回复应留在对话里')
+  if (sameRound) await until(() => js(`(() => {
+    const parts = [...document.querySelector('.fd-agent-run:last-child').querySelectorAll('.fd-agent-reply, .fd-agent-said')].map(e => e.textContent)
+    return parts.length === 3 && parts[0].includes('先按原来的想法') && parts[1] === '改成方的' && parts[2].includes('工作区核对')
+  })()`), '插话显示在被打断的位置')
+  assert.equal(await js(`document.querySelector('.fd-agent-composer textarea').value`), '', '发出后输入框应清空')
+  const steerShot = await cdp('Page.captureScreenshot', { format: 'png' })
+  await writeFile(join(output, 'agent-interject.png'), Buffer.from(steerShot.result.data, 'base64'))
+  console.log(`✔ 运行中插话能打断正在输出的回复，${sameRound ? '留在同一轮继续' : '旧内核停下这一轮后续接原任务'}`)
   // YOLO：开启后整轮不再出现审批，侧栏显示红色标识；关掉后恢复询问
   await js(`window.flyingdraws.agent.setApprovalMode('full-access')`)
   assert.equal((await state()).approvalMode, 'full-access')
@@ -278,7 +313,7 @@ try {
   await setPlanFirst(false)
   await goal('YOLO 下在画布上新增一个结果节点')
   await click('开始执行')
-  const yoloRun = await finished(resumed.id)
+  const yoloRun = await finished(steered.id)
   assert.ok(['completed', 'unverified'].includes(yoloRun.status), yoloRun.error || yoloRun.status)
   assert.equal(yoloRun.approvals.length, 0, 'YOLO 下不应出现审批')
   await js(`window.flyingdraws.agent.setApprovalMode('auto-safe')`)

@@ -1414,6 +1414,30 @@ test('ACP 图片：只有代理明确声明 promptCapabilities.image === true �
   }
 })
 
+test('ACP 插话：停掉正在跑的这一轮，收尾后带着原来的要求发出下一轮', async t => {
+  const home = await tempDir('fd-acp-interject-')
+  // 插话的提示里带着原要求：END_IT 排在前面，假代理才会按新话走
+  const fake = await scriptedAcp(join(home, 'fake'), {
+    cases: { END_IT: [{ say: '换好了' }], HANG_IT: [{ say: '处理中' }, { hang: true }] }
+  })
+  const service = makeService(join(home, 'app'), process.execPath)
+  t.after(() => service.close().catch(() => undefined))
+  await connectFake(service, fake)
+  await ask(service, 'HANG_IT')
+  await waitFor(() => lastRun(service)?.draft)
+  const hanging = lastRun(service)!.id
+  await service.interject({ board: 'default', goal: 'END_IT 换个做法', capture: emptyCapture() })
+  const redirected = await settle(service)
+  assert.notEqual(redirected.id, hanging)
+  assert.equal(redirected.goal, 'END_IT 换个做法')
+  assert.equal(redirected.status, 'completed')
+  const halted = service.snapshot().items.flatMap(item => item.runs).find(run => run.id === hanging)!
+  assert.equal(halted.status, 'cancelled')
+  assert.match(halted.reply, /处理中/)
+  const prompts = await fake.received('session/prompt')
+  assert.match(JSON.stringify(prompts.at(-1)?.params), /原来的要求：「HANG_IT」/)
+})
+
 test('ACP 收尾：分清 end_turn / cancelled / refusal / max_tokens / max_turn_requests，保留部分回复，没完成的工具不算成功，没有计划正文不给执行', async t => {
   const home = await tempDir('fd-acp-stop-')
   const fake = await scriptedAcp(join(home, 'fake'), {

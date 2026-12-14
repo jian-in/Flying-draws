@@ -268,6 +268,14 @@ export interface AgentRunReview {
   note?: string
   decidedAt: string
 }
+/** 任务进行中用户插进来的一句话（Fuxi 内核支持时留在同一轮里） */
+export interface AgentInterjection {
+  text: string
+  /** 代理听到时回复已有的长度，显示时插在这个位置；还没听到就没有 */
+  at?: number
+  /** 没来得及听到，任务就结束了 */
+  undelivered?: boolean
+}
 export interface AgentRun {
   id: string
   taskId?: string
@@ -286,6 +294,7 @@ export interface AgentRun {
   outcome?: Record<string, unknown>
   tools: AgentTool[]
   approvals: AgentApproval[]
+  interjections?: AgentInterjection[]
   images?: AgentResultImage[]
   annotations?: ImageRegionAnnotation[]
   sourceImageRef?: string
@@ -416,6 +425,8 @@ export interface AgentSubmission {
   /** 任务记录里显示的目标；不给就显示 goal。固定指令（如转成可编辑图）用它显示一句短的。 */
   display?: string
 }
+/** 任务进行中插的话：模式和是否续接由主进程按正在跑的那一轮决定 */
+export type AgentInterjectInput = Pick<AgentSubmission, 'board' | 'goal' | 'capture'>
 export interface AgentDeltaEvent {
   board: string
   itemId: string
@@ -442,6 +453,8 @@ export interface AgentApi {
   deleteTask(id: string): Promise<void>
   submit(input: AgentSubmission): Promise<void>
   execute(text: string): Promise<void>
+  /** 任务进行中插一句话：打断正在做的事，按新要求继续 */
+  interject(input: AgentInterjectInput): Promise<void>
   cancel(): Promise<void>
   /**
    * remember：批准并在本任务内记住这条调用，之后一字不差的同一调用不再询问（由宿主记住，只向代理选「允许一次」）。

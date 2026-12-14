@@ -32,6 +32,7 @@ export interface FuxiEventHost {
   report(error: unknown): void
   enqueueImageSave(run: AgentRun, image: Record<string, unknown>, toolName: string, rawContent?: unknown): void
   autoApproveRemembered(run: AgentRun, approval: AgentApproval, toolId: string): boolean
+  rejectApproval(approval: AgentApproval): void
 }
 
 export function handleFuxiEvent(host: FuxiEventHost, event: HostEvent): void {
@@ -106,6 +107,18 @@ export function handleFuxiEvent(host: FuxiEventHost, event: HostEvent): void {
       run.thinkingDraft = ''
       break
     }
+    case 'steer_accepted': {
+      // 内核已经掐断上一段输出：还没并进正文的草稿和思考先收好，插话排在它们后面
+      host.flushDrafts(run)
+      const said = run.interjections?.find(note => note.at === undefined && !note.undelivered)
+      if (said) said.at = run.reply.length
+      break
+    }
+    case 'steer_rejected': {
+      const said = run.interjections?.find(note => note.at === undefined && !note.undelivered)
+      if (said) said.undelivered = true
+      break
+    }
     case 'plan_prepared': run.plan = String(data.text ?? ''); break
     case 'tool_start': {
       const autoApproved = host.autoApproved.get(String(data.id))
@@ -139,7 +152,9 @@ export function handleFuxiEvent(host: FuxiEventHost, event: HostEvent): void {
       const preview = approvalPreview(name, description)
       const approval: AgentApproval = { requestId: String(data.request_id), name, description, answered: false, ...(preview ? { preview } : {}) }
       run.approvals.push(approval)
-      host.autoApproveRemembered(run, approval, typeof data.id === 'string' ? data.id : '')
+      // 用户插了话而代理还没听到：同一批里后面排着的操作也不再问，按拒绝处理
+      if (run.interjections?.some(note => note.at === undefined && !note.undelivered)) host.rejectApproval(approval)
+      else host.autoApproveRemembered(run, approval, typeof data.id === 'string' ? data.id : '')
       break
     }
     case 'error': run.error = String(data.error ?? '任务执行失败'); break
