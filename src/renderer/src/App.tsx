@@ -28,6 +28,7 @@ import type { OnChange, SceneArgs, Api, HiddenMap, AuthorFilter, SeatEntry, Skel
 import { SAVE_DELAY_MS, elementsVersion, extractPlacedResults, unmaskElements, visibleArea, snapshot, PAPER_COLOR, boardBackground, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, originalImage, userIsBusy, showElements, AGENT_COLOR } from './canvas/scene'
 import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter, reconcileHiddenState, masking } from './canvas/filters'
 import { applyPlan } from './canvas/applyPlan'
+import { backgroundApi } from './canvas/backgroundScene'
 import { renderMathImages } from './canvas/mathImage'
 import { prepareFormulaFiles } from './canvas/mathImageFiles'
 import { resolveProposal } from './canvas/proposal'
@@ -103,6 +104,12 @@ export default function App() {
       if (!live.has(board) && board !== boardInfo.board) draftKeys.current.delete(board)
     }
   }, [boards, boardInfo.board])
+  // 从别的窗口回来时重新列一遍：画板文件可能刚从回收站还原，或在资源管理器里拷了进来
+  useEffect(() => {
+    const refresh = () => void window.flyingdraws.listBoards().then((list) => setBoards(list.boards)).catch(() => undefined)
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [])
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -297,6 +304,10 @@ export default function App() {
   // 画布上现在这份内容属于哪块画板（存盘时带给主进程），以及载入过几次画板（用来认出「存到一半画板换了」）
   const boardIdRef = useRef<string | null>(null)
   const sceneEpoch = useRef(0)
+  // 最近一次交给主进程的画面版本。主进程要换画板时对一下，还有没交出去的笔迹就先不拆画面
+  const handedOver = useRef(-1)
+  // agent 在后台画过、用户还没去看的画板：每块只提示一次
+  const unseenBoards = useRef(new Set<string>())
 
   const applyLoadedScene = useCallback(
     (
@@ -330,6 +341,7 @@ export default function App() {
         : null
       const nextElements = parsed?.elements ?? []
       boardIdRef.current = res.board
+      unseenBoards.current.delete(res.board)
       sceneEpoch.current += 1
       selfTestRef.current?.reset()
       mockExamRef.current?.reset()
@@ -391,6 +403,7 @@ export default function App() {
   )
 
   const saveAttempt = useRef(0)
+  const saveFailures = useRef(0)
   const save = useCallback(async (force = false, replacing = false): Promise<boolean> => {
     if (timer.current) {
       clearTimeout(timer.current)
@@ -423,6 +436,7 @@ export default function App() {
         timer.current = setTimeout(() => void save(false), SAVE_DELAY_MS)
         return false
       }
+      saveFailures.current = 0
       lastSavedVersion.current = elementsVersion(elements)
       lastSavedPrefs.current = scenePrefsKey(appState)
       if (timer.current) return false
@@ -430,7 +444,11 @@ export default function App() {
       return true
     } catch (err) {
       if (epoch !== sceneEpoch.current || attempt !== saveAttempt.current) return false
-      setStatus({ kind: 'error', message: String(err) })
+      // 文件被占用、磁盘满：隔 2、4、8…最多 30 秒自己再存。定时器挂着，关窗口时也会补存一次
+      const wait = Math.min(30_000, 2_000 * 2 ** saveFailures.current)
+      saveFailures.current += 1
+      if (!timer.current) timer.current = setTimeout(() => void save(force, replacing), wait)
+      setStatus({ kind: 'error', label: '没存上，正在重试', message: String(err) })
       return false
     }
   }, [])
@@ -831,19 +849,43 @@ export default function App() {
       try {
         if (!current) throw new Error('canvas is not ready')
         if (method === 'snapshot') {
-          const options = params as { image?: boolean; imageScope?: Parameters<typeof snapshot>[5] } | null
+          const options = params as { image?: boolean; imageScope?: Parameters<typeof snapshot>[5]; settle?: boolean } | null
+          for (const deadline = Date.now() + USER_BUSY_WAIT_MS; options?.settle && userIsBusy(current); await sleep(100)) {
+            if (Date.now() > deadline) throw new Error(`the user is busy drawing on board "${boardIdRef.current}"; wait a moment and try again`)
+          }
           const board = boardIdRef.current
+          handedOver.current = elementsVersion(current.getSceneElementsIncludingDeleted())
           const snap = await snapshot(current, Boolean(options?.image), hiddenStateRef.current, false, undefined, options?.imageScope)
           window.flyingdraws.rpcReply(id, { ...snap, board })
+        } else if (method === 'renderScene') {
+          // 给不在眼前的画板截图
+          const { sceneJson, imageScope } = params as { sceneJson: string; imageScope?: Parameters<typeof snapshot>[5] }
+          const { pngBase64 } = await snapshot(backgroundApi(sceneJson), true, undefined, false, undefined, imageScope)
+          window.flyingdraws.rpcReply(id, { pngBase64 })
+        } else if (method === 'hasFocus') {
+          window.flyingdraws.rpcReply(id, document.hasFocus())
         } else if (method === 'applyPlan') {
-          const { plan, proposalId, agent, seat, color } = params as {
+          const { plan, proposalId, agent, seat, color, background } = params as {
             plan: DrawPlan
             proposalId: string | null
             agent?: string | null
             seat?: boolean
             color?: string | null
+            background?: { board: string; title: string | null; sceneJson: string }
           }
           const agentName = typeof agent === 'string' && agent.trim() ? agent.trim() : null
+          if (background) {
+            const drawn = await applyPlan(
+              backgroundApi(background.sceneJson), plan, proposalId, agentName, Boolean(seat), color ?? null, new Map(), () => 'all', agentName, () => false
+            )
+            window.flyingdraws.rpcReply(id, drawn)
+            // 提议另有「等你回应」的提示
+            if (!proposalId && !unseenBoards.current.has(background.board)) {
+              unseenBoards.current.add(background.board)
+              setToast(`${agentName ?? 'agent'} 在「${background.title ?? background.board}」画了新内容`)
+            }
+            return
+          }
           if (agentName) primaryAgentRef.current = agentName
           const targetBoard = boardIdRef.current
           const targetEpoch = sceneEpoch.current
@@ -867,7 +909,12 @@ export default function App() {
           const { items } = params as { items: MathRenderRequest[] }
           window.flyingdraws.rpcReply(id, await renderMathImages(Array.isArray(items) ? items : []))
         } else if (method === 'loadScene') {
-          const next = params as { board: string; title: string | null; version: number; json: string | null }
+          const next = params as { board: string; title: string | null; version: number; json: string | null; discard?: boolean }
+          // 换画板会拆掉眼前的画面。还有没交出去的笔迹就先不换，主进程补存后会再来（discard：眼前这块刚被删掉，不用管）
+          if (!next.discard && (userIsBusy(current) || elementsVersion(current.getSceneElementsIncludingDeleted()) !== handedOver.current)) {
+            window.flyingdraws.rpcReply(id, { stale: true })
+            return
+          }
           applyLoadedScene(current, next)
           window.flyingdraws.rpcReply(id, { ok: true })
         } else if (method === 'syncBoards') {
@@ -1033,7 +1080,7 @@ export default function App() {
       })
       applyLoadedScene(current, res)
       setConfirmDelete(false)
-      setToast(`已删除画板「${res.deleted ?? target}」`)
+      setToast(`画板「${res.deleted ?? target}」已移到回收站`)
     } finally {
       boardOpLockRef.current = false
       setSwitchingBoard(false)
@@ -1425,7 +1472,7 @@ export default function App() {
         exam={mockExam.view}
         onStartExam={startExam}
       />
-      <div onDropCapture={onCanvasDropCapture} className={`fd-canvas${request || composing || hub.agentWaiting || hub.handoff || hub.inbox > 0 || deferredDraw ? ' fd-has-notice' : ''}`}>
+      <div onDropCapture={onCanvasDropCapture} className={`fd-canvas${request || composing || hub.elsewhere?.length || hub.agentWaiting || hub.handoff || hub.inbox > 0 || deferredDraw ? ' fd-has-notice' : ''}`}>
       <Excalidraw
         excalidrawAPI={setApi}
         initialData={initialData}
@@ -1528,6 +1575,13 @@ export default function App() {
             </div>
           ) : null}
         </Banner>
+      ) : hub.elsewhere?.length ? (
+        <div className="fd-waiting">
+          「{hub.elsewhere[0].title ?? hub.elsewhere[0].board}」里有 agent 等你回应
+          <button type="button" className="fd-waiting-action" disabled={switchingBoard} onClick={() => void handleSwitchBoard(hub.elsewhere![0].board)}>
+            过去看看
+          </button>
+        </div>
       ) : hub.agentWaiting ? (
         <div className="fd-waiting fd-waiting-live">
           agent 正在等你{hub.waitingAgents?.length ? `（${hub.waitingAgents.join('、')}）` : ''}：画好后点右上角「发给 agent」
@@ -1974,7 +2028,7 @@ export default function App() {
       {confirmDelete ? (
         <ConfirmModal
           title="删除画板"
-          message={`确定要删除画板「${boardInfo.title ? `${boardInfo.title} (${boardInfo.board})` : boardInfo.board}」吗？文件会从磁盘移除，无法恢复。`}
+          message={`确定要删除画板「${boardInfo.title ? `${boardInfo.title} (${boardInfo.board})` : boardInfo.board}」吗？文件会移到回收站，删错了可以从那里还原。`}
           confirmLabel="确认删除"
           busyLabel="删除中…"
           onConfirm={handleDeleteBoard}

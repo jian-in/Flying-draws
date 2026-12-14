@@ -564,10 +564,12 @@ try {
   const uiRead = textOf(await call('canvas_read'))
   check(/画板「ui-board」/.test(uiRead) && /（画板是空的）/.test(uiRead), '新建的 ui-board 是空白画板')
 
-  // 用 canvas_read 指定 board 切回 default，确认原先的画还在
+  // 用 canvas_read 指定 board 读 default：原先的画还在，用户眼前的画板不动
   const readDefault = textOf(await call('canvas_read', { board: 'default', image: 'never' }))
-  check(/画板「default」/.test(readDefault) && /「重试三次」/.test(readDefault), '切回 default 后原来的内容完整保留')
+  check(/画板「default」/.test(readDefault) && /「重试三次」/.test(readDefault), '不打开 default 也能读到它原来的内容')
+  check((await user2.js(`document.querySelector('.fd-board-select')?.value`)) === 'ui-board', '读别的画板不切换用户眼前的画板')
 
+  await call('canvas_open', { board: 'default' })
   const listed2 = textOf(await call('canvas_list'))
   check(/login-flow "登录流程"/.test(listed2) && /ui-board/.test(listed2) && /default \[active\]/.test(listed2), 'canvas_list 列出全部三块画板并标明当前激活画板')
 

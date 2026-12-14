@@ -69,6 +69,7 @@ export interface HubState {
   inboxTargets: string[] // 其中指定了席位的那些，是发给谁的（去重）
   handoff: { from: string; to: string | null; note: string } | null // 尚未被接走的最新一棒
   onlineSeats?: OnlineSeat[] // 当前连着画布的在线 agent 席位
+  elsewhere?: { board: string; title: string | null }[] // 别的画板上还有请求等用户回应
 }
 
 // 已经有结果（回应了或取消了）的请求留最近这么多条：agent 可能重复来取同一个结果，

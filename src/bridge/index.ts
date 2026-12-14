@@ -649,7 +649,7 @@ const boardSchema = z
   .string()
   .min(1)
   .optional()
-  .describe('Board id/name, e.g. "login-flow". Default: the active board.')
+  .describe('Board id/name, e.g. "login-flow". Default: the board on the user\'s screen. Any other board is handled in the background.')
 const asSchema = z
   .string()
   .min(1)
@@ -691,7 +691,8 @@ server.registerTool(
     title: 'Open or create a Flying draws canvas board',
     description:
       'Open the local Flying draws drawing canvas window (starting the app if needed) and bring it to the front. ' +
-      'Optionally pass "board" to switch to another board or create a new blank board if it does not exist yet.',
+      'Optionally pass "board" to switch the screen to another board, or create a new blank board if it does not exist yet. ' +
+      'This is the only tool that changes which board the user sees: you can read and draw on other boards without opening them.',
     inputSchema: {
       board: z.string().min(1).optional().describe('Optional board id/name to open or create. Omit to open the current active board.'),
       title: z.string().min(1).optional().describe('Optional human-readable title when creating or naming a board.'),
@@ -756,7 +757,7 @@ server.registerTool(
   {
     title: 'Delete a Flying draws canvas board',
     description:
-      'Delete a board from Flying draws and remove its .excalidraw file. Cannot delete the last remaining board. ' +
+      'Delete a board: its .excalidraw file goes to the system recycle bin, where the user can restore it. Cannot delete the last remaining board. ' +
       'If deleting the active board, Flying draws automatically switches to another board.',
     inputSchema: {
       board: z.string().min(1).optional().describe('Board id to delete. Omit to delete the current active board.')
@@ -1505,6 +1506,7 @@ server.registerTool(
       `Drawn: ${added.nodes} node(s), ${added.edges} arrow(s), ${added.texts} text(s)${added.lines ? `, ${added.lines} line(s)` : ''}${added.images ? `, ${added.images} image(s)` : ''}${added.frames ? `, ${added.frames} frame(s)` : ''}.` +
       (changeParts.length ? ` Changed: ${changeParts.join(', ')}.` : '') +
       ` The canvas is now at version ${res.version}.` +
+      (res.in_background ? ' The user is looking at another board, so their screen did not change. Call canvas_open only if they want to see this one.' : '') +
       (ids ? ` Your new nodes: ${ids}.` : '') +
       (frames ? ` Your new frames: ${frames}.` : '') +
       (images ? ` Your new images: ${images}.` : '') +

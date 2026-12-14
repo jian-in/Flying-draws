@@ -44,9 +44,10 @@ export interface Snapshot {
   view?: { x: number; y: number; w: number; h: number } | null // 用户当前看得见的那块画布
 }
 
-export async function takeSnapshot(boardId: string, withImage: boolean, imageScope?: CanvasReadScope): Promise<Snapshot> {
+/** settle：等用户写完手上这一笔再拍。页面最多等 10 秒，还没写完就报错。 */
+export async function takeSnapshot(boardId: string, withImage: boolean, imageScope?: CanvasReadScope, settle = false): Promise<Snapshot> {
   await windowReady
-  const snap = await rpc<Snapshot>('snapshot', { image: withImage, imageScope })
+  const snap = await rpc<Snapshot>('snapshot', { image: withImage, imageScope, settle }, settle ? 14_000 : undefined)
   if (!snap.board || !sameBoardOnDisk(snap.board, boardId)) throw new Error('画板已切换，快照与目标画板不符')
   return snap
 }

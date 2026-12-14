@@ -7,7 +7,7 @@ import type { DockState } from './dock'
 import { boardFilePath, isValidBoardId, sameBoardOnDisk } from './boards'
 import { BOARDS_DIR, libraryStore, TEST_INSTANCE } from './paths'
 import { ipc, currentBoardId, savedTheme } from './context'
-import { requestBoard, saveCount, getSession, buildHubState, loadInitialBoard, acceptSceneResult, resolveExistingBoardId, listBoards, switchBoard, renameBoard, deleteBoard } from './boardState'
+import { requestBoard, saveCount, pageSwaps, getSession, buildHubState, loadInitialBoard, acceptSceneResult, resolveExistingBoardId, listBoards, switchBoard, renameBoard, deleteBoard } from './boardState'
 import { dock } from './window'
 import { serialized } from './draw'
 
@@ -18,20 +18,22 @@ ipc.handle('board:load', async () => {
 ipc.handle('board:list', async () => ({ current: currentBoardId, boards: await listBoards() }))
 // 页面带上这份内容属于哪块画板：自动保存是延时触发的，可能在 agent 切换、重命名或删除画板之后才到，
 // 只按「当前画板」存的话，上一块画板的内容会盖到新切过去的画板上。
-ipc.handle('board:save', (_e, json: unknown, board?: unknown, replacing?: boolean) =>
-  serialized(async () => {
+ipc.handle('board:save', (_e, json: unknown, board?: unknown, replacing?: boolean) => {
+  const swaps = pageSwaps
+  return serialized(async () => {
     if (typeof json !== 'string') throw new Error('board:save expects a JSON string')
     const rawBoard = typeof board === 'string' && isValidBoardId(board) ? board : currentBoardId
     const boardId = (await resolveExistingBoardId(rawBoard)) ?? rawBoard
     const path = boardFilePath(BOARDS_DIR, boardId)
-    if (boardId !== currentBoardId && !existsSync(path)) {
-      // 那块画板已经被改名或删除：不存，让页面自己决定要不要按新名字重存
+    if (boardId !== currentBoardId && (swaps !== pageSwaps || !existsSync(path))) {
+      // 那块画板已经被改名或删除：不存，让页面自己决定要不要按新名字重存。
+      // 排队时 agent 把画面换走了也不存：换之前已经完整落盘，这份是旧画面，会盖掉之后在后台画上去的
       return { board: boardId, path, saveCount, version: 0, savedAt: new Date().toISOString(), skipped: true }
     }
     const { version: ver } = await acceptSceneResult(json, boardId, replacing)
     return { board: boardId, path, saveCount, version: ver, savedAt: new Date().toISOString(), skipped: false }
   })
-)
+})
 // 以下四个画板操作保留 currentSceneJson 入参以兼容渲染层，但 flushOutgoingScene 在 serialized() 内会优先现取页面快照，
 // 仅在窗口不可用时才回退使用入队前传入的 outgoingSceneJson。
 ipc.handle('board:create', (_e, payload: { name: string; title?: string; currentSceneJson?: string }) =>

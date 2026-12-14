@@ -217,7 +217,13 @@ flowchart TD
    - 渲染器定时自动保存、MCP 并发读取触发的快照落盘、以及多画板切换可能在同一毫秒写同一个 `.excalidraw` 或 `pending.json` 文件。
    - `atomicWriteJson` 在入队瞬间完成 `JSON.stringify` 快照固化（防止异步排队期间内存对象被篡改），按目标路径在 `chains: Map<string, Promise<void>>` 中串行排队，依次写入 `<file>.<pid>.<seq>.tmp` 再执行文件系统级原子 `rename`，杜绝半截 JSON 损坏与并发抢临时文件引发的 `ENOENT`。
 
-3. **渲染沙箱与内置 Fuxi 宿主进程隔离（`agentClient.ts` & `agent.ts`）**
+3. **后台画板与换板前落盘（`draw.ts` 的 `targetBoard` / `readBoard`、`boardState.ts` 的 `switchBoard`、`canvas/backgroundScene.ts`）**
+   - MCP 请求指定的画板不在用户眼前时，主进程直接读它的文件。需要量文字、落点或截图时把场景交给页面，页面用 `backgroundApi()` 在内存里搭一份接口相同的画布，照常走 `applyPlan()` 和 `snapshot()`，画好交回主进程落盘。用户眼前的画面、撤销记录和手上的笔迹都不受影响。
+   - 会让页面换画板的只有 `canvas_open`，以及用户不在画布前（页面没有焦点）时的 `canvas_propose` / `canvas_request`；用户在画布上时，后两者只通过 `HubState.elsewhere` 提示「过去看看」。
+   - 换之前先等用户松笔（最多 10 秒，超时报错并留在原处），再取快照落盘。页面收到 `loadScene` 时如果还有没交出去的改动，就回 `stale`，主进程补存后再来一次：旧画面没有完整落盘就不会被拆掉。换板之前就在排队的自动保存因此都是旧画面，`board:save` 靠 `pageSwaps` 认出来并跳过，免得盖掉之后在后台画上去的内容。
+   - 自动保存失败后隔 2、4、8…最多 30 秒重试，等待期间退出应用也会补存一次。删除画板走 `shell.trashItem()`，文件进系统回收站。
+
+4. **渲染沙箱与内置 Fuxi 宿主进程隔离（`agentClient.ts` & `agent.ts`）**
    - **最小权限渲染沙箱**：`BrowserWindow` 强制开启 `contextIsolation: true` 与 `sandbox: true`，`src/preload/index.ts` 仅映射类型受控的画板与任务业务方法，渲染层无任何 Node.js、任意文件读写或 Shell 执行权限；外部链接统一由 `setWindowOpenHandler` 拦截。
    - **NDJSON 宿主生命周期与双通道控制**：内置 Fuxi 内核以独立无界面子进程（`fuxi --host --host-data ~/.flyingdraws/agent`）运行，`stderr` 流实时排空不落盘以防日志泄露环境凭据，`stdout` 实施单行 `10 MiB` 熔断上限。任务执行请求采用 `accepted + done` 双阶段异步结算，而任务取消（`cancel`）与高风险工具逐次审批（`approve`）走独立 JSON-RPC 请求序号直达内核，执行阻塞期仍可毫秒级中断。
    - **运行中插话（`interject`）**：任务进行中可以直接发一句新话打断它。内核在 `initialize` 里声明 `capabilities.steer` 时走 `run.steer`，留在同一轮：正在输出的回复立刻停下，已经说出的文字保留在对话里；已经在跑的工具等它跑完，不会腰斩；等着审批的和同一批里还没开始的操作直接跳过，不算用户拒绝，之后需要时会重新询问。没有这项能力的旧内核先停下这一轮，收尾落盘后再用 `run.resume` 续接原任务。两种走法都会把原来的要求一并告诉模型；等待收尾时用户又点了停止，这句话就不再发出。

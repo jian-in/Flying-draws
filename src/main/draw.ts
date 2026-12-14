@@ -7,9 +7,10 @@ import { resolveImageOps, type MathRenderRequest, type MathRenderResult } from '
 import type { DiffElement } from './diff'
 import { SEAT_COLORS, nextSeatColor } from './seats'
 import { validateBoardId } from './boards'
+import type { CanvasReadScope } from '../shared/canvasReadScope'
 import { agent, win, currentBoardId, windowReady } from './context'
-import { rpc, takeSnapshot } from './rpc'
-import { HISTORY_LIMIT, seatRegistry, getSession, syncBoardSeats, acceptSceneResult, resolveExistingBoardId, switchBoard } from './boardState'
+import { rpc, takeSnapshot, type Snapshot } from './rpc'
+import { HISTORY_LIMIT, seatRegistry, getSession, syncBoardSeats, acceptSceneResult, loadBoard, resolveExistingBoardId, type ScenePayload } from './boardState'
 import { bringToFront } from './window'
 
 // ---------- 给 agent 的响应 ----------
@@ -67,19 +68,38 @@ export function serialized<T>(fn: () => Promise<T>, signal?: AbortSignal): Promi
 
 export const newElementId = (): string => `sl_${randomBytes(8).toString('hex')}`
 
-// 请求指定了 board 且不是当前画板时，先切换过去（要求已存在）
-export async function ensureBoard(rawBoard: unknown, signal?: AbortSignal): Promise<string> {
+// 请求指定的画板（要求已存在），没指定就是用户眼前那块。只认是哪一块，不切换画面：用户可能正在上面写字
+export async function targetBoard(rawBoard: unknown, signal?: AbortSignal): Promise<string> {
   throwIfAborted(signal)
   if (typeof rawBoard !== 'string' || !rawBoard.trim()) return currentBoardId
   const parsed = validateBoardId(rawBoard)
-  const targetId = (await resolveExistingBoardId(parsed)) ?? parsed
-  if (targetId === currentBoardId) return currentBoardId
-  throwIfAborted(signal)
-  if (!win || win.isDestroyed()) bringToFront()
-  await windowReady
-  throwIfAborted(signal)
-  await switchBoard(targetId, { requireExisting: true, updateRenderer: true })
-  return currentBoardId
+  const found = await resolveExistingBoardId(parsed)
+  if (!found) throw new Error(`Board "${parsed}" does not exist. Call canvas_open with board "${parsed}" to create it first.`)
+  return found
+}
+
+/**
+ * 一块画板现在的内容。用户眼前那块问页面要（可能还有没落盘的笔迹）；
+ * 别的画板切走时已经完整落盘，直接读文件，要截图时让页面在后台画一张。
+ * 要在 serialized() 里面调用。
+ */
+export async function readBoard(
+  boardId: string,
+  withImage: boolean,
+  imageScope?: CanvasReadScope
+): Promise<{ version: number; scene: ScenePayload } & Pick<Snapshot, 'sceneJson' | 'pngBase64' | 'view'>> {
+  if (boardId === currentBoardId) {
+    const { sceneJson, pngBase64, view } = await takeSnapshot(boardId, withImage, imageScope)
+    return { ...(await acceptSceneResult(sceneJson, boardId)), sceneJson, pngBase64, view }
+  }
+  const { json: sceneJson, version } = await loadBoard(boardId)
+  if (!sceneJson) throw new Error(`Board "${boardId}" has no file on disk.`)
+  let pngBase64: string | null = null
+  if (withImage) {
+    await windowReady
+    ;({ pngBase64 } = await rpc<Pick<Snapshot, 'pngBase64'>>('renderScene', { sceneJson, imageScope }, 20_000))
+  }
+  return { version, scene: JSON.parse(sceneJson) as ScenePayload, sceneJson, pngBase64, view: null }
 }
 
 export const viewerOf = (body: Record<string, unknown>): string | null =>
@@ -113,14 +133,17 @@ export async function drawOps(
   proposalId: string | null,
   signal?: AbortSignal
 ): Promise<{ ok: boolean; result: Record<string, unknown>; sceneJson?: string; elements?: DiffElement[]; pending?: PendingChanges | null; boardId: string }> {
-  throwIfAborted(signal)
-  const boardId = await ensureBoard(body.board, signal)
+  const boardId = await targetBoard(body.board, signal)
+  const onScreen = boardId === currentBoardId
+  // 落点要靠页面量文字；窗口最小化时，只有动用户眼前这块才把它叫回来
+  if (!win || win.isDestroyed() || (win.isMinimized() && onScreen)) bringToFront()
+  await windowReady
   throwIfAborted(signal)
   const session = getSession(boardId)
-  // 先拿页面上的最新状态，版本号以它为准（用户刚画的几笔可能还没落盘）
-  const snap = await takeSnapshot(boardId, false)
+  // 先拿最新状态，版本号以它为准（用户刚画的几笔可能还没落盘）
+  const snap = await readBoard(boardId, false)
   throwIfAborted(signal)
-  const { version: ver, scene: parsedSnap } = await acceptSceneResult(snap.sceneJson, boardId)
+  const { version: ver, scene: parsedSnap } = snap
   const elements = (parsedSnap.elements ?? []) as VersionedElement[]
   const files = (parsedSnap.files ?? null) as Record<string, SceneFile> | null
   const actor = resolveActor(boardId, body, elements)
@@ -294,7 +317,11 @@ export async function drawOps(
   throwIfAborted(signal)
   const applied = await rpc<{ sceneJson: string }>(
     'applyPlan',
-    { plan, proposalId, agent: actor.agent, seat: actor.seat, color: actor.color },
+    {
+      plan, proposalId, agent: actor.agent, seat: actor.seat, color: actor.color,
+      // 不在用户眼前的画板：页面在内存里画好交回来，画面不动
+      ...(onScreen ? {} : { background: { board: boardId, title: session.title, sceneJson: snap.sceneJson } })
+    },
     14_000
   )
   const { version: newVer, scene: parsedAfter } = await acceptSceneResult(applied.sceneJson, boardId)
@@ -366,6 +393,7 @@ export async function drawOps(
       ...(newImages.length ? { new_images: newImages } : {}),
       ...(moved.length ? { moved } : {}),
       ...(proposedMoves.length ? { proposed_moves: proposedMoves } : {}),
+      ...(onScreen ? {} : { in_background: true }),
       ...describe({ elements: afterElements, files: afterFiles }, newVer, { format: 'summary', image: 'never' }, null, boardId, viewer, after)
     }
   }

@@ -7,10 +7,27 @@ import { resolveRouteRenameTitle, validateBoardId } from './boards'
 import { throwIfAborted } from './ops'
 import { WAIT_MAX_S, WAIT_DEFAULT_S, HOME } from './paths'
 import { win, currentBoardId, windowReady } from './context'
-import { takeSnapshot } from './rpc'
-import { seatRegistry, requestBoard, getSession, buildHubState, acceptSceneResult, resolveExistingBoardId, listBoards, switchBoard, renameBoard, deleteBoard } from './boardState'
+import { rpc } from './rpc'
+import { seatRegistry, requestBoard, getSession, buildHubState, resolveExistingBoardId, listBoards, switchBoard, renameBoard, deleteBoard } from './boardState'
 import { bringToFront } from './window'
-import { describe, imageMode, serialized, ensureBoard, actorOf, resolveActor, drawOps, touchSeat } from './draw'
+import { describe, imageMode, serialized, targetBoard, readBoard, actorOf, resolveActor, drawOps, touchSeat } from './draw'
+
+/**
+ * 请用户表态时，把那块画板摆到眼前。用户正在画布上忙别的就不抢画面，页面会提示哪块画板在等他，点一下过去。
+ * 没换成也不影响已经发出的请求，提示一直都在。
+ */
+async function showToUser(boardId: string): Promise<void> {
+  if (boardId !== currentBoardId) {
+    try {
+      if (!win || win.isDestroyed()) bringToFront()
+      await windowReady
+      if (!(await rpc<boolean>('hasFocus'))) await switchBoard(boardId, { requireExisting: true, updateRenderer: true })
+    } catch (err) {
+      console.error('[flyingdraws] could not show the board that needs an answer:', err)
+    }
+  }
+  bringToFront()
+}
 
 export const routes = {
   '/seat': async (body: Record<string, unknown>) => {
@@ -114,22 +131,16 @@ export const routes = {
       if (!win || win.isDestroyed()) {
         bringToFront()
       }
-      const boardId =
-        typeof body.board === 'string' && body.board.trim()
-          ? await ensureBoard(body.board, ctx?.signal)
-          : currentBoardId
-      throwIfAborted(ctx?.signal)
+      const boardId = await targetBoard(body.board, ctx?.signal)
       // 先不要图，算完语义发现需要时再要，省一次导出；全程处于 serialized() 内避免并发切画板串写
       const imageScope = read.frame || read.region ? { frame: read.frame, region: read.region } : undefined
-      let snap = await takeSnapshot(boardId, image === 'always', imageScope)
+      let snap = await readBoard(boardId, image === 'always', imageScope)
       throwIfAborted(ctx?.signal)
-      let accepted = await acceptSceneResult(snap.sceneJson, boardId)
-      let res = describe(accepted.scene, accepted.version, opts, snap.pngBase64, boardId, viewer)
+      let res = describe(snap.scene, snap.version, opts, snap.pngBase64, boardId, viewer)
       if (image === 'auto' && res.needs_image && !snap.pngBase64) {
-        snap = await takeSnapshot(boardId, true, imageScope)
+        snap = await readBoard(boardId, true, imageScope)
         throwIfAborted(ctx?.signal)
-        accepted = await acceptSceneResult(snap.sceneJson, boardId)
-        res = describe(accepted.scene, accepted.version, opts, snap.pngBase64, boardId, viewer)
+        res = describe(snap.scene, snap.version, opts, snap.pngBase64, boardId, viewer)
       }
       throwIfAborted(ctx?.signal)
       const hub = getSession(boardId).hub
@@ -144,8 +155,6 @@ export const routes = {
   '/draw': (body: Record<string, unknown>, ctx?: { signal: AbortSignal }) => {
     touchSeat(body)
     return serialized(async () => {
-      throwIfAborted(ctx?.signal)
-      if (!win || win.isDestroyed() || win.isMinimized()) bringToFront()
       const res = await drawOps(body, null, ctx?.signal)
       return res.ok ? { status: 'drawn', ...res.result } : res.result
     }, ctx?.signal)
@@ -158,7 +167,6 @@ export const routes = {
       throwIfAborted(ctx?.signal)
       const question = String(body.question ?? '').trim()
       if (!question) throw new Error('question is required')
-      if (!win || win.isDestroyed() || win.isMinimized()) bringToFront()
       const proposalId = `prop_${randomBytes(6).toString('hex')}`
       const res = await drawOps(body, proposalId, ctx?.signal)
       if (!res.ok) return res.result
@@ -167,7 +175,7 @@ export const routes = {
       const baseline = captureBaseline((res.elements ?? ((JSON.parse(res.sceneJson ?? '{}').elements ?? []) as DiffElement[])), proposalId)
       const req = getSession(res.boardId).hub.create(question, proposalId, baseline, res.pending ?? null)
       requestBoard.set(req.id, res.boardId)
-      bringToFront()
+      await showToUser(res.boardId)
       return { status: 'proposed', request_id: req.id, ...res.result }
     }, ctx?.signal)
   },
@@ -178,11 +186,10 @@ export const routes = {
       throwIfAborted(ctx?.signal)
       const prompt = String(body.prompt ?? '').trim()
       if (!prompt) throw new Error('prompt is required')
-      const boardId = await ensureBoard(body.board, ctx?.signal)
-      throwIfAborted(ctx?.signal)
+      const boardId = await targetBoard(body.board, ctx?.signal)
       const req = getSession(boardId).hub.create(prompt)
       requestBoard.set(req.id, boardId)
-      bringToFront()
+      await showToUser(boardId)
       return { request_id: req.id, board: boardId, status: 'waiting' }
     }, ctx?.signal)
   },
@@ -193,12 +200,11 @@ export const routes = {
       throwIfAborted(ctx?.signal)
       const note = String(body.note ?? '').trim()
       if (!note) throw new Error('note is required')
-      if (!win || win.isDestroyed() || win.isMinimized()) bringToFront()
-      const boardId = await ensureBoard(body.board, ctx?.signal)
+      const boardId = await targetBoard(body.board, ctx?.signal)
+      if (!win || win.isDestroyed() || (win.isMinimized() && boardId === currentBoardId)) bringToFront()
+      const snap = await readBoard(boardId, true)
       throwIfAborted(ctx?.signal)
-      const snap = await takeSnapshot(boardId, true)
-      throwIfAborted(ctx?.signal)
-      const { version: ver, scene } = await acceptSceneResult(snap.sceneJson, boardId)
+      const { version: ver, scene } = snap
       const elements = (scene.elements ?? []) as SceneElement[]
       const actor = resolveActor(boardId, body, elements)
       const from = actor.agent || 'agent'

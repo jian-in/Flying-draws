@@ -1,10 +1,10 @@
 // 画板恢复、异步导入和学习进度。只使用临时画板、模拟 ACP 和本地 MCP。
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { launchElectron, connectCdpPage, createMcpClient } from './lib/e2e-harness.mjs'
+import { launchElectron, connectCdpPage, createMcpClient, delay } from './lib/e2e-harness.mjs'
 import { createMockAcpShims } from './lib/mock-acp-cli.mjs'
 
 const home = mkdtempSync(join(tmpdir(), 'fd-regressions-'))
@@ -29,6 +29,7 @@ try {
   const call = async (method, args) => {
     const res = await mcp.call(method, args)
     assert.ok(!res.isError, mcp.textOf(res).slice(0, 300))
+    return res
   }
   const open = board => call('canvas_open', { board, background: true })
   const checkOriginal = () => assert.equal(readFileSync(file('default'), 'utf8'), bad)
@@ -81,6 +82,71 @@ try {
   assert.equal(disk('A').elements.filter(e => e.type === 'image').length, 3)
   assert.equal(disk('B').elements.length, 0)
   console.log('PASS PDF 切板后保留裁图并放回原板')
+
+  // 用真的鼠标事件写一笔，写到一半时让 agent 去碰别的画板
+  const strokes = () => disk('写字').elements.filter(e => e.type === 'freedraw')
+  const mouse = (type, x, y) => page.cdp('Input.dispatchMouseEvent', {
+    type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 })
+  const write = async (y, midway) => {
+    await js("window.__flyingdrawsApi.setActiveTool({ type: 'freedraw' })")
+    await mouse('mousePressed', 500, y)
+    for (let i = 1; i <= 40; i++) {
+      await mouse('mouseMoved', 500 + i * 8, y + (i % 6) * 3)
+      if (i === 20) await midway?.()
+    }
+    await mouse('mouseReleased', 821, y)
+  }
+  await open('写字')
+  await write(300)
+  await until(() => strokes().length === 1, '没人打扰时的一笔')
+  const whole = strokes()[0].points.length
+  await write(420, async () => {
+    await call('canvas_draw', { board: 'B', as: '后台', ops: [{ op: 'add_node', id: 'n', label: '后台画的' }] })
+    const read = await call('canvas_read', { board: 'B', image: 'always' })
+    assert.match(mcp.textOf(read), /「后台画的」/)
+    assert.ok(read.content.some(c => c.type === 'image'))
+  })
+  await until(() => strokes().length === 2, '写到一半有人读写别的画板')
+  assert.equal(strokes()[1].points.length, whole)
+  assert.equal(await board(), '写字')
+  assert.ok(disk('B').elements.some(e => e.text === '后台画的'))
+  assert.equal(await js("document.querySelector('.fd-toast')?.innerText"), '后台 在「B」画了新内容')
+  let opening
+  await write(540, async () => { opening = open('B'); await delay(300) })
+  await opening
+  assert.equal(await board(), 'B')
+  assert.equal(strokes()[2]?.points.length, whole)
+  assert.ok(await js("window.__flyingdrawsApi.getSceneElements().some(e => e.text === '后台画的')"))
+  console.log('PASS 写字时 agent 读写别的画板不切走画面，要打开别的画板也等松笔，笔迹都完整')
+
+  // 用户正在画布上：别的画板要他表态时只提示；不在画布前：照旧切过去
+  const focused = yes => js(`void (document.hasFocus = () => ${yes})`)
+  await open('写字')
+  await focused(true)
+  await call('canvas_propose', { board: 'B', question: '这样行吗', ops: [{ op: 'add_node', id: 'p', label: '提议的' }] })
+  assert.equal(await board(), '写字')
+  await click('过去看看')
+  await click('对，就这样')
+  await until(() => disk('B').elements.some(e => e.text === '提议的' && e.customData.flyingdraws.layer === 'final'), '过去接受提议')
+  await focused(false)
+  await open('写字')
+  await call('canvas_request', { board: 'B', prompt: '画一下' })
+  assert.equal(await board(), 'B')
+  await click('不画了')
+  console.log('PASS 别的画板等用户回应：在画布上时给提示，不在时切过去')
+
+  // 存盘失败（拿同名文件夹占住位置）后不用再动笔，占用解除就自己补上
+  await open('写字')
+  rmSync(file('写字'))
+  mkdirSync(file('写字'))
+  await write(660)
+  await until(() => js("document.querySelector('.fd-save-error')?.innerText === '没存上，正在重试'"), '提示没存上')
+  rmdirSync(file('写字'))
+  await until(() => existsSync(file('写字')) && strokes().length === 4, '自己补存')
+  await until(() => js('!!document.querySelector(".fd-save-ok")'), '恢复已保存')
+  await open('A')
+  await call('canvas_delete', { board: '写字' })
+  console.log('PASS 存盘失败后自己重试，笔迹没有丢')
 
   await click('内置 Agent')
   await until(() => js('!!document.querySelector(".fd-engine-switch")'), '代理面板')

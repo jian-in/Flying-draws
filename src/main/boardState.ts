@@ -1,4 +1,5 @@
 // 多画板会话状态、画板读写、切换/重命名/删除，以及待确认请求的存盘恢复。
+import { shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { readdir, readFile, rename, unlink } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
@@ -9,7 +10,7 @@ import { nextSeatColor, SeatRegistry } from './seats'
 import { atomicWriteJson } from './atomicWrite'
 import { BoardMetaCache } from './boardMetaCache'
 import { BOARD_EXT, DEFAULT_BOARD_ID, boardFilePath, boardSceneMeta, caseOnlyRenameFile, emptyBoardScene, isValidBoardId, matchExistingBoardId, normalizeBoardId, normalizeBoardTitle, pickFallbackBoard, resolveBoardRenameTitle, retryOnBusy, sameBoardOnDisk, switchBoardWithRollback, updateBoardSceneTitle, validateBoardId, type BoardMeta } from './boards'
-import { BOARDS_DIR, legacyM0Path, pendingPath, statePath } from './paths'
+import { BOARDS_DIR, legacyM0Path, pendingPath, statePath, TEST_INSTANCE } from './paths'
 import { patchAppStateFile } from './appStateFile'
 import { scenePrefsKey } from '../shared/scenePrefs'
 import { hasExactBackground } from '../shared/paper'
@@ -44,6 +45,8 @@ export const sessions = new Map<string, BoardSession>()
 export const seatRegistry = new SeatRegistry()
 export const requestBoard = new Map<string, string>() // request_id → boardId
 export let saveCount = 0
+/** 主进程让页面换过几次画板。换之前已经确认旧画面全部落盘，所以换之前就在排队的自动保存都是旧的 */
+export let pageSwaps = 0
 const boardMetaCache = new BoardMetaCache()
 
 export function persistCurrentBoard(): void {
@@ -71,7 +74,7 @@ export function getSession(id: string): BoardSession {
       drawnAgents: new Set()
     }
     hub.onChange(() => {
-      if (session.id === currentBoardId) pushHubState()
+      pushHubState()
       persistPending()
     })
     hub.onEvict((requestId) => requestBoard.delete(requestId))
@@ -107,6 +110,10 @@ export function buildHubState(boardId = currentBoardId): HubState {
   const base = session.hub.state()
   return {
     ...base,
+    // 别的画板上等用户表态的请求：眼前这块画板上没有横幅，页面靠它提示去哪里看
+    elsewhere: [...sessions.values()]
+      .filter((s) => s !== session && s.hub.waiting().length)
+      .map((s) => ({ board: s.id, title: s.title })),
     onlineSeats: seatRegistry.list({
       boardSeats: session.seats,
       drawnNames: session.drawnAgents,
@@ -312,11 +319,12 @@ export async function listBoards(): Promise<BoardInfo[]> {
 
 export async function flushOutgoingScene(
   boardId: string,
-  opts: { outgoingSceneJson?: string; updateRenderer?: boolean }
+  opts: { outgoingSceneJson?: string; updateRenderer?: boolean },
+  settle = false
 ): Promise<void> {
   // 在 serialized() 内向活着的页面现取快照，避免页面入队前拍的 outgoingSceneJson 盖掉刚完成的 agent 绘制结果
   if (win && !win.isDestroyed()) {
-    const snap = await takeSnapshot(boardId, false)
+    const snap = await takeSnapshot(boardId, false, undefined, settle)
     await acceptScene(snap.sceneJson, boardId)
     return
   }
@@ -356,7 +364,8 @@ export async function switchBoard(
 
   const prevBoardId = currentBoardId
   const switching = targetId !== prevBoardId
-  if (switching) await flushOutgoingScene(prevBoardId, opts)
+  // agent 要换画板时先等用户写完手上这一笔；用户自己切的不用等
+  if (switching) await flushOutgoingScene(prevBoardId, opts, opts.updateRenderer)
 
   const hadSession = sessions.has(targetId)
   let prevTargetJson: string | null = null
@@ -384,9 +393,15 @@ export async function switchBoard(
       opts.updateRenderer && switching && win && !win.isDestroyed()
         ? async (l) => {
             await windowReady
-            if (win && !win.isDestroyed()) {
-              await rpc('loadScene', { board: targetId, title: l.title, version: l.version, json: l.json })
+            const deadline = Date.now() + 12_000
+            while (win && !win.isDestroyed()) {
+              const { stale } = await rpc<{ stale?: boolean }>('loadScene', { board: targetId, title: l.title, version: l.version, json: l.json })
+              if (!stale) break
+              // 读文件这会儿用户又动了笔：补存好再换，旧画面没落盘就不拆
+              if (Date.now() > deadline) throw new Error(`The user is busy drawing on board "${prevBoardId}". Try again in a moment.`)
+              await flushOutgoingScene(prevBoardId, opts, true)
             }
+            pageSwaps += 1
           }
         : undefined,
     rollbackState: () => {
@@ -578,7 +593,12 @@ export async function deleteBoard(
   }
 
   const targetPath = boardFilePath(BOARDS_DIR, targetId)
-  if (existsSync(targetPath)) await unlink(targetPath)
+  // 放进系统回收站，删错了还能还原；隔离的测试实例不往用户的回收站里扔东西，直接删
+  if (existsSync(targetPath)) {
+    await (TEST_INSTANCE ? unlink(targetPath) : shell.trashItem(targetPath)).catch((err) => {
+      throw new Error(`没能移到回收站，画板「${targetId}」没有删除：${err instanceof Error ? err.message : String(err)}`)
+    })
+  }
   await agent.deleteBoard(targetId)
 
   const oldSession = sessions.get(targetId)
@@ -605,7 +625,7 @@ export async function deleteBoard(
     await windowReady
     if (win && !win.isDestroyed()) {
       if (deletedActive) {
-        await rpc('loadScene', { board: loaded.board, title: loaded.title, version: loaded.version, json: loaded.json })
+        await rpc('loadScene', { board: loaded.board, title: loaded.title, version: loaded.version, json: loaded.json, discard: true })
       } else {
         await rpc('syncBoards', { board: loaded.board, title: loaded.title, version: loaded.version, boards, hubState })
       }

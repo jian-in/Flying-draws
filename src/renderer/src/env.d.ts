@@ -18,6 +18,7 @@ declare global {
     inboxTargets?: string[]
     handoff?: { from: string; to: string | null; note: string } | null
     onlineSeats?: OnlineSeat[]
+    elsewhere?: { board: string; title: string | null }[]
   }
 
   interface DockState {

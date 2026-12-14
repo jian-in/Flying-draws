@@ -7,7 +7,7 @@ export type SaveStatus =
   | { kind: 'saving' }
   | { kind: 'idle' }
   | { kind: 'saved'; path: string; version: number; savedAt: string }
-  | { kind: 'error'; message: string }
+  | { kind: 'error'; message: string; label?: string } // label 是给人看的一句话，message 是原始报错
 
 export type MenuItem = {
   label: string
@@ -286,7 +286,7 @@ export function StatusText({ status }: { status: SaveStatus }) {
     case 'error':
       return (
         <span className="fd-save fd-save-error" title={status.message}>
-          出错了：{status.message}
+          {status.label ?? `出错了：${status.message}`}
         </span>
       )
   }
