@@ -1347,7 +1347,7 @@ export function AgentPanel({
               }} rows={3} />
               <div className="fd-agent-actions">
                 {resumePrevious ? <span className="fd-agent-small">沿用原任务的目标与预算</span> : <label className="fd-agent-check" title={planSupported ? undefined : `${acpBrand} 没有提供规划模式，只能直接执行`}><input type="checkbox" checked={planFirst && planSupported} disabled={disabled || !planSupported} onChange={e => setPlanFirst(e.target.checked)} />先拟计划</label>}
-                {state.busy ? <button key="stop" className="fd-agent-stop" disabled={working} onClick={() => { queue.notifyUserCancel(); void act(() => api.cancel()) }}>停止</button>
+                {state.busy ? <button key="stop" className="fd-agent-stop" onClick={() => { queue.notifyUserCancel(); void act(() => api.cancel()) }}>停止</button>
                   : last?.status === 'planned' ? <button key="execute" className="fd-agent-primary" disabled={disabled || taskLocked} onClick={() => void execute()}>确认并执行 ↗</button>
                     : <button key="send" className="fd-agent-primary" disabled={disabled || state.setupNeeded || !goal.trim() || taskLocked} onClick={() => void send()}>{resumePrevious ? '继续原任务' : planFirst && planSupported ? '拟定计划' : '开始执行'} ↗</button>}
               </div>

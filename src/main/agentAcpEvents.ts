@@ -47,6 +47,17 @@ export interface AcpEventHost {
   enqueueImageSave(run: AgentRun, image: Record<string, unknown>, toolName: string, rawContent?: unknown): void
 }
 
+// 代理在工具调用前后说的话是两段，协议里没有分段标记。记下上次写正文时已有几个工具，多了就另起一段，
+// 不然后一段的标题、列表会接在前一段末尾，Markdown 认不出来
+const toolsAtLastText = new WeakMap<AgentRun, number>()
+
+function appendDraft(run: AgentRun, text: string): void {
+  const before = toolsAtLastText.get(run)
+  const split = before !== undefined && run.tools.length > before && run.draft.trim() && text.trim()
+  run.draft = split ? `${run.draft.trimEnd()}\n\n${text.replace(/^[\r\n]+/, '')}` : run.draft + text
+  if (text.trim()) toolsAtLastText.set(run, run.tools.length)
+}
+
 export function handleAcpUpdate(host: AcpEventHost, payload: AcpSessionUpdate): void {
   if (host.sessionId && payload.sessionId && payload.sessionId !== host.sessionId) return
   const update = payload.update
@@ -102,7 +113,7 @@ export function handleAcpUpdate(host: AcpEventHost, payload: AcpSessionUpdate): 
     case 'agent_message_chunk': {
       const text = extractAcpText(update.content)
       if (text) {
-        run.draft += text
+        appendDraft(run, text)
         host.streamDelta(run, { draft: true })
       }
       break

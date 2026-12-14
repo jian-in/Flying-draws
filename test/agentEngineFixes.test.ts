@@ -198,6 +198,33 @@ test('E2-01: Fuxi submit / execute 发送前失败回滚临时 run 与空 item�
   assert.equal(service.snapshot().items[0].runs.length, 2)
   assert.equal(service.snapshot().items[0].runs[1].mode, 'execute')
   assert.equal(service.snapshot().items[0].runs[1].status, 'running')
+  assert.equal(service.snapshot().items[0].runs[0].status, 'completed', '已经开始执行的计划不再等确认')
+})
+
+test('Fuxi 准备期间点停止：不发 run.start，也不给内核发一条停不住的 run.cancel；发出去以后的停止照常转给内核', async t => {
+  const home = await makeTempHome(t, 'fd-fuxi-stop-early-')
+  const sent: string[] = []
+  const { service, live } = makeFakeFuxiService(t, home, async method => {
+    sent.push(method)
+    if (method === 'workspace.open') return { session_id: 's1', provider: 'p', model: 'm', setup_needed: false, vision: false, choices: [] }
+    return {}
+  })
+  const submit = () => service.submit({ board: 'default', goal: '改文件', mode: 'direct', capture: { sceneJson: '{"elements":[]}', selectedIds: [], pngBase64: null } })
+  const inner = live as unknown as { beginBaseline(run: unknown, cwd: string): Promise<void> }
+  const original = inner.beginBaseline.bind(service)
+  inner.beginBaseline = async (run, cwd) => {
+    await service.cancel()
+    await original(run, cwd)
+  }
+  await submit()
+  assert.equal(service.snapshot().items[0].runs[0].status, 'cancelled')
+  assert.equal(service.snapshot().busy, false)
+  assert.equal(sent.some(method => method.startsWith('run.')), false)
+
+  inner.beginBaseline = original
+  await submit()
+  await service.cancel()
+  assert.deepEqual(sent.filter(method => method.startsWith('run.')), ['run.start', 'run.cancel'])
 })
 
 test('E2-02: Fuxi run_finished（cancelled / failed）保留已流式输出的 draft 到 reply', async t => {

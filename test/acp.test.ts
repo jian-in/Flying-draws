@@ -1931,3 +1931,87 @@ test('submitPrepared 回归：空白或超长 goal 在创建工作项前被拒�
   const r2 = await settle(service)
   assert.equal(r2.status, 'completed')
 })
+
+/** 把「拍工作区快照」停在半路，模拟大项目里准备要好几秒；返回放行函数 */
+function holdBaseline(service: AgentService): { reached: Promise<void>; release: () => void } {
+  const inner = service as unknown as { beginBaseline(run: unknown, cwd: string): Promise<void> }
+  const original = inner.beginBaseline.bind(service)
+  let release!: () => void
+  let arrive!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const reached = new Promise<void>(resolve => { arrive = resolve })
+  inner.beginBaseline = async (run, cwd) => {
+    inner.beginBaseline = original
+    arrive()
+    await gate
+    await original(run, cwd)
+  }
+  return { reached, release }
+}
+
+test('ACP 准备期间点停止：这一轮不再发给代理；确认执行时则撤掉这一轮、计划留着还能执行', async t => {
+  const home = await tempDir('fd-acp-stop-early-')
+  const fake = await scriptedAcp(join(home, 'fake'), { modes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] })
+  const service = makeService(join(home, 'app'), process.execPath)
+  t.after(() => service.close().catch(() => undefined))
+  await connectFake(service, fake)
+
+  const held = holdBaseline(service)
+  const sending = ask(service, '改个文件')
+  await held.reached
+  await service.cancel()
+  assert.equal(service.snapshot().busy, true, '快照还没拍完，先不放开任务')
+  held.release()
+  await sending
+  assert.equal(lastRun(service)?.status, 'cancelled')
+  assert.ok(lastRun(service)?.endedAt)
+  assert.equal(service.snapshot().busy, false)
+  assert.equal((await fake.received('session/prompt')).length, 0, '停掉的这一轮没有发出去')
+
+  // 停止只管那一轮：下一轮照常发送
+  await ask(service, '拟个计划', 'plan')
+  assert.equal((await settle(service)).status, 'planned')
+  const heldAgain = holdBaseline(service)
+  const executing = service.execute('')
+  await heldAgain.reached
+  await service.cancel()
+  heldAgain.release()
+  await executing
+  assert.equal(lastRun(service)?.status, 'planned', '没发出去：计划照样等着确认')
+  assert.equal(service.snapshot().busy, false)
+  assert.equal((await fake.received('session/prompt')).length, 1)
+
+  await service.execute('')
+  const executed = await settle(service)
+  assert.equal(executed.mode, 'execute')
+  assert.equal(executed.status, 'completed')
+  const runs = service.snapshot().items[0].runs
+  assert.equal(runs.at(-2)?.mode, 'plan')
+  assert.equal(runs.at(-2)?.status, 'completed', '已经执行的计划不再显示「等你确认」')
+
+  await ask(service, '再拟一份', 'plan')
+  assert.equal((await settle(service)).status, 'planned')
+  await ask(service, '先做别的')
+  await settle(service)
+  const skipped = service.snapshot().items[0].runs.at(-2)
+  assert.equal(skipped?.status, 'interrupted', '改发新任务后，旧计划不再等确认')
+  assert.match(skipped?.error ?? '', /没有执行/)
+})
+
+test('ACP 回复：工具调用前后的文字各成一段，同一段里的碎片照原样接上', async t => {
+  const home = await tempDir('fd-acp-paragraph-')
+  const fake = await scriptedAcp(join(home, 'fake'), {
+    cases: {
+      SPLIT_IT: [
+        { say: '先看看' }, { say: '画布。' },
+        { tool: { toolCallId: 't1', title: 'canvas_read', kind: 'read' } },
+        { say: '## 结论' }, { say: '\n没问题' }
+      ]
+    }
+  })
+  const service = makeService(join(home, 'app'), process.execPath)
+  t.after(() => service.close().catch(() => undefined))
+  await connectFake(service, fake)
+  await ask(service, 'SPLIT_IT')
+  assert.equal((await settle(service)).reply, '先看看画布。\n\n## 结论\n没问题')
+})

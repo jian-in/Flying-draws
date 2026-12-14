@@ -163,6 +163,8 @@ export class AgentService extends EventEmitter {
   private acpModelViaConfigId: string | null = null
   private activeAcpRunId: string | null = null
   private acpCancelRequested = false
+  /** 轮次已经建好、还在拍快照或落盘、没发给代理：这期间点停止先记在这里，发送前再看 */
+  private preparingRun: { id: string; stopped: boolean } | null = null
   /** 正在收尾的 ACP 轮次：代理已经结束这一轮（或请求报错），宿主还在等图片、结算快照、落盘 */
   private acpFinishingRunId: string | null = null
   /** 当前轮次的宿主收尾（不含等待代理回复），退出应用时等它结算、落盘。 */
@@ -1311,16 +1313,28 @@ export class AgentService extends EventEmitter {
     const images = this.state.vision && input.capture.pngBase64 ? [{ media_type: 'image/png', data: input.capture.pngBase64 }] : []
     try {
       if (mode !== 'plan') await this.beginBaseline(run, item.cwd)
+      if (engine === 'acp') await this.persist()
+      if (this.stoppedWhilePreparing()) {
+        run.status = 'cancelled'
+        run.endedAt = new Date().toISOString()
+        delete run.baseline
+        this.state.busy = false
+        this.changed()
+        await this.persist().catch(error => this.report(error))
+        return
+      }
       if (engine === 'acp') {
-        await this.persist()
         await this.startAcpRun(run, text, images, input.mode, { modePrepared: true })
+        this.settlePlan(previous, false)
         return
       }
       await this.host().request(resume ? 'run.resume' : 'run.start', {
         run_id: run.id, text, images, ...(resume ? { task_id: previous!.taskId } : { mode: input.mode })
       })
+      this.settlePlan(previous, false)
       await this.persist()
     } catch (error) {
+      this.preparingRun = null
       if (this.hasRunProgress(run)) {
         this.failed(run, error)
       } else {
@@ -1399,10 +1413,25 @@ export class AgentService extends EventEmitter {
         ...(item.engine === 'acp' ? { cacheHitRate: null, cacheObservations: 0 } : {})
       }
     }
+    this.preparingRun = { id: run.id, stopped: false }
     this.state.busy = true
     this.state.error = null
     this.changed()
     return run
+  }
+  /** 准备完、发送前调用：准备期间点过停止就返回 true，调用方不再发送。此后的停止直接发给代理。 */
+  private stoppedWhilePreparing(): boolean {
+    const stopped = this.preparingRun?.stopped === true
+    this.preparingRun = null
+    return stopped
+  }
+  /** 新一轮已经发出：上一轮还停在「等你确认」的计划到此了结，不再显示成待确认 */
+  private settlePlan(previous: AgentRun | undefined, executed: boolean): void {
+    if (previous?.status !== 'planned') return
+    previous.status = executed ? 'completed' : 'interrupted'
+    if (!executed) previous.error = '已改发新任务，这份计划没有执行。'
+    this.changed()
+    void this.persist().catch(error => this.report(error))
   }
   /** 本轮开始前给工作区拍快照；拍不成不拦任务，只记下原因，改动退回按工具记录统计。 */
   private async beginBaseline(run: AgentRun, cwd: string): Promise<void> {
@@ -1831,17 +1860,29 @@ export class AgentService extends EventEmitter {
       if (previous.annotations?.length) run.annotations = previous.annotations
       try {
         await this.beginBaseline(run, item.cwd)
+        if (engine === 'acp') await this.persist()
+        if (this.stoppedWhilePreparing()) {
+          // 还没发出去：撤掉这一轮，计划留着，想执行时可以再确认
+          item.runs.splice(item.runs.indexOf(run), 1)
+          this.state.telemetry = prevTelemetry
+          this.state.busy = false
+          this.changed()
+          await this.persist().catch(error => this.report(error))
+          return
+        }
         if (engine === 'acp') {
-          await this.persist()
           const promptText = text.trim()
             ? `已确认上述计划，请按计划开始执行。补充说明：${text.trim()}`
             : '已确认上述计划，请按计划开始执行。'
           await this.startAcpRun(run, promptText, [], 'execute', { modePrepared: true })
+          this.settlePlan(previous, true)
           return
         }
         await this.host().request('run.execute_plan', { run_id: run.id, text })
+        this.settlePlan(previous, true)
         await this.persist()
       } catch (error) {
+        this.preparingRun = null
         if (this.hasRunProgress(run)) {
           this.failed(run, error)
         } else {
@@ -1860,6 +1901,11 @@ export class AgentService extends EventEmitter {
   async cancel(): Promise<void> {
     const run = this.currentRun()
     if (!this.state.busy || !run) return
+    // 还没发给代理：代理那边没有可停的，记下来，准备完就不发送了
+    if (this.preparingRun?.id === run.id) {
+      this.preparingRun.stopped = true
+      return
+    }
     if (this.currentEngine() === 'acp') {
       // 代理已经结束这一轮、宿主正在收尾：没有可停止的了，收尾完会自己放开任务
       if (this.acpCancelRequested || this.acpFinishingRunId) return
