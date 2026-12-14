@@ -187,11 +187,11 @@ export function formatDerivationWarnings(warnings: readonly DerivationWarning[],
     for (const img of newImages) if (typeof img?.key === 'string') images.set(img.key, img)
   }
   const display = (value: number): string => String(Number(value.toPrecision(7)))
-  const rows = warnings.map(({ step, key, values, left, right }) => {
+  const rows = warnings.map(({ step, key, values, left, right, entry, since }) => {
     const img = images.get(key)
     const ids = [img?.id, img?.ref ? `element ID ${img.ref}` : ''].filter(Boolean)
     const sample = Object.entries(values).map(([name, value]) => `${name}=${value}`).join(', ')
-    return `Step ${step} (${[key, ...ids].join(', ')}): ${sample ? `at ${sample}` : 'for these constants'}, left ≈ ${display(left)}, right ≈ ${display(right)}.`
+    return `Step ${step} (${[key, ...ids].join(', ')}): ${sample ? `at ${sample}` : 'for these constants'}${since === undefined ? '' : `, compared with step ${since + 1} (the steps in between could not be checked)`}${entry ? `, matrix entry (${entry.join(', ')})` : ''}, left ≈ ${display(left)}, right ≈ ${display(right)}.`
   })
   const heading = `\nNumerical check flagged possible mismatches. Recheck these steps and their assumptions.\n${rows.join('\n')}`
   if (proposed) return `${heading}\nIf a step is wrong, ask the user to reject this proposal, then propose the corrected derivation with add_derivation.`

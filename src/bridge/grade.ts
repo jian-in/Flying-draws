@@ -22,7 +22,8 @@ const number = (v: number): string => Number(v.toPrecision(4)).toString()
 
 function witnessText(w: EqualityMismatch): string {
   const at = Object.entries(w.values).map(([k, v]) => `${k}=${number(v)}`).join(', ')
-  return `${at ? `at ${at} ` : ''}the left side is ${number(w.left)} but the right side is ${number(w.right)}`
+  const where = `${w.since === undefined ? '' : `compared with step ${w.since + 1}, `}${w.entry ? `in matrix entry (${w.entry.join(', ')}) ` : ''}`
+  return `${where}${at ? `at ${at} ` : ''}the left side is ${number(w.left)} but the right side is ${number(w.right)}`
 }
 
 /** 最终判定：本地验出不等的一律判错；第一处错之后、代理说对的步骤算「承上步」。 */

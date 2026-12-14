@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { checkDerivation, compileFunction } from '../src/bridge/derivationCheck.ts'
+import { fromBridge } from './helpers/fromBridge.ts'
+
+const { checkDerivation, compileFunction } = await fromBridge(() => import('../src/bridge/derivationCheck.ts'))
 
 const pair = (left: string, right: string, why?: string) => checkDerivation([{ latex: left }, { latex: '=' + right, why }])
 const line = (latex: string, why?: string) => checkDerivation([{ latex, why }])
@@ -48,7 +50,12 @@ test('极限、导数、积分、求和：错的步骤标出存疑', () => {
     [String.raw`\int \cos x\,dx`, String.raw`-\sin x + C`],
     [String.raw`\int_0^{\pi}\sin x\,dx`, String.raw`\cos x\Big|_0^{\pi}`],
     [String.raw`\sum_{k=1}^{n} k`, String.raw`\frac{n^2}{2}`],
-    [String.raw`\sum_{k=1}^{3} k`, '7']
+    [String.raw`\sum_{k=1}^{3} k`, '7'],
+    // 瑕积分、无穷限积分、收敛慢的极限，以及本身就是无穷大的
+    [String.raw`\int_0^1 \frac{1}{\sqrt{x}}\,dx`, '5'],
+    [String.raw`\int_0^{\infty} e^{-x}\,dx`, '5'],
+    [String.raw`\lim_{x\to0^+} x\ln x`, '5'],
+    [String.raw`\lim_{x\to0}\frac{1}{x}`, '5']
   ]
   for (const [left, right, why] of wrong) {
     assert.deepEqual([...pair(left, right, why).keys()], [1], `${left} = ${right}`)
@@ -68,11 +75,7 @@ test('读法不确定或算不准的不验', () => {
     // 不知道 y、f 是什么
     [String.raw`\frac{dy}{dx}`, '2x'],
     [String.raw`f'(x)`, '3x^2'],
-    // 瑕积分、无穷限积分、发散和收敛很慢的极限
-    [String.raw`\int_0^1 \frac{1}{\sqrt{x}}\,dx`, '5'],
-    [String.raw`\int_0^{\infty} e^{-x}\,dx`, '5'],
-    [String.raw`\lim_{x\to0}\frac{1}{x}`, '5'],
-    [String.raw`\lim_{x\to0^+} x\ln x`, '5'],
+    // 极限不存在
     [String.raw`\lim_{x\to0}\sin\frac{1}{x}`, '5'],
     // 同一个字母既是极限变量又是自由变量
     [String.raw`\lim_{x\to0} x^2 + 2x`, '5']

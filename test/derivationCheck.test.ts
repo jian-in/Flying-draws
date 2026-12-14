@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { checkDerivation } from '../src/bridge/derivationCheck.ts'
+import { fromBridge } from './helpers/fromBridge.ts'
+
+const { checkDerivation } = await fromBridge(() => import('../src/bridge/derivationCheck.ts'))
 
 const pair = (left: string, right: string, why?: string) => checkDerivation([{ latex: left }, { latex: '=' + right, why }])
 
