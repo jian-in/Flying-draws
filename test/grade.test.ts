@@ -77,3 +77,14 @@ test('grade_steps 缺字段时整批不画；expandDerivations 把它换成批�
   assert.deepEqual(res.ops.map((o) => o.op), ['add_math', 'add_math', 'add_math', 'add_math', 'add_text'])
   assert.match(res.notes[0], /^Graded: /)
 })
+
+test('隔着看不懂的步骤对不上：说明是和第几步不等；中间已经判错的话，这一步只算承上步', () => {
+  const lines = [String.raw`\lim_{x\to0}\frac{1-\cos x}{x^2}`, String.raw`=\frac{\sin x}{x}`, '=1']
+  const mark = (verdicts: string[]) => {
+    const res = expandGrade({ x: 0, steps: lines.map((latex, y) => ({ latex, y, verdict: verdicts[y], ...(verdicts[y] === 'wrong' ? { reason: '漏了 2' } : {}) })) }, 0)
+    assert.ok(!('error' in res))
+    return res.marks.map((m) => String(m.latex))
+  }
+  assert.match(mark(['ok', 'ok', 'ok'])[2], /验算：和第 1 步不等/)
+  assert.deepEqual(mark(['ok', 'wrong', 'ok']).slice(1), ['\\times\\ \\text{漏了 2}', '\\text{承上步}'])
+})

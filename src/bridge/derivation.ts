@@ -199,7 +199,9 @@ export function formatDerivationWarnings(warnings: readonly DerivationWarning[],
   // 每条推导从最早的错步开始重写一次，免得删过以后再用已经换号的 I 编号。
   const firstWarnings = new Map<readonly string[], DerivationWarning>()
   for (const warning of warnings) if (!firstWarnings.has(warning.chain)) firstWarnings.set(warning.chain, warning)
-  const repairs = [...firstWarnings.values()].map(({ step, chain }) => {
+  const repairs = [...firstWarnings.values()].map(({ step: flagged, since, chain }) => {
+    // 隔着验不了的步骤比出来的，错可能在中间任何一步
+    const step = since === undefined ? flagged : since + 2
     const affected = chain.slice(step - 1).map((key) => images.get(key))
     const ids = affected.map((img) => img?.id ?? img?.ref)
     const previousImage = images.get(chain[step - 2])
@@ -210,7 +212,7 @@ export function formatDerivationWarnings(warnings: readonly DerivationWarning[],
     const placement = step === 1 ? 'at the original position' :
       anchor ? `from the last correct expression with near: ${JSON.stringify(anchor)} and side: "below"` :
         'from the last correct expression, using its image ID as near and side: "below"'
-    return `If step ${step} is wrong, use delete_image on ${targets} in one canvas_draw with the current base_version. Then use add_derivation ${placement}. Reuse the original frame if applicable.`
+    return `If ${step === flagged ? `step ${step}` : `one of steps ${step} to ${flagged}`} is wrong, use delete_image on ${targets} in one canvas_draw with the current base_version. Then use add_derivation ${placement}. Reuse the original frame if applicable.`
   })
   return `${heading}\n${repairs.join('\n')}`
 }

@@ -1,5 +1,5 @@
 // 验算的考题：考研数学里常见的一步变形，每题一个对的右边和一个改错的右边。
-// dev 用来边做边看；blind 在动手改验算之前就写好，只拿来打分，不照着它调规则。
+// dev 用来边做边看；blind 在动手改验算之前就写好，fresh 在定稿以后才出，都只拿来打分，不照着调规则。
 // chains 全是对的，一步都不该标红；broken 里 at 是标在哪几步都算抓到。
 const S = String.raw
 
@@ -235,6 +235,112 @@ export const blindBroken: Broken[] = [
   { at: [1], steps: chain(S`A=\begin{pmatrix}1&2\\0&3\end{pmatrix}`, [S`A^2=\begin{pmatrix}1&4\\0&9\end{pmatrix}`, '矩阵平方']) },
   { at: [2], steps: chain(S`E(X)=\int_{-\infty}^{+\infty}xf(x)\,dx`, [S`=\int_0^{+\infty}x\cdot 2e^{-2x}\,dx`, '代入密度'], [S`=1`, '分部积分']) },
   { at: [2], steps: chain(S`\rho=\frac{Cov(X,Y)}{\sqrt{D(X)D(Y)}}`, [S`=\frac{0.1}{\sqrt{0.25\times 0.16}}`, '代入'], [S`=0.25`, '计算']) }
+]
+
+// 验算定稿以后才出的第三套：换了考点和写法，看真实水平
+export const fresh: Pair[] = [
+  ...[
+    ['等价无穷小与泰勒', S`\lim_{x\to0}\frac{x-\sin x}{x\ln(1+x^2)}`, S`\frac16`, S`\frac13`],
+    ['提出 $e^{\\sin x}$', S`\lim_{x\to0}\frac{e^x-e^{\sin x}}{x^3}`, S`\frac16`, S`\frac12`],
+    ['分子有理化', S`\lim_{x\to+\infty}\left(\sqrt{x^2+x}-\sqrt{x^2-x}\right)`, S`1`, S`0`],
+    ['取对数', S`\lim_{x\to0}(\cos x)^{\frac{1}{\ln(1+x^2)}}`, S`e^{-\frac12}`, S`e^{\frac12}`],
+    ['洛必达', S`\lim_{x\to\frac\pi2}\frac{\ln\sin x}{(\pi-2x)^2}`, S`-\frac18`, S`-\frac14`],
+    ['通分后洛必达', S`\lim_{x\to1}\left(\frac{x}{x-1}-\frac{1}{\ln x}\right)`, S`\frac12`, S`1`],
+    ['斯托尔兹', S`\lim_{n\to\infty}\frac{1^2+2^2+\cdots+n^2}{n^3}`, S`\frac13`, S`\frac12`],
+    ['求和', S`\lim_{n\to\infty}\frac{1}{n^3}\sum_{k=1}^nk^2`, S`\frac13`, S`\frac12`],
+    ['幂指函数求导', S`\left(x^{\sin x}\right)'`, S`x^{\sin x}\left(\cos x\ln x+\frac{\sin x}{x}\right)`, S`x^{\sin x}\cos x\ln x`],
+    ['复合求导', S`\left(\arctan\frac{1+x}{1-x}\right)'`, S`\frac{1}{1+x^2}`, S`\frac{2}{1+x^2}`],
+    ['对数求导', S`\left(\ln\sqrt{\frac{1-x}{1+x}}\right)'`, S`-\frac{1}{1-x^2}`, S`\frac{1}{1-x^2}`],
+    ['变限积分求导', S`\frac{d}{dx}\left[\int_{x^2}^{x^3}\frac{dt}{\sqrt{1+t^4}}\right]`, S`\frac{3x^2}{\sqrt{1+x^{12}}}-\frac{2x}{\sqrt{1+x^8}}`, S`\frac{1}{\sqrt{1+x^{12}}}-\frac{1}{\sqrt{1+x^8}}`],
+    ['三角代换', S`\int\frac{dx}{x\sqrt{x^2-1}}`, S`\arccos\frac1x+C`, S`\arcsin x+C`],
+    ['凑微分', S`\int\frac{\sin x\cos x}{1+\sin^4x}\,dx`, S`\frac12\arctan(\sin^2x)+C`, S`\arctan(\sin^2x)+C`],
+    ['分部积分', S`\int x^2\ln x\,dx`, S`\frac{x^3}{3}\ln x-\frac{x^3}{9}+C`, S`\frac{x^3}{3}\ln x-\frac{x^3}{3}+C`],
+    ['令 $x=\\sin t$', S`\int\frac{x^2}{\sqrt{1-x^2}}\,dx`, S`\frac12\arcsin x-\frac12x\sqrt{1-x^2}+C`, S`\frac12\arcsin x+\frac12x\sqrt{1-x^2}+C`],
+    ['有理函数积分', S`\int_0^1\frac{x^4(1-x)^4}{1+x^2}\,dx`, S`\frac{22}{7}-\pi`, S`\pi-\frac{22}{7}`],
+    ['奇偶性与几何意义', S`\int_{-2}^2\left(x^3\cos\frac x2+\frac12\right)\sqrt{4-x^2}\,dx`, S`\pi`, S`2\pi`],
+    ['华里士公式', S`\int_0^\pi\sin^5x\,dx`, S`\frac{16}{15}`, S`\frac{8}{15}`],
+    ['令 $x=\\tan t$', S`\int_0^{+\infty}\frac{dx}{(1+x^2)^2}`, S`\frac\pi4`, S`\frac\pi2`],
+    ['分部积分', S`\int_1^{+\infty}\frac{\ln x}{x^2}\,dx`, S`1`, S`0`],
+    ['凑微分', S`\int_0^1\frac{\arcsin x}{\sqrt{1-x^2}}\,dx`, S`\frac{\pi^2}{8}`, S`\frac{\pi^2}{4}`],
+    ['交换积分次序', S`\int_0^1dy\int_{\sqrt y}^1\sqrt{x^3+1}\,dx`, S`\int_0^1x^2\sqrt{x^3+1}\,dx`, S`\int_0^1x\sqrt{x^3+1}\,dx`],
+    ['先对 $r$ 积分', S`\int_0^{\frac\pi2}d\theta\int_0^{\cos\theta}r^2\,dr`, S`\frac13\int_0^{\frac\pi2}\cos^3\theta\,d\theta`, S`\frac13\int_0^{\frac\pi2}\cos^2\theta\,d\theta`],
+    ['对指数求导', S`\frac{\partial}{\partial y}\left(x^y\right)`, S`x^y\ln x`, S`yx^{y-1}`],
+    ['求偏导', S`\frac{\partial}{\partial x}\arctan\frac yx`, S`-\frac{y}{x^2+y^2}`, S`\frac{y}{x^2+y^2}`],
+    ['二阶偏导', S`\frac{\partial^2}{\partial x^2}\ln\sqrt{x^2+y^2}`, S`\frac{y^2-x^2}{(x^2+y^2)^2}`, S`\frac{x^2-y^2}{(x^2+y^2)^2}`],
+    ['拆项', S`\sum_{n=1}^\infty\frac{n^2}{n!}`, S`2e`, S`e`],
+    ['余弦展开式', S`\sum_{n=0}^\infty\frac{(-1)^n}{(2n)!}x^{2n}`, S`\cos x`, S`\sin x`],
+    ['对数级数', S`\sum_{n=1}^{\infty}\frac{1}{n2^n}`, S`\ln2`, S`\ln3`],
+    ['裂项相消', S`\sum_{n=2}^\infty\frac{1}{n^2-1}`, S`\frac34`, S`\frac12`],
+    ['降幂', S`\cos^4x`, S`\frac38+\frac12\cos2x+\frac18\cos4x`, S`\frac14+\frac12\cos2x+\frac18\cos4x`],
+    ['辅助角公式', S`\sin x+\sqrt3\cos x`, S`2\sin\left(x+\frac\pi3\right)`, S`2\sin\left(x+\frac\pi6\right)`],
+    ['多项式除法', S`\frac{x^3}{x^2+1}`, S`x-\frac{x}{x^2+1}`, S`x+\frac{x}{x^2+1}`],
+    ['对数运算', S`\ln\frac{x+1}{x-1}`, S`\ln(x+1)-\ln(x-1)`, S`\frac{\ln(x+1)}{\ln(x-1)}`],
+    ['指数运算', S`e^{2\ln x+1}`, S`ex^2`, S`x^2+e`],
+    ['分母有理化', S`\frac{1}{\sqrt{x+1}+\sqrt x}`, S`\sqrt{x+1}-\sqrt x`, S`\sqrt{x+1}+\sqrt x`],
+    ['同角关系', S`(1-\cos x)(1+\cos x)`, S`\sin^2x`, S`\cos^2x`],
+    ['合并', S`(2x+1)e^x+(x^2+x)e^x`, S`(x^2+3x+1)e^x`, S`(x^2+2x+1)e^x`],
+    ['点到直线距离', S`\frac{|3\times1+4\times2-1|}{\sqrt{3^2+4^2}}`, S`2`, S`\frac{10}{7}`]
+  ].map(of('高数')),
+  ...[
+    ['各行相加提公因式', S`\begin{vmatrix}a&1&1\\1&a&1\\1&1&a\end{vmatrix}`, S`(a+2)(a-1)^2`, S`(a-2)(a+1)^2`],
+    ['副对角线', S`\left|\begin{array}{ccc}0&0&1\\0&2&0\\3&0&0\end{array}\right|`, S`-6`, S`6`],
+    ['行乘列', S`\begin{pmatrix}1&2&3\end{pmatrix}\begin{pmatrix}1\\2\\3\end{pmatrix}`, S`14`, S`12`],
+    ['列乘行', S`\begin{pmatrix}1\\2\end{pmatrix}\begin{pmatrix}3&4\end{pmatrix}`, S`\begin{pmatrix}3&4\\6&8\end{pmatrix}`, S`\begin{pmatrix}3&6\\4&8\end{pmatrix}`],
+    ['幂零', S`\begin{pmatrix}0&1\\0&0\end{pmatrix}^2`, S`\begin{pmatrix}0&0\\0&0\end{pmatrix}`, S`\begin{pmatrix}0&1\\0&0\end{pmatrix}`],
+    ['对角阵求逆', S`\left(\begin{matrix}2&0\\0&3\end{matrix}\right)^{-1}`, S`\left(\begin{matrix}\frac12&0\\0&\frac13\end{matrix}\right)`, S`\left(\begin{matrix}-2&0\\0&-3\end{matrix}\right)`],
+    ['化为行最简形', S`\left[\begin{array}{ccc}1&1&2\\2&3&5\end{array}\right]`, S`\left[\begin{array}{ccc}1&0&1\\0&1&1\end{array}\right]`, S`\left[\begin{array}{ccc}1&0&1\\0&1&2\end{array}\right]`, S`\to`],
+    ['', S`\begin{pmatrix}1&2&1\\2&3&4\end{pmatrix}`, S`\begin{pmatrix}1&2&1\\0&-1&2\end{pmatrix}`, S`\begin{pmatrix}1&2&1\\0&1&2\end{pmatrix}`, S`\xrightarrow{r_2-2r_1}`],
+    ['范德蒙德', S`\begin{vmatrix}1&a&a^2\\1&b&b^2\\1&c&c^2\end{vmatrix}`, S`(b-a)(c-a)(c-b)`, S`(a-b)(c-a)(c-b)`],
+    ['先乘再转置', S`\left(\begin{pmatrix}1&1\\0&1\end{pmatrix}\begin{pmatrix}1&0\\1&1\end{pmatrix}\right)^T`, S`\begin{pmatrix}2&1\\1&1\end{pmatrix}`, S`\begin{pmatrix}1&1\\1&2\end{pmatrix}`],
+    ['展开', S`\begin{vmatrix}\lambda-3&1\\-1&\lambda-1\end{vmatrix}`, S`\lambda^2-4\lambda+4`, S`\lambda^2-4\lambda+2`],
+    ['减去数量阵', S`\begin{pmatrix}1&2\\2&1\end{pmatrix}-3\begin{pmatrix}1&0\\0&1\end{pmatrix}`, S`\begin{pmatrix}-2&2\\2&-2\end{pmatrix}`, S`\begin{pmatrix}-2&-1\\-1&-2\end{pmatrix}`],
+    ['按第一列展开', S`\begin{vmatrix}2&3&1\\0&1&4\\0&2&5\end{vmatrix}`, S`2\begin{vmatrix}1&4\\2&5\end{vmatrix}`, S`2\begin{vmatrix}1&4\\2&3\end{vmatrix}`],
+    ['二次型', S`\begin{pmatrix}x&y\end{pmatrix}\begin{pmatrix}1&2\\2&3\end{pmatrix}\begin{pmatrix}x\\y\end{pmatrix}`, S`x^2+4xy+3y^2`, S`x^2+2xy+3y^2`]
+  ].map(of('线代')),
+  ...[
+    ['归一性', S`\int_0^1\int_0^{1-x}2\,dy\,dx`, S`1`, S`2`],
+    ['二项分布', S`C_4^2\left(\frac13\right)^2\left(\frac23\right)^2`, S`\frac{8}{27}`, S`\frac{4}{27}`],
+    ['对立事件', S`1-\left(\frac56\right)^3`, S`\frac{91}{216}`, S`\frac{125}{216}`],
+    ['标准正态方差', S`\int_{-\infty}^{+\infty}\frac{x^2}{\sqrt{2\pi}}e^{-\frac{x^2}{2}}\,dx`, S`1`, S`\sqrt{2\pi}`],
+    ['超几何分布', S`\frac{\binom41\binom62}{\binom{10}3}`, S`\frac12`, S`\frac{3}{10}`],
+    ['指数分布期望', S`\int_0^{+\infty}2xe^{-2x}\,dx`, S`\frac12`, S`\frac14`],
+    ['均匀分布期望', S`\frac{1}{b-a}\int_a^bx\,dx`, S`\frac{a+b}{2}`, S`\frac{b-a}{2}`],
+    ['均匀分布方差', S`\frac{a^2+ab+b^2}{3}-\left(\frac{a+b}{2}\right)^2`, S`\frac{(b-a)^2}{12}`, S`\frac{(b-a)^2}{6}`],
+    ['标准化，令 $t=\\frac{x-\\mu}{\\sigma}$', S`\int_{\mu-\sigma}^{\mu+\sigma}\frac{1}{\sqrt{2\pi}\sigma}e^{-\frac{(x-\mu)^2}{2\sigma^2}}\,dx`, S`\int_{-1}^1\frac{1}{\sqrt{2\pi}}e^{-\frac{t^2}{2}}\,dt`, S`\int_0^1\frac{1}{\sqrt{2\pi}}e^{-\frac{t^2}{2}}\,dt`],
+    ['泊松分布', S`e^{-2}+2e^{-2}`, S`3e^{-2}`, S`2e^{-4}`],
+    ['矩估计', S`\int_0^\theta\frac{2x}{\theta^2}x\,dx`, S`\frac{2\theta}{3}`, S`\frac\theta3`],
+    ['全概率公式', S`0.5\times0.02+0.3\times0.03+0.2\times0.04`, S`0.027`, S`0.09`]
+  ].map(of('概率'))
+]
+
+export const freshChains: Step[][] = [
+  chain(S`\lim_{x\to0}\frac{\int_0^{x^2}\ln(1+t)\,dt}{x^4}`, [S`=\lim_{x\to0}\frac{2x\ln(1+x^2)}{4x^3}`, '洛必达法则'], [S`=\lim_{x\to0}\frac{x^2}{2x^2}`, '等价无穷小'], [S`=\frac12`, '约分']),
+  chain(S`y=\frac{\ln x}{x}`, [S`y'=\frac{1-\ln x}{x^2}`, '求导'], [S`y'=0\Rightarrow x=e`, '驻点'], [S`y''=\frac{2\ln x-3}{x^3}`, '二阶导'], [S`y''|_{x=e}=-\frac{1}{e^3}<0`, '极大值点']),
+  chain(S`V=\pi\int_0^{\pi}\sin^2x\,dx`, [S`=\frac\pi2\int_0^\pi(1-\cos2x)\,dx`, '降幂'], [S`=\frac\pi2\left[x-\frac{\sin2x}{2}\right]_0^\pi`, '积分'], [S`=\frac{\pi^2}{2}`, '代入上下限']),
+  chain(S`\int\frac{dx}{x(x^6+4)}`, [S`=\int\frac{x^5dx}{x^6(x^6+4)}`, '分子分母同乘 $x^5$'], [S`=\frac16\int\frac{du}{u(u+4)}`, '令 $u=x^6$'], [S`=\frac{1}{24}\ln\left|\frac{u}{u+4}\right|+C`, '裂项积分'], [S`=\frac{1}{24}\ln\frac{x^6}{x^6+4}+C`, '回代']),
+  chain(S`\int_0^{\frac\pi2}\frac{dx}{1+\tan^{\sqrt2}x}`, [S`=\int_0^{\frac\pi2}\frac{dt}{1+\cot^{\sqrt2}t}`, '令 $x=\\frac\\pi2-t$'], [S`=\frac12\int_0^{\frac\pi2}dx`, '两式相加取平均'], [S`=\frac\pi4`, '计算']),
+  chain(S`(1+x^2)y'=2xy`, [S`\frac{dy}{y}=\frac{2x}{1+x^2}dx`, '分离变量'], [S`\ln|y|=\ln(1+x^2)+C_1`, '两边积分'], [S`y=C(1+x^2)`, '化简'], [S`y=3(1+x^2)`, '由 $y(0)=3$']),
+  chain(S`A=\begin{pmatrix}3&1\\5&-1\end{pmatrix}`, [S`|\lambda E-A|=\begin{vmatrix}\lambda-3&-1\\-5&\lambda+1\end{vmatrix}`, '特征多项式'], [S`=\lambda^2-2\lambda-8`, '展开'], [S`=(\lambda-4)(\lambda+2)`, '因式分解'], [S`\lambda_1=4,\quad\lambda_2=-2`, '特征值'], [S`\alpha_1=(1,1)^T,\quad\alpha_2=(1,-5)^T`, '特征向量'], [S`P=\begin{pmatrix}1&1\\1&-5\end{pmatrix}`, '拼成 $P$'], [S`P^{-1}AP=\begin{pmatrix}4&0\\0&-2\end{pmatrix}`, '对角化']),
+  chain(S`F(x)=\int_0^x(x-2t)\,dt`, [S`=x\int_0^xdt-2\int_0^xt\,dt`, '拆开'], [S`=x^2-x^2`, '积分'], [S`=0`, '相消']),
+  chain(S`E(XY)=\int_0^1dx\int_0^x8x^2y^2\,dy`, [S`=\int_0^1\frac83x^5\,dx`, '先对 $y$ 积分'], [S`=\frac49`, '积分'], [S`\operatorname{Cov}(X,Y)=\frac49-\frac45\cdot\frac{8}{15}=\frac{4}{225}`, '协方差公式']),
+  chain(S`\oint_L\frac{x\,dy-y\,dx}{x^2+y^2}`, [S`=\int_0^{2\pi}\left(\cos^2t+\sin^2t\right)dt`, '代入参数方程 $x=\\cos t,y=\\sin t$'], [S`=2\pi`, '积分']),
+  chain(S`\sum_{n=1}^{\infty}n(n+1)x^n`, [S`=x\left(\sum_{n=1}^{\infty}x^{n+1}\right)''`, '逐项求导'], [S`=x\left(\frac{x^2}{1-x}\right)''`, '几何级数'], [S`=\frac{2x}{(1-x)^3}`, '求导']),
+  chain(S`f(x)=x^2e^{-x}`, [S`f'(x)=(2x-x^2)e^{-x}`, '求导'], [S`=x(2-x)e^{-x}`, '提公因式'], [S`f(2)=4e^{-2}`, '极大值'], [S`\int_0^{+\infty}f(x)\,dx=2`, '面积'])
+]
+
+export const freshBroken: Broken[] = [
+  { at: [1], steps: chain(S`\lim_{x\to0}\frac{\int_0^{x^2}\ln(1+t)\,dt}{x^4}`, [S`=\lim_{x\to0}\frac{\ln(1+x^2)}{4x^3}`, '洛必达法则'], [S`=\lim_{x\to0}\frac{x^2}{4x^3}`, '等价无穷小']) },
+  { at: [2], steps: chain(S`V=\pi\int_0^{\pi}\sin^2x\,dx`, [S`=\frac\pi2\int_0^\pi(1-\cos2x)\,dx`, '降幂'], [S`=\frac\pi2\left[x-2\sin2x\right]_0^{\pi/4}`, '积分']) },
+  { at: [3, 4], steps: chain(S`\int\frac{dx}{x(x^6+4)}`, [S`=\int\frac{x^5dx}{x^6(x^6+4)}`, '分子分母同乘 $x^5$'], [S`=\frac16\int\frac{du}{u(u+4)}`, '令 $u=x^6$'], [S`=\frac16\ln\left|\frac{u}{u+4}\right|+C`, '裂项积分'], [S`=\frac16\ln\frac{x^6}{x^6+4}+C`, '回代']) },
+  { at: [1], steps: chain(S`y=\frac{\ln x}{x}`, [S`y'=\frac{1+\ln x}{x^2}`, '求导']) },
+  { at: [2], steps: chain(S`A=\begin{pmatrix}3&1\\5&-1\end{pmatrix}`, [S`|\lambda E-A|=\begin{vmatrix}\lambda-3&-1\\-5&\lambda+1\end{vmatrix}`, '特征多项式'], [S`=\lambda^2-2\lambda+2`, '展开']) },
+  { at: [3], steps: chain(S`A=\begin{pmatrix}3&1\\5&-1\end{pmatrix}`, [S`\alpha_1=(1,1)^T,\quad\alpha_2=(1,-5)^T`, '特征向量'], [S`P=(\alpha_1,\alpha_2)`, '拼成 $P$'], [S`P^{-1}AP=\begin{pmatrix}4&0\\0&2\end{pmatrix}`, '对角化']) },
+  { at: [2], steps: chain(S`E(XY)=\int_0^1dx\int_0^x8x^2y^2\,dy`, [S`=\int_0^1\frac83x^5\,dx`, '先对 $y$ 积分'], [S`=\frac{8}{15}`, '积分']) },
+  { at: [2], steps: chain(S`\sum_{n=1}^{\infty}n(n+1)x^n`, [S`=x\left(\sum_{n=1}^{\infty}x^{n+1}\right)''`, '逐项求导'], [S`=x\left(\frac{x^3}{1-x}\right)''`, '几何级数']) },
+  { at: [3], steps: chain(S`f(x)=x^2e^{-x}`, [S`f'(x)=(2x-x^2)e^{-x}`, '求导'], [S`=x(2-x)e^{-x}`, '提公因式'], [S`f(2)=2e^{-2}`, '极大值']) },
+  { at: [2], steps: chain(S`\int_0^{\frac\pi2}x\cos x\,dx`, [S`=x\sin x\Big|_0^{\frac\pi2}-\int_0^{\frac\pi2}\sin x\,dx`, '分部积分'], [S`=\frac\pi2+1`, '代入上下限']) },
+  { at: [2], steps: chain(S`z=x^2\sin y`, [S`\frac{\partial z}{\partial x}=2x\sin y`, '求偏导'], [S`\frac{\partial^2z}{\partial x\partial y}=2x\sin y`, '再求偏导']) },
+  { at: [1], steps: chain(S`\int_0^4\frac{dx}{1+\sqrt x}`, [S`=\int_0^4\frac{2t}{1+t}\,dt`, '令 $t=\\sqrt x$']) }
 ]
 
 /** 打分：抓到几道错的；把对的标红（误报）和把错的判成对的，一道都不该有 */

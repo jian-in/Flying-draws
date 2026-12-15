@@ -50,6 +50,7 @@ flowchart LR
 | 模块路径 | 工程职责 | 依赖特征 |
 |---|---|---|
 | `src/bridge/index.ts` | 10 个 MCP 画布工具注册、席位心跳上报、`setup`/`doctor`/`call` CLI、多路径桌面端自动拉起 | Node.js 标准库 + MCP SDK |
+| `src/bridge/derivationCheck.ts` 等 | 推导和批改的数值验算：`latexMath.ts` 把 LaTeX 读成能求值的函数，`numeric.ts`、`matrix.ts` 算极限、积分、级数和矩阵，`derivationCheck.ts` 逐步取随机值比较。读法有歧义或算不准就不验，对的步骤不能标红 | 纯本地计算，无外部依赖 |
 | `src/main/ops.ts`、`opsRebase.ts`、`opsProposal.ts` | 指令校验、Dagre 自动排版、梁-巴斯基（Liang–Barsky）连线避障、`trace_image` 比例映射、`rebaseOps` 重编号、`elementFingerprints` 指纹、`toProposalPlan` 预览框转换 | 纯函数（仅依赖 `@dagrejs/dagre` 与 `src/shared/`） |
 | `src/shared/geometry.ts`、`canvasPlan.ts`、`lineage.ts` | 主进程与渲染进程共享的轮廓几何运算、绘图计划/提议/公式渲染协议类型、`shouldAutoPlaceResultImage` 防递归过滤与 `planImageLineage` 多轮 `v1 → v2 → v3` 演进墙排版 | 纯函数，零 Node/Electron 依赖 |
 | `src/main/semantic.ts` | 阅读序短编号生成、两阶段并查集手绘聚类与标注圈预判、旁注吸附、裁剪/翻转原图像素逆映射（`canvasRectToImagePixels`） | 纯函数，零外部依赖 |

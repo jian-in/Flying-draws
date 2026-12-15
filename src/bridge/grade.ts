@@ -27,21 +27,24 @@ function witnessText(w: EqualityMismatch): string {
 }
 
 /** 最终判定：本地验出不等的一律判错；第一处错之后、代理说对的步骤算「承上步」。 */
-export function decideGrades(steps: readonly { verdict: GradeVerdict; reason?: string }[], checks: readonly StepCheck[]): { verdict: GradeVerdict; reason?: string; verified: boolean; overruled: boolean }[] {
-  let wrongSeen = false
+export function decideGrades(steps: readonly { verdict: GradeVerdict; reason?: string }[], checks: readonly StepCheck[], mismatches?: ReadonlyMap<number, EqualityMismatch>): { verdict: GradeVerdict; reason?: string; verified: boolean; overruled: boolean }[] {
+  let lastWrong = -1
   return steps.map((step, k) => {
     const check = checks[k]
     let verdict = step.verdict
     let reason = step.reason
     let overruled = false
-    if (check === 'mismatch' && verdict !== 'unclear') {
+    const since = mismatches?.get(k)?.since
+    // 和更早的步骤对不上，而中间已经有判错的：错在那里，这一步只是跟着错
+    const inherited = since !== undefined && lastWrong > since
+    if (check === 'mismatch' && verdict !== 'unclear' && !inherited) {
       if (verdict !== 'wrong') {
         overruled = true
-        reason = '验算：两边不等'
+        reason = since === undefined ? '验算：两边不等' : `验算：和第 ${since + 1} 步不等`
       }
       verdict = 'wrong'
-    } else if (verdict === 'ok' && wrongSeen) verdict = 'follows'
-    if (verdict === 'wrong') wrongSeen = true
+    } else if (verdict === 'ok' && lastWrong >= 0) verdict = 'follows'
+    if (verdict === 'wrong') lastWrong = k
     return { verdict, reason: verdict === 'wrong' ? reason || '这一步不成立' : undefined, verified: check === 'verified' && verdict === 'ok', overruled }
   })
 }
@@ -71,7 +74,7 @@ export function expandGrade(op: Record<string, unknown>, index: number): { marks
   }
   // 看不清的行不参与验算，也不让下一行拿它当上一步
   const { mismatches, status } = verifyDerivation(steps.map((s) => ({ latex: s.verdict === 'unclear' || s.latex === '?' ? '\\text{?}' : s.latex, why: s.why })))
-  const decided = decideGrades(steps, status)
+  const decided = decideGrades(steps, status, mismatches)
   const marks = decided.map((d, k) => {
     const mark: Record<string, unknown> = {
       op: 'add_math', grade: true,
@@ -88,7 +91,7 @@ export function expandGrade(op: Record<string, unknown>, index: number): { marks
     const checked = status[k] === 'verified' ? ' (checked numerically)' : ''
     if (status[k] === 'conditional' && d.verdict === 'ok') return `step ${n} depends on the input domain; check the assumptions`
     if (d.overruled) return `step ${n} marked wrong by the numeric check: ${witnessText(mismatches.get(k)!)}. You said it was right — re-read the handwriting; if the transcription "${steps[k].latex}" was wrong, delete this mark and grade again`
-    if (d.verdict === 'wrong') return `step ${n} wrong${status[k] === 'mismatch' ? ` (numeric check agrees: ${witnessText(mismatches.get(k)!)})` : ''}`
+    if (d.verdict === 'wrong') return `step ${n} wrong${mismatches.has(k) ? ` (numeric check agrees: ${witnessText(mismatches.get(k)!)})` : ''}`
     if (d.verdict === 'follows' && steps[k].verdict === 'ok') return `step ${n} marked "承上步" because an earlier step is wrong`
     return `step ${n} ${d.verdict}${checked}`
   })

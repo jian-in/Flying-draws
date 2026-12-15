@@ -2,7 +2,7 @@
 // 误报比漏抓更伤：读不懂、算不准、可能另有前提的步骤一律当成没法验，不猜。
 import { differentiate, TooSlow, withBudget } from './numeric.js'
 import { rank, reduced, transpose, type Matrix } from './matrix.js'
-import { isGrid, lettersIn, nameOf, parseExpression, readLine, sizeOf, valuesOf, wraps, type Expression, type Known, type Line, type Values } from './latexMath.js'
+import { isGrid, lettersIn, mainVariable, nameOf, parseExpression, readLine, sizeOf, valuesOf, wraps, type Expression, type Known, type Line, type Values } from './latexMath.js'
 
 export interface EqualityMismatch {
   values: Record<string, number>
@@ -40,6 +40,9 @@ function judge(a: number, b: number, approximate: boolean, rounding = 0): Verdic
   return gap <= Math.max(tolerance, rounding * size) ? 'unsure' : 'different'
 }
 
+/** 按惯例总是正数的字母：标准差、半径 */
+const POSITIVE = /^(?:\\sigma|\\rho|[rR])(?:_|$)/
+
 /** 可复现的随机取值。整数变量从 3 起取，免得 n=1、2 时碰巧相等 */
 function sampler(names: readonly string[], integers: ReadonlySet<string>): (trial: number, signed?: boolean) => Record<string, number> {
   let seed = 0x243f6a88
@@ -54,7 +57,7 @@ function sampler(names: readonly string[], integers: ReadonlySet<string>): (tria
     return Object.fromEntries(names.map((name) => {
       if (integers.has(name)) return [name, 3 + Math.floor(random() * [4, 6, 8][trial % 3])]
       const magnitude = Math.round((lo + (hi - lo) * random()) * 10_000) / 10_000
-      return [name, signed && (trial === 0 || random() < 0.5) ? -magnitude : magnitude]
+      return [name, signed && (trial === 0 || random() < 0.5) && !POSITIVE.test(name) ? -magnitude : magnitude]
     }))
   }
 }
@@ -76,6 +79,17 @@ function depends(e: Expression, names: readonly string[]): boolean {
   return steady < NEEDED
 }
 
+/** 算不完的当成没法验 */
+function attempt(run: () => Comparison): Comparison {
+  try {
+    return withBudget(MAX_EVALUATIONS_PER_PAIR, run)
+  } catch (error) {
+    if (error instanceof TooSlow) return UNKNOWN
+    throw error
+  }
+}
+
+const sameValue = (a: Expression, b: Expression): boolean => attempt(() => compare(a, b)).kind === 'equal'
 const without = (e: Expression, other: Expression): string[] => [...e.variables].filter((name) => !other.variables.has(name))
 
 /**
@@ -135,6 +149,24 @@ function differentFamilies(a: Expression, b: Expression, constants: readonly str
     return rows.slice(constants.length).filter(({ rates, wanted }) => judge(rates.reduce((sum, rate, k) => sum + rate * solved[k], 0), wanted, true) === 'different').length > 1
   }
   return false
+}
+
+/** 大家默认、常常不写出来的关系：概率里 p+q=1，三角形里 A+B+C=\pi */
+const CONVENTIONS: [letters: string[], apply: (values: Values) => Record<string, number>][] = [
+  [['p', 'q'], ({ p }) => ({ p: p / 8, q: 1 - p / 8 })],
+  [['A', 'B', 'C'], ({ A, B }) => ({ A: A / 6, B: B / 6, C: Math.PI - (A + B) / 6 })]
+]
+function holdsByConvention(a: Expression, b: Expression): boolean {
+  return CONVENTIONS.some(([letters, apply]) => {
+    if (!letters.every((name) => a.variables.has(name) || b.variables.has(name))) return false
+    const [first, second] = [a, b].map((e): Expression => {
+      const { value } = e
+      const under = (values: Values): Values => ({ ...values, ...apply(values) })
+      const all = new Set([...e.variables, ...letters])
+      return isGrid(value) ? { ...e, variables: all, value: { ...value, at: (values, base) => value.at(under(values), base) } } : { ...e, variables: all, value: (values, base) => value(under(values), base) }
+    })
+    return compare(first, second, true).kind === 'equal'
+  })
 }
 
 /** identical：依据已经说明是恒等变形，一边凭空少了字母也算错 */
@@ -200,7 +232,7 @@ function compare(first: Expression, second: Expression, identical = false): Comp
   if (different < needed || !witness) return UNKNOWN
   const constants = primitives.length || identical || first.given || second.given ? [] : names.filter((name) => /^C(?:_|$)/.test(name))
   if (constants.length && !differentFamilies(a, b, constants)) return UNKNOWN
-  return { kind: 'mismatch', witness }
+  return holdsByConvention(first, second) ? UNKNOWN : { kind: 'mismatch', witness }
 }
 
 /** 初等变换前后的矩阵：行变换看行最简形，列变换看列最简形，没说清楚是哪种就只看秩 */
@@ -218,27 +250,27 @@ function compareTransformed(a: Expression | null, b: Expression | null, operatio
     }
     return { ...e, value: { rows: height, cols: width, at } }
   }
-  const result = compare(canonical(a), canonical(b))
-  if (result.kind !== 'equal') return result
-  // 秩相等只是必要条件；满秩时最简形都是单位矩阵，也看不出对错
-  const values = sampler([...b.variables], b.integers)(0)
-  const m = b.value.at(values, Math.E)
-  return (rows && rank(m) < b.value.cols) || (operation === 'columns' && rank(m) < b.value.rows) ? result : UNKNOWN
+  const { value } = b
+  return attempt(() => {
+    const result = compare(canonical(a), canonical(b))
+    if (result.kind !== 'equal') return result
+    // 秩相等只是必要条件；满秩时最简形都是单位矩阵，也看不出对错
+    const m = value.at(sampler([...b.variables], b.integers)(0), Math.E)
+    return (rows && rank(m) < value.cols) || (operation === 'columns' && rank(m) < value.rows) ? result : UNKNOWN
+  })
 }
 
 interface Reason {
   /** 提到极限、等价无穷小这些：中间式常常省略极限号，或者只是近似相等 */
   limit: boolean
-  /** 去括号、通分、裂项这类依据，说明这一步是恒等变形，不是待解的方程，也没有代入什么 */
+  /** 去括号、通分、裂项这类依据，说明这一步是恒等变形，没有代入什么 */
   identity: boolean
   operation: 'rows' | 'columns' | ''
-  /** 只在一部分取值下成立 */
-  region: boolean
   /** 额外的前提牵涉哪些字母，只管得到含这些字母的式子；null 是没写清楚，当成牵涉所有字母 */
   premises: (ReadonlySet<string> | null)[]
 }
 
-const LIMIT_WORDS = /极限|趋于|趋近|洛必达|等价|无穷小|泰勒|麦克劳林|\blimit\b|hospital/i
+const LIMIT_WORDS = /极限|趋于|趋近|洛必达|等价(?!变形|转化)|无穷小|泰勒|麦克劳林|\blimit\b|hospital/i
 const PREMISE_WORDS = /代入(?!(?:积分)?上下限|端点|公式)|带入|令|设|若|当.+时|题意|已知|条件|约束|(?<!特征)方程|满足|\b(?:substitut\w*|assum\w*|given|let|when|if)\b/i
 const IDENTITY_WORDS = /去括号|(?<!泰勒|级数|洛朗|傅里叶)展开(?!式)|合并同类项|通分|约分|因式分解|提(?:取)?公因|配方|裂项|部分分式|恒等|平方差|完全平方|倍角|降幂|诱导公式|和差化积|积化和差/
 const INEQUALITY = /[<>≤≥≠]|\\(?:lt|gt|le|ge|leq|geq|leqslant|geqslant|ne|neq|in)(?![A-Za-z])/
@@ -248,54 +280,47 @@ function readReason(text: string, latex: string, known: Known): Reason {
   const math = pieces.filter((_, k) => k % 2 === 1)
   const words = pieces.filter((_, k) => k % 2 === 0).join(' ')
   const premises: Reason['premises'] = []
-  let region = false
   // 展开成级数是恒等变形，不是近似
   let limit = LIMIT_WORDS.test(words) && !(/泰勒|麦克劳林/.test(words) && latex.includes('\\sum'))
   for (const piece of math) {
     if (/\\(?:to|rightarrow|sim|approx|lim)(?![A-Za-z])|→|[oO]\(/.test(piece)) limit = true
-    else if (INEQUALITY.test(piece)) {
-      region = true
-      premises.push(lettersIn(piece))
-    } else if (piece.includes('=')) {
+    else if (INEQUALITY.test(piece)) premises.push(lettersIn(piece))
+    else if (piece.includes('=')) {
       // 依据里写的是公式（\sin^2x+\cos^2x=1）就不算前提，写的是 x=2 才算
       const sides = readLine(piece)?.parts.map((part) => parseExpression(part, known)) ?? []
-      const identity = sides.length > 1 && sides.every((side, k) => side && (k === 0 || compare(sides[k - 1]!, side).kind === 'equal'))
+      const identity = sides.length > 1 && sides.every((side, k) => side && (k === 0 || sameValue(sides[k - 1]!, side)))
       if (!identity) premises.push(lettersIn(piece))
     }
   }
   if (!premises.length && PREMISE_WORDS.test(words)) premises.push(null)
   const [rows, columns] = [/行|\brow|\br\s*_?\s*\d/i.test(text), /列|\bcol|\bc\s*_?\s*\d/i.test(text)]
-  return { limit, identity: IDENTITY_WORDS.test(words), operation: rows && !columns ? 'rows' : columns && !rows ? 'columns' : '', region, premises }
+  return { limit, identity: IDENTITY_WORDS.test(words), operation: rows && !columns ? 'rows' : columns && !rows ? 'columns' : '', premises }
 }
 
-const sameValue = (a: Expression, b: Expression): boolean => compare(a, b).kind === 'equal'
-
 /** 记下 A=矩阵、f(x)=…、y=…，后面的步骤就能算 |A|、f'(1)、dy/dx。前后两次给的不一样就都不信 */
-function define(head: readonly string[], body: Expression | null, reason: Reason, known: Known, distrusted: Set<string>): void {
+function define(head: readonly string[], body: Expression | null, known: Known, distrusted: Set<string>): void {
   const target = nameOf(head)
   if (!target) return
   const { name } = target
-  const forget = (): void => {
-    known.matrices.delete(name)
-    known.functions.delete(name)
-  }
   if (distrusted.has(name)) return
   const matrix = known.matrices.get(name)
   const old = known.functions.get(name)
-  // f(x) 已经给过，f(a)=0 是代入求值
-  if (old && target.parameter && target.parameter !== old.parameter) return
-  const conflict = body && ((matrix && !(isGrid(body.value) && sameValue({ ...body, value: matrix }, body))) || (old && !sameValue(old.body, body)))
-  if (conflict || reason.region) {
+  // f(x) 已经给过：f(a)=0 是代入求值，f(x)=0 是求零点，都不是重新定义
+  if (old && ((target.parameter && target.parameter !== old.parameter) || (body && !isGrid(body.value) && !body.variables.size))) return
+  if (matrix || old) {
+    const same = body && sameValue(matrix ?? old!.body, body)
+    if (same) return
     distrusted.add(name)
-    return forget()
-  }
-  if (matrix || old) return
-  if (!body || body.variables.has(name) || body.antiderivatives.length) return
-  if (isGrid(body.value)) {
-    if (!target.parameter) known.matrices.set(name, body.value)
+    known.matrices.delete(name)
+    known.functions.delete(name)
     return
   }
-  const parameter = target.parameter ?? (body.variables.has('x') ? 'x' : body.variables.size === 1 ? [...body.variables][0] : '')
+  if (!body || body.variables.has(name) || body.antiderivatives.length) return
+  if (isGrid(body.value)) {
+    if (!target.parameter) known.matrices.set(name, body)
+    return
+  }
+  const parameter = target.parameter ?? (body.variables.has('x') ? 'x' : mainVariable(body.variables, body.integers))
   if (parameter && body.variables.has(parameter)) known.functions.set(name, { parameter, body, bare: !target.parameter })
 }
 
@@ -320,6 +345,7 @@ interface Chain {
 function substitutes({ parts, links }: Line, main: Chain): boolean {
   if (parts.length !== 2 || links[0] !== '=' || !main.stations.some(({ expression }) => expression)) return false
   const [left, right] = parts.map((part) => part.join(''))
+  if (left === main.name) return false // 同一个 y 又写了一遍，是另起一串
   return /^(?:[tuvws]|d(?:[a-z]|\\[a-z]+))$/.test(left) || /^[tuvws]$/.test(right) || (main.open && /^(?:[a-z]|\\[a-z]+)$/.test(left) && main.letters.has(left))
 }
 
@@ -371,12 +397,7 @@ export function verifyDerivation(steps: readonly Step[]): { mismatches: Map<numb
       const { expression: earlier, step } = stations[back]
       if (!earlier) continue
       const direct = back === stations.length - 1
-      let result: Comparison = UNKNOWN
-      try {
-        result = withBudget(MAX_EVALUATIONS_PER_PAIR, () => pair(chain, earlier, expression, reasons[index], explained && direct))
-      } catch (error) {
-        if (!(error instanceof TooSlow)) throw error
-      }
+      const result = attempt(() => pair(chain, earlier, expression, reasons[index], explained && direct))
       if (result.kind === 'unknown') continue
       if (result.kind === 'equal') return result
       // 依据里另有前提时，对不上可能只是因为随机取值不满足它。两边都是数就没有这个问题
@@ -395,12 +416,17 @@ export function verifyDerivation(steps: readonly Step[]): { mismatches: Map<numb
   /** 接在等号后面的第一段。中间插过换元说明或者另起过一行时，先弄清它接的是哪一串 */
   const resume = (expression: Expression, index: number): Comparison => {
     const result = settle(main, expression, index, true)
-    if (unsure) return result.kind === 'mismatch' ? UNKNOWN : result
     if (result.kind === 'equal' || (result.kind === 'unknown' && !aside)) return result
-    const other = aside ?? previous
-    if (!other || settle(other, expression, index, true).kind !== 'equal') return result
-    main = other
-    return { kind: 'equal' }
+    // f'(x)=… 说的就是前一行的 f，不会再接着 f 往下算
+    const other = aside ?? (main.stations[0]?.expression?.given ? null : previous)
+    if (other && settle(other, expression, index, true).kind === 'equal') {
+      main = other
+      // 和刚写的对不上、和更早的对得上：接哪一串说不准，不标错也不打勾
+      return aside ? { kind: 'equal' } : UNKNOWN
+    }
+    // 主线是个读不懂的式子，中间插了一行别的计算：这个等号可能是接着主线算
+    const awaited = previous?.open && !previous.name && previous.stations.length > 0 && previous.stations.every((station) => !station.expression)
+    return unsure || awaited ? UNKNOWN : result
   }
 
   /** 一个连等式。extra 是同一行里逗号后面的，后面的步骤不接着它算 */
@@ -408,17 +434,17 @@ export function verifyDerivation(steps: readonly Step[]): { mismatches: Map<numb
     const { parts, links } = line
     const reason = reasons[index]
     const expressions = parts.map((part) => parseExpression(part, known))
-    const joined = extra ? '' : wraps(lines[index - 1], line)
+    // 写了依据的是完整的一步，没写的才可能是折行
+    const joined = extra || steps[index].why ? '' : wraps(lines[index - 1], line)
+    const open = extra || steps[index + 1]?.why ? '' : wraps(line, lines[index + 1])
     // 折下来的半截式子不能单独拿来比
-    if (joined === 'yes' || (joined === 'maybe' && parts.length === 1)) {
+    if (joined === 'yes') {
       main.stations.push({ expression: null, step: index })
-      unsure = joined === 'maybe'
       if (parts.length === 1) return []
       parts[0] = []
       expressions[0] = null
     }
     const continues = parts.length > 1 && !parts[0].length
-    const open = extra ? '' : wraps(line, lines[index + 1])
     if (links.includes('row') && !expressions.every((e, k) => (k === 0 && continues) || (e && isGrid(e.value)))) {
       if (!extra) main = start()
       return []
@@ -437,13 +463,14 @@ export function verifyDerivation(steps: readonly Step[]): { mismatches: Map<numb
         main = chain
         aside = null
       }
+      if (!extra) unsure = joined === 'maybe' && parts.length === 1
     }
     const results: Comparison[] = []
     const equation = !continues && parts.length === 2 && links[0] === '='
     for (const [k, expression] of expressions.entries()) {
       for (const name of expression?.limits ?? []) chain.limits.add(name)
       if (k === 0) {
-        if (!continues) chain.stations.push({ expression, step: index })
+        if (!continues) chain.stations.push({ expression: open === 'yes' && parts.length === 1 ? null : expression, step: index })
         continue
       }
       let result: Comparison = UNKNOWN
@@ -456,7 +483,7 @@ export function verifyDerivation(steps: readonly Step[]): { mismatches: Map<numb
       } else if (expression) result = settle(chain, expression, index, false)
       // 单独一个等式可能是待解的方程；A=…、f(x)=… 是定义。两边都是数、一边是求导这类运算，才断定得了它错
       const [left] = expressions
-      const states = left && expression && ((!left.variables.size && !expression.variables.size) || ((left.claim || expression.claim) && !(left.given && expression.given)) || reason.identity)
+      const states = left && expression && ((!left.variables.size && !expression.variables.size) || ((left.claim || expression.claim) && !(left.given && expression.given)) || /裂项|部分分式|恒等/.test(steps[index].why ?? ''))
       if (result.kind === 'mismatch' && ((k === parts.length - 1 && open) || (k === 1 && joined === 'maybe'))) result = UNKNOWN
       if (k === 1 && result.kind !== 'equal' && (head || (equation && !states))) {
         if (result.kind === 'mismatch' && !head && !extra) doubtful = { index, witness: result.witness, constraints: constraints.length }
@@ -483,13 +510,13 @@ export function verifyDerivation(steps: readonly Step[]): { mismatches: Map<numb
       unsure = false
     }
     if (head) named.add(head.name)
-    if (head && links[0] === '=') define(parts[0], expressions[1], reason, known, distrusted)
+    if (head && links[0] === '=') define(parts[0], expressions[1], known, distrusted)
     return results
   }
 
   const check = (step: Step, index: number): Comparison[] => {
     const line = lines[index]
-    reasons.push(readReason(`${step.why ?? ''} ${line?.note ?? ''}`, step.latex, known))
+    reasons[index] = readReason(`${step.why ?? ''} ${line?.note ?? ''}`, step.latex, known)
     // 单独一个等式后面又接着「=…」，说明它不是方程，是在往下算：刚才没敢标的错现在可以标了
     if (doubtful && line && line.parts.length > 1 && !line.parts[0].length) {
       mismatches.set(doubtful.index, doubtful.witness)
@@ -508,13 +535,7 @@ export function verifyDerivation(steps: readonly Step[]): { mismatches: Map<numb
 
   withBudget(MAX_EVALUATIONS, () => {
     for (const [index, step] of steps.entries()) {
-      let results: Comparison[] = []
-      try {
-        results = check(step, index)
-      } catch (error) {
-        if (!(error instanceof TooSlow)) throw error
-        main = start()
-      }
+      const results = check(step, index)
       const mismatch = results.find((r) => r.kind === 'mismatch')
       if (mismatch?.kind === 'mismatch') {
         mismatches.set(index, mismatch.witness)

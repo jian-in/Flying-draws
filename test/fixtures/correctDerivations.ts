@@ -341,5 +341,37 @@ export const chains: [latex: string, why?: string][][] = [
   [[S`C_n^0+C_n^1+\cdots+C_n^n=2^n`]], [[S`\sum_{k=0}^nC_n^k2^k=3^n`]], [[S`A_5^3=60`]], [[S`P_4^2=12`]], [[S`\max\{1,2\}=2`]], [[S`[x]=2`]], [[S`\lfloor3.7\rfloor=3`]],
   [[S`30\%\times200=60`]], [[S`1:2=3:6`]], [[S`a:b=2:3`]], [[S`\frac ab=\frac cd`], [S`ad=bc`]], [[S`0.\dot3=\frac13`]], [[S`1\,000\times2=2\,000`]], [[S`10^{-3}=0.001`]], [[S`1.5\times10^3=1500`]], [[S`2.0=2`]],
   [[S`\arcsin\frac12=\frac\pi6`]], [[S`\tan45^\circ=1`]], [[S`\sin^2 30^\circ+\cos^2 30^\circ=1`]], [[S`\sin^{-1}\frac12=\frac\pi6`]], [[S`\log_{\frac12}4=-2`]], [[S`\ln x^2=2\ln|x|`]], [[S`\sqrt[3]{27}=3`]], [[S`|{-3}|=3`]], [[S`||x|-1|=|x|-1`]], [[S`(\sqrt2)^2=2`]], [[S`2^{-1}=0.5`]],
-  [[S`\frac{\pi}{2}\approx1.57`]], [[S`\pi=3.14`]], [[S`e=2.718`]], [[S`\sqrt2=1.414`]], [[S`\frac{\sqrt2}{2}=0.707`]], [[S`\ln2=0.693`]], [[S`\frac13+\frac13=0.67`]], [[S`0.1667\times6=1`]]
+  [[S`\frac{\pi}{2}\approx1.57`]], [[S`\pi=3.14`]], [[S`e=2.718`]], [[S`\sqrt2=1.414`]], [[S`\frac{\sqrt2}{2}=0.707`]], [[S`\ln2=0.693`]], [[S`\frac13+\frac13=0.67`]], [[S`0.1667\times6=1`]],
+  // 解方程时也会写「展开、去括号、通分」
+  [[S`(x+1)^2=2x+5`], [S`x^2+2x+1=2x+5`, '展开'], [S`x^2=4`, '合并同类项'], [S`x=\pm2`, '开方']],
+  [[S`3(x-1)=2(x+2)`], [S`3x-3=2x+4`, '去括号'], [S`x=7`, '移项，合并同类项']],
+  [[S`\frac{1}{x}+\frac{1}{x+1}=\frac32`], [S`\frac{2x+1}{x(x+1)}=\frac32`, '通分'], [S`2(2x+1)=3x(x+1)`, '去分母'], [S`3x^2-x-2=0`, '整理'], [S`(3x+2)(x-1)=0`, '因式分解']],
+  [[S`x^2-6x=-5`], [S`(x-3)^2=4`, '配方']],
+  [[S`2\sin x\cos x=\sin x`], [S`\sin2x=\sin x`, '倍角公式'], [S`\sin x(2\cos x-1)=0`, '提公因式']],
+  [[S`\cos2x=\sin x`], [S`1-2\sin^2x=\sin x`, '倍角公式'], [S`(2\sin x-1)(\sin x+1)=0`, '因式分解']],
+  // f(x)=0 是求零点，不是重新定义
+  [[S`f(x)=x^2-3x+2`], [S`f(x)=0`, '求零点'], [S`x_1=1,\ x_2=2`], [S`f(3)=2`], [S`f'(x)=2x-3`]],
+  [[S`y=x^2-1`], [S`y=0`, '与 $x$ 轴交点'], [S`x=\pm1`], [S`y'=2x`]],
+  [[S`f(x)=\ln x-x,\ x>0`], [S`f'(x)=\frac1x-1`, '求导'], [S`f(1)=-1`, '最大值']],
+  [[S`f(x)=x^2,\ x\le1`], [S`f(x)=g(x)+1,\ x>1`], [S`f(2)=g(2)+1=5`]],
+  // 同一个 y 重新给出
+  [[S`y=x^2`], [S`y=g(x)`, '切线'], [S`=2x-1`, '代点']],
+  [[S`y=x^2`], [S`y=2x-1`, '切线方程'], [S`=2\left(x-\frac12\right)`, '提取 2']],
+  // 折行
+  [[S`xe^x`], [S`+1`], [S`=xe^x+1`]], [[S`x^2-2x`], [S`-x^2+2x+1`], [S`=1`]], [[S`f(x)=x^2`], [S`-x^2+2x`], [S`=-(x-1)^2+1`]],
+  [[S`\int_0^1xe^xdx=xe^x|_0^1`], [S`-\int_0^1e^xdx`], [S`f(2)=4`], [S`=3+1`]],
+  // 缺省写法
+  [[S`\sum_{n=1}^\infty\frac{1}{n2^n}`], [S`=\ln2`]], [[S`(n+1)2^n-n2^{n-1}`], [S`=(n+2)2^{n-1}`]], [[S`x^2\frac12`], [S`=\frac{x^2}{2}`]],
+  [[S`\left(ax^2+bx+c\right)'`], [S`=2ax+b`]], [[S`\left(e^{\lambda x}\right)'`], [S`=\lambda e^{\lambda x}`]], [[S`\left[\frac{ax^2}{2}\right]_0^1`], [S`=\frac a2`]],
+  [[S`\int_0^{2\pi}d\theta\left[\frac{r^3}{3}\cos^2\theta\right]_0^1`], [S`=\frac\pi3`]], [[S`\int_0^10x\,dx`], [S`=50`]],
+  [[S`x^2-1`], [S`=(x-1)(x+1)`, '等价变形']],
+  // 极坐标、隐式
+  [[S`r=a(1+\cos\theta)`], [S`S=\frac12\int_0^{2\pi}r^2d\theta=\frac{a^2}{2}\int_0^{2\pi}(1+\cos\theta)^2d\theta=\frac32\pi a^2`]],
+  [[S`(r\cos\theta)'`], [S`=r'\cos\theta-r\sin\theta`]],
+  [[S`\sin(xy)=x`], [S`\cos(xy)(y+xy')=1`, '两边求导'], [S`y'=\frac{1-y\cos(xy)}{x\cos(xy)}`, '解出']],
+  // 默认 p+q=1；主线读不懂，中间插了一行旁支；没给出的 \Lambda 不能当成数
+  [[S`p^2q+pq^2`], [S`=pq(p+q)`], [S`=pq`]],
+  [[S`\iint_D(x+y)\,d\sigma`], [S`\iint_Dx\,d\sigma=\int_0^1dx\int_0^1x\,dy=\frac12`], [S`=\frac12+\frac12`], [S`=1`]],
+  [[S`A=\begin{pmatrix}2&1\\1&2\end{pmatrix}`], [S`P=\begin{pmatrix}1&1\\1&-1\end{pmatrix}`], [S`A^n`], [S`=P\Lambda^nP^{-1}`], [S`=\frac12\begin{pmatrix}3^n+1&3^n-1\\3^n-1&3^n+1\end{pmatrix}`]],
+  [[S`A=\begin{pmatrix}1&a\\a&1\end{pmatrix}`], [S`|A|=1-a^2`], [S`|A|=0`, '不可逆'], [S`a=\pm1`]]
 ]

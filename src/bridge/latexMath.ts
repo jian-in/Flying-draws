@@ -46,7 +46,7 @@ export interface Expression {
 
 /** 前面的步骤写过的定义：A=矩阵、f(x)=…、y=… */
 export interface Known {
-  matrices: Map<string, Grid>
+  matrices: Map<string, Expression>
   functions: Map<string, Definition>
 }
 export interface Definition {
@@ -95,6 +95,20 @@ const NAMED_FUNCTIONS: Readonly<Record<string, Fn>> = {
 const PREFIXES = new Set(['\\lim', '\\sum', '\\prod', '\\int', '\\sqrt', '\\pi', '\\det', ...FRACTIONS, ...BINOMIALS, ...Object.keys(NAMED_FUNCTIONS), '\\log'])
 /** 总是取正整数的字母：随机代入小数会把 \cos n\pi=(-1)^n 这类对的式子当成错的 */
 const INTEGER_NAME = /^[ijkmnN]$/
+/** 常当因变量的字母。对 x 求导、取极限时不能把它们当成常数 */
+const DEPENDENT = /^[yzuvw]$/
+/** 常当参数的字母。求导、代入上下限时，有别的字母就不会是对它 */
+const PARAMETER = /^(?:[abcglA-Z]|\\(?:alpha|beta|lambda|mu|sigma|omega))(?:_|$)/
+
+/** 一个式子求导、代入时是对哪个变量。\cos nx 里的 n 是整数，ax^2 里的 a 是参数，都不会是它。看不出来时是空的 */
+export function mainVariable(names: Iterable<string>, integers: ReadonlySet<string>): string {
+  let candidates = [...names]
+  for (const unlikely of [(name: string) => integers.has(name), (name: string) => PARAMETER.test(name)]) {
+    const rest = candidates.filter((name) => !unlikely(name))
+    if (rest.length) candidates = rest
+  }
+  return candidates.length === 1 ? candidates[0] : ''
+}
 
 const isVariable = (token: string): boolean => VARIABLE.test(token)
 const isFunction = (token: string): boolean => token === '\\log' || Object.hasOwn(NAMED_FUNCTIONS, token)
@@ -393,11 +407,9 @@ export function parseExpression(source: readonly string[], known: Known = NOTHIN
     }
     bound.add(name)
   }
-  /** 求导、代入的是哪个变量。\cos nx 里的 n 是整数，不会是它 */
   const only = (names: Set<string>): string => {
-    const continuous = [...names].filter((name) => !integers.has(name))
-    const [name, ...more] = continuous.length ? continuous : names
-    if (!name || more.length) throw new Error('看不出是对哪个变量')
+    const name = mainVariable(names, integers)
+    if (!name) throw new Error('看不出是对哪个变量')
     return name
   }
   const within = <T>(end: number, parse: () => T): T => {
@@ -458,6 +470,8 @@ export function parseExpression(source: readonly string[], known: Known = NOTHIN
   function oneCharacter(): Evaluate {
     const token = peek()
     if (!/^\d{2,}$/.test(token)) return single()
+    // \int_0^10x 排出来是上限 1，可多半是漏了花括号
+    if (token[1] === '0') throw new Error('上下标可能漏了花括号')
     tokens[i] = token.slice(1)
     return number(token[0])
   }
@@ -660,7 +674,7 @@ export function parseExpression(source: readonly string[], known: Known = NOTHIN
     const mark = seen.length
     const body = over(name, product)
     // 曲线上的 y 随 x 变，取极限时不能当成常数
-    if ([...freeSince(mark)].some((free) => /^[yzuvw]$/.test(free) && free !== name)) throw new Error('y 多半是 x 的函数')
+    if ([...freeSince(mark)].some((free) => DEPENDENT.test(free) && free !== name)) throw new Error('y 多半是 x 的函数')
     bind(mark, name)
     limits.add(name)
     approximate = true
@@ -712,10 +726,18 @@ export function parseExpression(source: readonly string[], known: Known = NOTHIN
     }
     const names = freeSince(mark)
     if (by.some(([name]) => !names.has(name))) throw new Error('求导对象里没有自变量')
-    if (sign === 'd' && [...names].some((name) => /^[yzuvw]$/.test(name) && name !== by[0][0])) throw new Error('y 多半是 x 的函数')
+    if (sign === 'd' && [...names].some((name) => DEPENDENT.test(name) && name !== by[0][0])) throw new Error('y 多半是 x 的函数')
     approximate = true
     states(start)
     return by.reduceRight<Evaluate>((f, [name, n]) => (values, base) => differentiate(along(f, name, values, base), values[name], n as 1 | 2), operand)
+  }
+
+  /** 用上前面给的定义时，里面的字母也跟着带进来 */
+  const bring = (body: Expression, except = ''): void => {
+    for (const name of body.variables) if (name !== except) variable(name)
+    for (const name of body.integers) integers.add(name)
+    approximate ||= body.approximate
+    logs ||= body.logs
   }
 
   /** 前面写过 f(x)=…、y=…，就能算 f(1)、f'(x)、y' */
@@ -724,12 +746,13 @@ export function parseExpression(source: readonly string[], known: Known = NOTHIN
     while (take("'")) order++
     if (order > 2) throw new Error('只验到二阶导数')
     if (order && bare && parameter !== 'x' && known.functions.has('x')) throw new Error('参数方程的 y 撇是对 x 求导')
+    if (order && [...body.variables].some((name) => DEPENDENT.test(name) && name !== parameter)) throw new Error('y=ux 里的 u 多半也随 x 变')
+    // f(1)=a+b+c、f(2x)=4x^2 是在陈述结果；f(a)=a 可能是方程
+    const evaluated = peek() === '(' && !(isVariable(tokens[i + 1]) && symbolAt(i + 1).end === closeOf(tokens, i))
     const at = peek() === '(' ? scalar(group('(')) : variable(parameter)
-    for (const name of body.variables) if (name !== parameter) variable(name)
-    for (const name of body.integers) integers.add(name)
-    approximate ||= body.approximate || order > 0
-    logs ||= body.logs
-    if (order) claim = given = true
+    if (order || evaluated) claim = given = true
+    bring(body, parameter)
+    approximate ||= order > 0
     const f = scalar(body.value)
     return (values, base) => {
       const curve = along(f, parameter, values, base)
@@ -788,7 +811,8 @@ export function parseExpression(source: readonly string[], known: Known = NOTHIN
     if (!matrix && name.startsWith('\\vec')) throw new Error('没给出坐标的向量')
     if (matrix) {
       claim = given = true
-      return matrix
+      bring(matrix)
+      return matrix.value
     }
     if (unit && (name === 'E' || name === 'I')) return { rows: unit, cols: unit, at: () => identity(unit) }
     const next = peek()
@@ -974,9 +998,11 @@ export function parseExpression(source: readonly string[], known: Known = NOTHIN
         continue
       }
       const explicit = ['*', '/', '\\cdot', '\\times', '\\div'].includes(peek()) ? tokens[i++] : ''
-      if (!explicit && !startsFactor(peek())) return left
+      // n2^n 是 n 乘 2^n
+      const numeral = NUMBER.test(peek()) && tokens[i + 1] === '^' && !NUMBER.test(tokens[i - 1])
+      if (!explicit && !numeral && !startsFactor(peek())) return left
       // 2\frac13 可能是带分数
-      const [, top, bottom] = explicit ? [] : /^\d+\\[dt]?frac\{?(\d+?)\}?\{?(\d+)\}?/.exec(tokens.slice(i - 1, i + 7).join('')) ?? []
+      const [, top, bottom] = explicit || tokens[i - 2] === '^' ? [] : /^\d+\\[dt]?frac\{?(\d+?)\}?\{?(\d+)\}?/.exec(tokens.slice(i - 1, i + 7).join('')) ?? []
       if (Number(top) < Number(bottom)) throw new Error('分不清是带分数还是乘法')
       const right = explicit ? signed() : power()
       if (explicit === '/' || explicit === '\\div') {
@@ -1007,8 +1033,8 @@ export function parseExpression(source: readonly string[], known: Known = NOTHIN
     // E、I 当单位矩阵：阶数从式子里别的方阵看出来
     const sizes = new Set<number>()
     for (let j = 0; j < tokens.length; j++) {
-      const matrix = isVariable(tokens[j]) ? known.matrices.get(symbolAt(j).name) : undefined
-      if (matrix && matrix.rows === matrix.cols) sizes.add(matrix.rows)
+      const matrix = isVariable(tokens[j]) ? known.matrices.get(symbolAt(j).name)?.value : undefined
+      if (matrix && isGrid(matrix) && matrix.rows === matrix.cols) sizes.add(matrix.rows)
       if (!isMatrix(tokens[j])) continue
       const close = closeOf(tokens, j)
       const rows = outside(tokens, j + 1, close, (token, k) => token === '\\\\' && k < close - 1).length + 1
@@ -1023,7 +1049,7 @@ export function parseExpression(source: readonly string[], known: Known = NOTHIN
     if ([...bound].some((name) => variables.has(name))) return null
     // 没有被求和占用的 i、j 多半是虚数单位
     if (variables.has('i') || variables.has('j')) return null
-    const capitals = [...variables].filter((name) => /^[ABD-JLMOPQUW-Z]/.test(name))
+    const capitals = [...variables].filter((name) => /^(?:[ABD-JLMOPQUW-Z]|\\Lambda)/.test(name))
     if (capitals.length > 1 && capitals.some((name) => name === 'E' || name === 'I')) return null
     // 和给出的矩阵混在一起的大写字母多半也是矩阵，不能当成数约掉
     if (capitals.length && hasMatrix(0, tokens.length)) return null

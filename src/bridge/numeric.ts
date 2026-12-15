@@ -399,7 +399,9 @@ function infiniteSum(term: Fn, from: number): number {
   const denominators: number[] = []
   let sum = 0
   let value = NaN
-  let steady = 0
+  let change = Infinity
+  let best = NaN
+  let error = Infinity
   let quiet = 0
   for (let k = from, n = 0; k < from + 100; k++) {
     const a = term(k)
@@ -420,11 +422,13 @@ function infiniteSum(term: Fn, from: number): number {
     }
     n++
     const next = numerators[0] / denominators[0]
-    steady = Math.abs(next - value) <= 1e-9 * scaleOf(next) ? steady + 1 : 0
-    value = next
-    if (steady >= 2 && n > 6) return value
+    // 连着两次都没怎么动才算稳；再往后会被舍入误差带偏，留着最稳的那个
+    const moved = Math.abs(next - value)
+    if (n > 6 && Math.max(moved, change) < error) [best, error] = [next, Math.max(moved, change)]
+    ;[value, change] = [next, moved]
+    if (error <= 1e-15 * scaleOf(best)) break
   }
-  return NaN
+  return error <= 1e-9 * scaleOf(best) ? best : NaN
 }
 
 export function factorial(n: number, step: 1 | 2 = 1): number {
