@@ -79,13 +79,13 @@ test('卡片按批次堆放节点、文字和公式，实际扩框会推开右�
     { op: 'add_node', id: 'reason', frame: 'a', label: '条件' },
     { op: 'add_image', id: 'math', frame: 'F1', source: { ...imageSource, w: 410, h: 160 } }
   ], initial)
-  assert.deepEqual([draw.texts[0].y, draw.nodes[0].y, draw.images![0].y], [24, 63, 137])
+  assert.deepEqual([draw.texts[0].y, draw.nodes[0].y, draw.images![0].y], [24, 68, 142])
   assert.deepEqual(draw.frameLayout?.affectedRefs, ['a', 'b', 'b-text', 'c', 'c-text', 'd', 'd-text'])
   await canvas.run(draw)
-  assert.deepEqual([canvas.find('a').width, canvas.find('a').height], [458, 321])
+  assert.deepEqual([canvas.find('a').width, canvas.find('a').height], [458, 326])
   assert.deepEqual([canvas.find('b').x, canvas.find('b-text').x], [538, 562])
   assert.equal(canvas.find('b-text').updated, 101)
-  assert.deepEqual([canvas.find('c').y, canvas.find('d').y, canvas.find('d-text').y], [401, 401, 425])
+  assert.deepEqual([canvas.find('c').y, canvas.find('d').y, canvas.find('d-text').y], [406, 406, 430])
   assert.equal(canvas.find(draw.images![0].elementId).frameId, 'a')
   assert.equal(canvas.scene().find((el) => el.type === 'text' && el.containerId === draw.nodes[0].elementId)?.frameId, 'a')
 })

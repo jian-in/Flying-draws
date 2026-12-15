@@ -23,8 +23,8 @@ body,
   --fd-marker: color-mix(in srgb, var(--fd-primary) 70%, transparent);
   --fd-note: color-mix(in srgb, var(--fd-primary) 46%, var(--fd-surface));
   --fd-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  /* Excalidraw 会把这两套本地字体注册到页面上；没载入时回落到界面字体 */
-  --fd-hand: Excalifont, Xiaolai, Assistant, system-ui, 'Microsoft YaHei', sans-serif;
+  /* 西文用 Excalidraw 注册的手写体，中文用楷体（--fd-kai 由 canvas/agentFont.ts 给出）；没装楷体时才用小赖体 */
+  --fd-hand: Excalifont, var(--fd-kai, KaiTi), Xiaolai, Assistant, system-ui, 'Microsoft YaHei', sans-serif;
   --fd-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%236f6d63' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.6L6 7.6L9 4.6'/%3E%3C/svg%3E");
 }
 :root[data-fd-theme='dark'] .fd-agent {
@@ -1332,6 +1332,13 @@ body {
   border-radius: 50%;
   margin-right: 6px;
   vertical-align: middle;
+}
+
+/* 卡片标题：Excalidraw 写死 14px 浅灰，1080p 屏上看不清。和画布上代理写的字用一套字体 */
+.excalidraw div[id*='-frame-name-'] {
+  font-family: KaTeX_Main, var(--fd-kai, KaiTi), Assistant, system-ui, sans-serif;
+  font-size: 18px !important;
+  color: color-mix(in srgb, var(--fd-ink) 68%, var(--fd-paper)) !important;
 }
 
 /* 「描边宽度」换成 0–100 的滑杆（StrokeWidthSlider.tsx）：藏掉原来的三个档位按钮 */

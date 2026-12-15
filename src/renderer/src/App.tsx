@@ -27,6 +27,7 @@ import { scenePrefsKey } from '../../shared/scenePrefs'
 import type { OnChange, SceneArgs, Api, HiddenMap, AuthorFilter, SeatEntry, SkeletonList, SceneEl, Loose } from './canvas/types'
 import { SAVE_DELAY_MS, elementsVersion, extractPlacedResults, unmaskElements, placementArea, snapshot, exportScenePng, packScene, PAPER_COLOR, boardBackground, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, originalImage, userIsBusy, showElements, AGENT_COLOR } from './canvas/scene'
 import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter, reconcileHiddenState, masking } from './canvas/filters'
+import { agentText, loadAgentFont } from './canvas/agentFont'
 import { applyPlan } from './canvas/applyPlan'
 import { backgroundApi } from './canvas/backgroundScene'
 import { renderMathImages } from './canvas/mathImage'
@@ -104,6 +105,7 @@ export default function App() {
       if (!live.has(board) && board !== boardInfo.board) draftKeys.current.delete(board)
     }
   }, [boards, boardInfo.board])
+  useEffect(loadAgentFont, [])
   // 从别的窗口回来时重新列一遍：画板文件可能刚从回收站还原，或在资源管理器里拷了进来
   useEffect(() => {
     const refresh = () => void window.flyingdraws.listBoards().then((list) => setBoards(list.boards)).catch(() => undefined)
@@ -1855,13 +1857,13 @@ export default function App() {
                 height: Math.abs(plan.edge.points[1][1]),
                 points: plan.edge.points,
                 endArrowhead: 'arrow',
-                label: { text: plan.edge.label, fontSize: 14 }
+                label: { text: plan.edge.label, ...agentText(18) }
               })
             }
             // 改前圈选位置投到改后截图上：红色虚线框 + 编号，只是对照用，不进语义层
             for (const overlay of plan.overlays) {
               skeletons.push({ type: 'rectangle', id: overlay.id, x: overlay.x, y: overlay.y, width: overlay.w, height: overlay.h })
-              skeletons.push({ type: 'text', id: `${overlay.id}_lbl`, x: overlay.x, y: Math.max(plan.y, overlay.y - 20), text: overlay.label, fontSize: 14 })
+              skeletons.push({ type: 'text', id: `${overlay.id}_lbl`, x: overlay.x, y: Math.max(plan.y, overlay.y - 24), text: overlay.label, ...agentText(18) })
             }
             const overlayIds = new Set(plan.overlays.flatMap((o) => [o.id, `${o.id}_lbl`]))
             if (plan.caption) {
@@ -1871,7 +1873,7 @@ export default function App() {
                 x: plan.caption.x,
                 y: plan.caption.y,
                 text: plan.caption.text,
-                fontSize: plan.caption.fontSize
+                ...agentText(plan.caption.fontSize)
               })
             }
 

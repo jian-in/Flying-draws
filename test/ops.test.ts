@@ -152,7 +152,7 @@ test('用 N1 这样的编号连到已有节点，并记下引用了哪些已有�
   )
   assert.equal(plan.edges[0].fromElementId, 'rb')
   assert.deepEqual(plan.existingRefs.sort(), ['ra', 'rb'])
-  assert.deepEqual([plan.texts[0].x, plan.texts[0].y > 60], [0, true])
+  assert.deepEqual([plan.texts[0].x, plan.texts[0].y > 60], [-10, true])
 })
 
 test('指令有问题时整批拒绝，错误信息说明是哪一条', () => {
@@ -873,7 +873,7 @@ test('move 与新节点、显式宽度、新连线和旁注共用最终框体', 
   assert.deepEqual(move.fromBbox, box(-50, 0, 200, 60))
   assert.deepEqual(move.toBbox, box(node.x - 230, node.y, 200, 60))
   assert.deepEqual([plan.edges[0].x, plan.edges[0].y], [node.x - 22, node.y + 30])
-  assert.deepEqual([plan.texts[0].x, plan.texts[0].y], [move.toBbox.x + 76, node.y + 74])
+  assert.deepEqual([plan.texts[0].x, plan.texts[0].y], [move.toBbox.x + 71, node.y + 74])
 })
 
 test('update_node 的虚拟扩宽保留中心、封顶、只扩不缩，并供近置与旁注使用', () => {
@@ -886,7 +886,7 @@ test('update_node 的虚拟扩宽保留中心、封顶、只扩不缩，并供�
     { op: 'add_text', text: '旁注', near: 'N1' }
   ], graph, ids())
   const [move] = plan.moves
-  assert.equal(move.fromBbox.w, 360)
+  assert.equal(move.fromBbox.w, 424)
   assert.equal(move.fromBbox.x + move.fromBbox.w / 2, 50)
   assert.equal(move.fromBbox.y + move.fromBbox.h / 2, 30)
   assert.equal(move.toBbox.x, 720)
@@ -894,8 +894,8 @@ test('update_node 的虚拟扩宽保留中心、封顶、只扩不缩，并供�
   assert.equal(plan.texts[0].y, move.toBbox.y + move.toBbox.h + 14)
 })
 
-test('update_node 的虚拟高度使用 25px 行高和形状的 10px 内边距，显式高度优先', () => {
-  for (const [type, expected] of [['rectangle', 85], ['ellipse', 120], ['diamond', 170]] as const) {
+test('update_node 的虚拟高度使用 30px 行高和形状的 10px 内边距，显式高度优先', () => {
+  for (const [type, expected] of [['rectangle', 100], ['ellipse', 141], ['diamond', 200]] as const) {
     const graph = buildGraph([{ ...existing[0], type, width: 240 }])
     const ops: DrawOp[] = [{ op: 'update_node', id: 'N1', label: 'A\nB\nC' }, { op: 'move', id: 'N1', x: 300, y: 200 }]
     const [move] = planOps(ops, graph, ids()).moves
@@ -904,6 +904,10 @@ test('update_node 的虚拟高度使用 25px 行高和形状的 10px 内边距�
     const explicit = planOps([...ops, { op: 'set_style', id: 'N1', height: 45 }], graph, ids())
     assert.equal(explicit.moves[0].fromBbox.h, 45)
   }
+  // 老画板上的字还是原来的字号：按它自己的字号估，不按现在的默认字号
+  const old = [{ ...existing[0], width: 240 }, { id: 'old', type: 'text', x: 0, y: 0, width: 60, height: 25, text: '旧', containerId: 'ra', fontSize: 20 }]
+  assert.equal(planOps([{ op: 'update_node', id: 'N1', label: 'A\nB\nC' }, { op: 'move', id: 'N1', x: 300, y: 200 }], buildGraph(old), ids(), { elements: old }).moves[0].fromBbox.h, 85)
+
   const [moved] = planOps([
     { op: 'update_node', id: 'N1', label: '短' }, { op: 'move', id: 'N1', dy: 20 }
   ], buildGraph([{ ...existing[0], height: 200 }]), ids()).moves

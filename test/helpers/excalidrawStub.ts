@@ -211,6 +211,7 @@ export async function load(url, context, nextLoad) {
         export const exportToBlob = (...args) => stub().exportToBlob(...args);
         export const serializeAsJSON = (...args) => stub().serializeAsJSON(...args);
         export const Excalidraw = () => null;
+        export const FONT_FAMILY = { Excalifont: 5 };
       \`
     }
   }

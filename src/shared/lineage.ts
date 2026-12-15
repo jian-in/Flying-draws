@@ -12,7 +12,7 @@ export { shouldAutoPlaceResultImage }
 
 export const LINEAGE_GAP_X = 160
 export const LINEAGE_ROW_GAP_Y = 80
-const CAPTION_OFFSET_Y = 28
+const CAPTION_OFFSET_Y = 32
 const MAX_DISPLAY_WIDTH = 700
 const MAX_DISPLAY_HEIGHT = 500
 
@@ -517,7 +517,7 @@ export function planImageLineage(input: PlanImageLineageInput): ImageLineagePlan
     text: formatLineageCaption(versionNumber, natW > 0 && natH > 0 ? { w: natW, h: natH } : null),
     x,
     y: y - CAPTION_OFFSET_Y,
-    fontSize: 16
+    fontSize: 20
   }
 
   return {

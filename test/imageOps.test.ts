@@ -27,6 +27,16 @@ test('add_image 的 svg 换成带尺寸的 data URL，同样的内容 fileId 相
   assert.equal(b.width, 150, '显示宽高原样保留给 planOps')
 })
 
+test('代理手写的 SVG 没指定字体时补上楷体；自己写了字体的不动', async () => {
+  const text = async (svg: string) => {
+    const [image] = await resolveImageOps([{ op: 'add_image', svg }], noMath) as AddImageOp[]
+    return Buffer.from(image.source!.dataURL.split(',')[1], 'base64').toString('utf8')
+  }
+  assert.match(await text('<svg viewBox="0 0 9 9"><text>极小值</text></svg>'), /^<svg font-family="&quot;LXGW WenKai&quot;, KaiTi,[^"]*serif" viewBox="0 0 9 9">/)
+  const own = '<svg viewBox="0 0 9 9"><text font-family="Arial">极小值</text></svg>'
+  assert.equal(await text(own), own)
+})
+
 test('add_image 的 data 按文件头认格式：data URL 和裸 base64 都行，最长边默认不超过上限', async () => {
   const [fromUrl, bare] = await resolveImageOps([
     { op: 'add_image', data: `data:image/png;base64,${PNG_1X1}` },
@@ -67,7 +77,7 @@ test('add_math 交给 renderMath 排版，带默认参数，结果换成记着 L
     { op: 'add_math', latex: 'x^2', display: false, font_size: 28, color: '#E03131', x: 5, y: 6 }
   ], render)
   assert.deepEqual(seen, [
-    { latex: '\\frac{1}{2}', display: true, fontSize: 20, color: '#1e1e1e' },
+    { latex: '\\frac{1}{2}', display: true, fontSize: 24, color: '#1e1e1e' },
     { latex: 'x^2', display: false, fontSize: 28, color: '#e03131' }
   ])
   assert.equal(out[0].op, 'add_node')

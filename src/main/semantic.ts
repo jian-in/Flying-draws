@@ -39,6 +39,7 @@ export interface SceneElement {
   version?: number
   updated?: number
   text?: string
+  fontSize?: number
   fileId?: string | null
   scale?: readonly [number, number]
   crop?: ImageCrop | null

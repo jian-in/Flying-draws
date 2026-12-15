@@ -8,6 +8,7 @@
 // 题目卡片连同成员移动，内容超出卡片时扩框并避开相邻卡片。
 import dagre from '@dagrejs/dagre'
 // 带 .ts 后缀：单元测试是用 node 直接跑这些文件的，node 不会自己补后缀
+import { AGENT_FONT_SIZE } from '../shared/agentText.ts'
 import { AUTO_TEXT_MAX_W, containerHeightFor, containerWidthFor, exitPoint, type Bbox, type ShapeBox } from '../shared/geometry.ts'
 import { FRAME_GAP, FRAME_PAD, frameLayoutStamp, frameMemberIds, isFrameKind, layoutFrameBoxes, placeFrameBox } from '../shared/canvasPlan.ts'
 import type {
@@ -105,29 +106,28 @@ const BLOCK_GAP = 100 // 新画的一块离已有内容多远
 const EDGE_GAP = 8 // 箭头端点离节点轮廓多远
 const TEXT_GAP = 14
 const FRAME_FLOW_GAP = 60 // 卡片里连着线的两个节点之间的距离：箭头两端离边框各留约 8px，实际箭身约 44px，看得清
-const FONT_SIZE = 20
-const LINE_H = FONT_SIZE * 1.25
+const LINE_HEIGHT = 1.25
 const BOUND_TEXT_INSET = 10 // Excalidraw 0.18.1 的绑定文字四边各留 5px
 const START: [number, number] = [100, 100] // 空画板上新内容的左上角
 
 // 估算一段文字的宽度：中日韩文字按一个字号宽，其他按 0.6 个字号。
 // 只用来定节点大小和给排版留空，页面里真正的文字尺寸由 Excalidraw 量。
-export function estimateTextWidth(text: string): number {
+export function estimateTextWidth(text: string, fontSize = AGENT_FONT_SIZE): number {
   let longest = 0
   for (const line of text.split('\n')) {
     let w = 0
-    for (const ch of line) w += /[⺀-鿿가-힯＀-￯]/.test(ch) ? FONT_SIZE : FONT_SIZE * 0.6
+    for (const ch of line) w += /[⺀-鿿가-힯＀-￯]/.test(ch) ? fontSize : fontSize * 0.6
     if (w > longest) longest = w
   }
   return Math.ceil(longest)
 }
 
-function textSize(text: string): { w: number; h: number } {
-  return { w: estimateTextWidth(text), h: Math.ceil(text.split('\n').length * LINE_H) }
+function textSize(text: string, fontSize = AGENT_FONT_SIZE): { w: number; h: number } {
+  return { w: estimateTextWidth(text, fontSize), h: Math.ceil(text.split('\n').length * fontSize * LINE_HEIGHT) }
 }
 
 function nodeSize(shape: NodeShape, label: string | null): { w: number; h: number } {
-  const t = label ? textSize(label) : { w: 0, h: LINE_H }
+  const t = textSize(label ?? '')
   return {
     w: containerWidthFor(shape, t.w, NODE_MIN_W),
     h: containerHeightFor(shape, t.h, NODE_H)
@@ -542,21 +542,22 @@ function moveTargets(graph: SemanticGraph): MoveTarget[] {
   ]
 }
 
-function resizedNodeBox(old: Box, style: PlannedStyle | undefined, update: DrawPlan['updates'][number] | undefined): Box {
+// fontSize：改字时保留节点原来的字号，没写过字的才用默认的
+function resizedNodeBox(old: Box, style: PlannedStyle | undefined, update: DrawPlan['updates'][number] | undefined, fontSize = AGENT_FONT_SIZE): Box {
   const shape = style?.shape ?? old.shape
   const label = update?.label
   const autoWidth = label && (!update.relayout || shape !== old.shape)
-    ? containerWidthFor(shape, Math.min(estimateTextWidth(label), AUTO_TEXT_MAX_W), NODE_MIN_W)
+    ? containerWidthFor(shape, Math.min(estimateTextWidth(label, fontSize), AUTO_TEXT_MAX_W), NODE_MIN_W)
     : old.w
   const w = style?.w ?? Math.max(old.w, autoWidth)
   // 估算文字按 Excalidraw 的有效内宽折行后所需的高度。
   const innerScale = shape === 'diamond' ? 0.5 : shape === 'ellipse' ? Math.SQRT1_2 : 1
   const innerWidth = Math.max(1, Math.round(w * innerScale) - BOUND_TEXT_INSET)
   const lineCount = label ? label.split('\n').reduce((sum, line) => {
-    const lines = Math.min(Array.from(line).length, Math.ceil(estimateTextWidth(line) / innerWidth))
+    const lines = Math.min(Array.from(line).length, Math.ceil(estimateTextWidth(line, fontSize) / innerWidth))
     return sum + Math.max(1, lines)
   }, 0) : 0
-  const minHeight = Math.round((lineCount * LINE_H + BOUND_TEXT_INSET) / innerScale)
+  const minHeight = Math.round((lineCount * fontSize * LINE_HEIGHT + BOUND_TEXT_INSET) / innerScale)
   const h = style?.h ?? (label ? Math.max(old.h, NODE_H, minHeight) : old.h)
   return { x: old.x + (old.w - w) / 2, y: old.y + (old.h - h) / 2, w, h, shape }
 }
@@ -969,12 +970,13 @@ export function planOps(
   const virtualBoxes = new Map<string, Bbox>()
   const reshapedRefs = new Set<string>()
   const nodeUpdates = new Map(updates.map((update) => [update.elementId, update]))
+  const labelSizes = new Map([...rawById.values()].map((el) => [el.type === 'text' ? el.containerId : null, el.fontSize]))
   for (const node of graph.nodes) {
     if (!['rectangle', 'ellipse', 'diamond'].includes(node.kind) || deletes.has(node.ref)) continue
     const style = styles.get(node.ref)
     const update = nodeUpdates.get(node.ref)
     if (!style && !update) continue
-    const next = resizedNodeBox({ ...node.bbox, shape: node.kind }, style, update)
+    const next = resizedNodeBox({ ...node.bbox, shape: node.kind }, style, update, labelSizes.get(node.ref))
     nodeShapes.set(node.ref, next.shape)
     virtualBoxes.set(node.ref, { x: next.x, y: next.y, w: next.w, h: next.h })
     if (next.shape !== node.kind || next.w !== node.bbox.w || next.h !== node.bbox.h) reshapedRefs.add(node.ref)
@@ -1274,7 +1276,7 @@ export function planOps(
       // 旋转过的成员按实际占地算，免得新内容叠到它露出来的部分上（与页面扩框的 childBox 一致）
       const box = virtualBoxes.get(ref) ?? (raw ? rotatedBbox(bboxOf(raw), raw.angle) : semanticBoxes.get(ref))
       const edit = textEdits.find((text) => text.elementId === ref)
-      return box ? [edit ? { ...box, ...textSize(edit.text) } : box] : []
+      return box ? [edit ? { ...box, ...textSize(edit.text, raw?.fontSize) } : box] : []
     }))
   }
   const editedTextRefs = new Set(textEdits.map(({ elementId }) => elementId))
@@ -1569,6 +1571,7 @@ const TRACE_SPACE_MAX = 20000
 const TRACE_GAP = 60 // 还原出来的一块和原图之间留多宽
 const TRACE_FONT_MIN = 8
 const TRACE_FONT_MAX = 120
+const TRACE_FONT_DEFAULT = 20 // 没说字号时用的：框是照着原图定的，比别处小一点，免得把框撑开
 
 function planTrace(
   op: TraceImageOp,
@@ -1649,7 +1652,7 @@ function planTrace(
       }
       const c = color(el.color, at)
       const f = color(el.fill, at, true)
-      const fs = fontSize(el.font_size, at) ?? (node.label && node.h < 42 ? Math.round(Math.min(20, Math.max(TRACE_FONT_MIN, node.h * 0.55))) : undefined)
+      const fs = fontSize(el.font_size, at) ?? (node.label ? Math.round(Math.min(TRACE_FONT_DEFAULT, Math.max(TRACE_FONT_MIN, node.h * 0.55))) : undefined)
       if (c) node.color = c
       if (f) node.fill = f
       if (fs) node.fontSize = fs
@@ -1665,9 +1668,9 @@ function planTrace(
       if (!text) throw new OpsError(`${at}: a text needs "text"`)
       const t: PlannedText = { elementId: newId(), text, x: X(num(el.x, 'x', at)), y: Y(num(el.y, 'y', at)), traced: true }
       const c = color(el.color, at)
-      const fs = fontSize(el.font_size, at)
+      const fs = fontSize(el.font_size, at) ?? TRACE_FONT_DEFAULT
       if (c) t.color = c
-      if (fs) t.fontSize = fs
+      t.fontSize = fs
       texts.push(t)
     } else if ((el as { kind?: unknown }).kind !== 'line') {
       throw new OpsError(`${at}: "kind" must be "box", "text" or "line"`)

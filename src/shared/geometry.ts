@@ -25,7 +25,7 @@ export const TEXT_PAD: Record<BoxShape, number> = {
 }
 
 // update_node 自动扩宽时，单行文字测量宽度上限（超出部分交给 Excalidraw 自动折行撑高）
-export const AUTO_TEXT_MAX_W = 320
+export const AUTO_TEXT_MAX_W = 384
 
 export function containerWidthFor(shape: string, textW: number, minW = 120): number {
   const pad = TEXT_PAD[shape as BoxShape] ?? 1

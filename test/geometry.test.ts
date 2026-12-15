@@ -9,7 +9,7 @@ import {
 } from '../src/shared/geometry.ts'
 
 test('containerWidthFor 与 containerHeightFor 按形状内切留白系数计算', () => {
-  assert.equal(AUTO_TEXT_MAX_W, 320)
+  assert.equal(AUTO_TEXT_MAX_W, 384)
   // 短文本保底最小宽 120
   assert.equal(containerWidthFor('rectangle', 20), 120)
   // 矩形 1x、椭圆 1.4x、菱形 2x

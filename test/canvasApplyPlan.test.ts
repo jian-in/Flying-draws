@@ -413,3 +413,35 @@ test('applyPlan: userIsBusy 中止/签名冲突校验/missing ref 校验，以�
   assert.ok(elements.some((e) => e.id === 'mk1' && e.customData?.flyingdraws?.role === 'marker'))
   assert.ok(elements.some((e) => e.id === 'gh1' && e.customData?.flyingdraws?.role === 'move-ghost'))
 })
+
+test('代理写的字统一用楷体和默认字号，给了字号按给的；改别人写的字不换字体', async () => {
+  let elements: SceneEl[] = [makeBox('blank'), makeBox('n1', { boundElements: [{ id: 't1', type: 'text' }] }), makeText('t1', 'n1', '我自己写的', { fontSize: 28, fontFamily: 5 })]
+  const api = {
+    getSceneElements: () => elements.filter((e) => !e.isDeleted),
+    getSceneElementsIncludingDeleted: () => elements,
+    getAppState: () => ({ cursorButton: 'up', selectedElementIds: {}, scrollX: 0, scrollY: 0, width: 1200, height: 800, zoom: { value: 1 } }),
+    getFiles: () => ({}),
+    updateScene: (arg: { elements?: readonly SceneEl[] }) => { if (arg.elements) elements = [...arg.elements] },
+    scrollToContent: () => undefined
+  } as unknown as Api
+  const plan = emptyPlan({
+    nodes: [
+      { key: 'a', elementId: 'a', shape: 'rectangle', label: '求导', x: 0, y: 300, w: 140, h: 60 },
+      { key: 'b', elementId: 'b', shape: 'rectangle', label: '小字', x: 300, y: 300, w: 140, h: 60, fontSize: 14, traced: true }
+    ],
+    edges: [{ elementId: 'e', fromElementId: 'a', toElementId: 'b', x: 140, y: 330, points: [[0, 0], [160, 0]], label: '令导数为零' }],
+    texts: [{ elementId: 'note', text: '先看定义域', x: 0, y: 400 }],
+    updates: [
+      { elementId: 'blank', textId: 'blank_t', label: '补上标签' },
+      { elementId: 'n1', textId: 'n1_t', label: '改过的字' }
+    ]
+  })
+  await applyPlan(api, plan, null, 'Fuxi', true, '#1971c2', new Map(), () => 'all', 'Fuxi', () => false)
+  const font = (text: string) => {
+    const el = elements.find((e) => e.type === 'text' && !e.isDeleted && (e as { text?: string }).text === text) as { fontFamily?: number; fontSize?: number } | undefined
+    return [el?.fontFamily, el?.fontSize]
+  }
+  assert.deepEqual(['求导', '令导数为零', '先看定义域', '补上标签'].map(font), [[4, 24], [4, 24], [4, 24], [4, 24]])
+  assert.deepEqual(font('小字'), [4, 14])
+  assert.deepEqual(font('改过的字'), [5, 28])
+})

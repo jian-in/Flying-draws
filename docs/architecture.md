@@ -56,6 +56,7 @@ flowchart LR
 | `src/main/semantic.ts` | 阅读序短编号生成、两阶段并查集手绘聚类与标注圈预判、旁注吸附、裁剪/翻转原图像素逆映射（`canvasRectToImagePixels`） | 纯函数，零外部依赖 |
 | `src/main/imageSize.ts` | PNG / GIF / WebP（VP8/VP8L/VP8X）/ JPEG / SVG 二进制头部零依赖像素尺寸解析 | 纯函数，零外部依赖 |
 | `src/main/imageOps.ts` | `add_image` 的 SVG / base64 按文件头识别格式并解析尺寸，`add_math` 交给页面排版后换成带 LaTeX 原文的图片指令 | 纯函数 + 注入的 `renderMath` |
+| `src/renderer/src/canvas/agentFont.ts` | Agent 写的字用什么字体：把楷体清单注册成 Excalidraw 的 4 号字体，数字和字母用 KaTeX 的字体；清单和默认字号在 `src/shared/agentText.ts`，主进程按同一个字号留空。用户自己打的字不受影响 | 渲染进程 |
 | `src/renderer/src/canvas/mathImage.ts` | KaTeX 排版 LaTeX，连同用到的字体（data URL 内嵌）放进 SVG `foreignObject`，按 3 倍栅格化成 PNG | 渲染进程（KaTeX） |
 | `src/main/diff.ts` | `captureBaseline` 提议底稿快照、`diffProposal` 几何去噪与中文自然语言差异合成 | 纯函数，零外部依赖 |
 | `src/main/dock.ts` & `dockGeometry.ts` | `koffi` Win32/DWM FFI、`SetWinEventHook` 跨进程窗口跟随、`DWMWA_EXTENDED_FRAME_BOUNDS` 跨 DPI 隐形边框二次校准 | 主进程（Windows 原生 API） |

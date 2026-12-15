@@ -3,6 +3,7 @@
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import katexCssRaw from 'katex/dist/katex.min.css?raw'
+import { KAI_FONTS } from '../../../shared/agentText'
 import type { MathRenderRequest, MathRenderResult } from '../../../shared/canvasPlan'
 import { mathPngAsSvg } from './mathImageFiles'
 
@@ -57,9 +58,10 @@ const FONT_RULES: FontFaceRule[] = [...katexCssRaw.matchAll(FONT_FACE_RE)].flatM
   }]
 })
 const BASE_CSS = katexCssRaw.replace(FONT_FACE_RE, '')
-// 显示模式去掉上下外边距、改成左对齐，量出来的就是公式本身的大小
+// 显示模式去掉上下外边距、改成左对齐，量出来的就是公式本身的大小。
+// KaTeX 没有中文字体，给中文单独标了 cjk_fallback：不指定的话会掉到又细又淡的宋体
 const HOST_CLASS = 'fd-math-host'
-const HOST_CSS = `.${HOST_CLASS} .katex-display{margin:0}.${HOST_CLASS} .katex-display>.katex{text-align:left}`
+const HOST_CSS = `.${HOST_CLASS} .katex-display{margin:0}.${HOST_CLASS} .katex-display>.katex{text-align:left}.${HOST_CLASS} .cjk_fallback{font-family:${KAI_FONTS},serif}`
 
 const SCALE = 3 // 按 3 倍栅格化，放大画布时公式不糊
 const MAX_CANVAS_SIDE = 8192

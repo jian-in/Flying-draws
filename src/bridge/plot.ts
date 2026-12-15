@@ -5,9 +5,14 @@ export const MAX_PLOT_FUNCTIONS = 4
 export const MAX_PLOT_POINTS = 12
 const COLORS = ['#1971c2', '#e03131', '#2f9e44', '#f08c00']
 const SAMPLES = 800
-const MARGIN = { left: 42, right: 16, top: 16, bottom: 28 }
+const MARGIN = { left: 50, right: 20, top: 20, bottom: 34 }
 const PLACE_KEYS = ['frame', 'id', 'near', 'side', 'gap', 'x', 'y'] as const
-const FONT = 'system-ui, -apple-system, &quot;Microsoft YaHei&quot;, sans-serif'
+// 中文楷体、数字和字母用衬线体，和画布上代理写的字一致（桥接不能依赖 shared，楷体清单和 src/shared/agentText.ts 各写一份）
+const FONT = '&quot;Times New Roman&quot;, &quot;LXGW WenKai&quot;, KaiTi, STKaiti, &quot;Kaiti SC&quot;, BiauKai, serif'
+const TICK_SIZE = 14
+const LABEL_SIZE = 17
+// 标注常压在曲线上，衬一圈白边才看得清
+const HALO = 'paint-order="stroke" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"'
 
 interface PlotFunction {
   latex?: unknown
@@ -124,19 +129,19 @@ export function expandPlot(op: Record<string, unknown>, index: number): { image:
   parts.push(`<path d="M${round(MARGIN.left + innerW + 8)} ${round(axisY)} l-7 -3.5 v7 z" fill="#495057"/>`)
   parts.push(`<line x1="${round(axisX)}" y1="${MARGIN.top + innerH}" x2="${round(axisX)}" y2="${MARGIN.top - 8}" stroke="#495057" stroke-width="1.2"/>`)
   parts.push(`<path d="M${round(axisX)} ${MARGIN.top - 8} l-3.5 7 h7 z" fill="#495057"/>`)
-  parts.push(`<text x="${round(MARGIN.left + innerW + 4)}" y="${round(axisY - 7)}" font-size="12" font-style="italic" fill="#495057" text-anchor="end">x</text>`)
-  parts.push(`<text x="${round(axisX + 7)}" y="${MARGIN.top - 1}" font-size="12" font-style="italic" fill="#495057">y</text>`)
+  parts.push(`<text x="${round(MARGIN.left + innerW + 4)}" y="${round(axisY - 8)}" font-size="${LABEL_SIZE}" font-style="italic" fill="#495057" text-anchor="end">x</text>`)
+  parts.push(`<text x="${round(axisX + 7)}" y="${MARGIN.top}" font-size="${LABEL_SIZE}" font-style="italic" fill="#495057">y</text>`)
   for (const t of xTicks) {
     if (Math.abs(sx(t) - axisX) < 1 && axisX !== sx(a)) continue
     parts.push(`<line x1="${round(sx(t))}" y1="${round(axisY - 3)}" x2="${round(sx(t))}" y2="${round(axisY + 3)}" stroke="#495057"/>`)
-    parts.push(`<text x="${round(sx(t))}" y="${round(Math.min(axisY + 15, height - 6))}" font-size="10.5" fill="#495057" text-anchor="middle">${tickLabel(t)}</text>`)
+    parts.push(`<text x="${round(sx(t))}" y="${round(Math.min(axisY + 18, height - 6))}" font-size="${TICK_SIZE}" fill="#495057" text-anchor="middle">${tickLabel(t)}</text>`)
   }
   for (const t of yTicks) {
     if (Math.abs(sy(t) - axisY) < 1) continue
     parts.push(`<line x1="${round(axisX - 3)}" y1="${round(sy(t))}" x2="${round(axisX + 3)}" y2="${round(sy(t))}" stroke="#495057"/>`)
-    parts.push(`<text x="${round(Math.max(axisX - 6, 30))}" y="${round(sy(t) + 3.5)}" font-size="10.5" fill="#495057" text-anchor="end">${tickLabel(t)}</text>`)
+    parts.push(`<text x="${round(Math.max(axisX - 6, 38))}" y="${round(sy(t) + 4.5)}" font-size="${TICK_SIZE}" fill="#495057" text-anchor="end">${tickLabel(t)}</text>`)
   }
-  if (a <= 0 && 0 <= b && lo <= 0 && 0 <= hi) parts.push(`<text x="${round(axisX - 5)}" y="${round(axisY + 13)}" font-size="10.5" fill="#495057" text-anchor="end">O</text>`)
+  if (a <= 0 && 0 <= b && lo <= 0 && 0 <= hi) parts.push(`<text x="${round(axisX - 5)}" y="${round(axisY + 16)}" font-size="${TICK_SIZE}" fill="#495057" text-anchor="end">O</text>`)
 
   // 曲线：取不到值或相邻两点跳过大半个画面（渐近线两侧）就断开
   const breaks = new Set<number>()
@@ -176,12 +181,12 @@ export function expandPlot(op: Record<string, unknown>, index: number): { image:
     curves.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`)
     const label = typeof functions[k].label === 'string' ? functions[k].label.trim() : ''
     if (label && last) {
-      const lx = Math.min(sx(last[0]), MARGIN.left + innerW - 4)
-      let ly = Math.max(sy(last[1]) - 6, MARGIN.top + 11)
+      const lx = Math.min(sx(last[0]), MARGIN.left + innerW) - 10
+      let ly = Math.max(sy(last[1]) - 8, MARGIN.top + 15)
       // 几条曲线从同一处出画面时，标签往下错开一行
-      while (taken.some((y) => Math.abs(y - ly) < 14)) ly += 14
+      while (taken.some((y) => Math.abs(y - ly) < 20)) ly += 20
       taken.push(ly)
-      labels.push(`<text x="${round(lx)}" y="${round(ly)}" font-size="12" fill="${color}" text-anchor="end">${escapeXml(label)}</text>`)
+      labels.push(`<text x="${round(lx)}" y="${round(ly)}" font-size="${LABEL_SIZE}" fill="${color}" ${HALO} text-anchor="end">${escapeXml(label)}</text>`)
     }
   }
   // 采样点落不到渐近线正上方：吸附到附近的整数、半整数、π/2 的倍数这类好看的位置
@@ -208,7 +213,7 @@ export function expandPlot(op: Record<string, unknown>, index: number): { image:
     if (px < a || px > b || py < lo || py > hi) continue
     parts.push(`<circle cx="${round(sx(px))}" cy="${round(sy(py))}" r="3.5" fill="#1e1e1e"/>`)
     const label = typeof p.label === 'string' ? p.label.trim() : ''
-    if (label) parts.push(`<text x="${round(sx(px) + 6)}" y="${round(sy(py) - 6)}" font-size="11.5" fill="#1e1e1e">${escapeXml(label)}</text>`)
+    if (label) parts.push(`<text x="${round(sx(px) + 6)}" y="${round(sy(py) - 8)}" font-size="${LABEL_SIZE}" fill="#1e1e1e" ${HALO}>${escapeXml(label)}</text>`)
   }
   parts.push(...labels)
 

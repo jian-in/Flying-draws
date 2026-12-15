@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto'
 import { parseImageBytesSize, parseSvgTextSize } from './imageSize.ts'
 import { OpsError, type AddImageOp, type AddMathOp, type DrawOp, type ImageSource } from './ops.ts'
+import { AGENT_FONT_SIZE, KAI_FONTS } from '../shared/agentText.ts'
 import type { MathRenderer, MathRenderRequest, MathRenderResult } from '../shared/canvasPlan.ts'
 
 export type { MathRenderer, MathRenderRequest, MathRenderResult }
@@ -12,7 +13,7 @@ export const MAX_IMAGE_BYTES = 3 * 1024 * 1024 // 单张图片解码后的大小
 export const MAX_MATH_PER_CALL = 60
 export const MAX_LATEX_LENGTH = 4000
 export const MAX_IMAGE_DISPLAY = 1200 // 没给宽高时，画布上的默认尺寸最长边不超过这么多
-export const DEFAULT_MATH_FONT_SIZE = 20
+export const DEFAULT_MATH_FONT_SIZE = AGENT_FONT_SIZE
 export const DEFAULT_MATH_COLOR = '#1e1e1e'
 
 const COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i
@@ -68,12 +69,16 @@ function dataSource(raw: string, where: string): ImageSource {
   return { dataURL, mimeType, fileId: fileIdOf(dataURL), ...fitDefault(size) }
 }
 
+/** 代理手写的 SVG 没指定字体时，中文会掉到浏览器默认的宋体：补上楷体 */
+const withKai = (svg: string): string =>
+  svg.includes('<text') && !/font-family/i.test(svg) ? svg.replace(/<svg\b/i, `<svg font-family="${KAI_FONTS.replaceAll('"', '&quot;')}, serif"`) : svg
+
 function imageSource(op: AddImageOp, where: string): ImageSource {
   const given = [op.svg, op.data].filter((v) => v !== undefined && v !== null)
   if (given.length !== 1) throw new OpsError(`${where}: add_image needs exactly one of "svg", "data" or "path"`)
   if (op.svg !== undefined && op.svg !== null) {
     if (typeof op.svg !== 'string' || !op.svg.trim()) throw new OpsError(`${where}: "svg" must be SVG markup`)
-    return svgSource(op.svg.trim(), where)
+    return svgSource(withKai(op.svg.trim()), where)
   }
   if (typeof op.data !== 'string') throw new OpsError(`${where}: "data" must be a base64 string`)
   return dataSource(op.data, where)

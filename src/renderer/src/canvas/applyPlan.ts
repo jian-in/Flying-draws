@@ -2,6 +2,7 @@
 import { flushSync } from 'react-dom'
 import { CaptureUpdateAction, convertToExcalidrawElements, newElementWith } from '@excalidraw/excalidraw'
 import { AUTO_TEXT_MAX_W, containerWidthFor, exitPoint, polylineMidpoint, type ShapeBox } from '../../../shared/geometry'
+import { agentText } from './agentFont'
 import { frameLayoutStamp, frameMemberIds, isFrameKind, layoutFrameBoxes, type DrawPlan, type PlannedFrameLayout, type PlannedMove, type PlannedReroute } from '../../../shared/canvasPlan'
 import { type Api, type HiddenMap, type AuthorFilter, type SkeletonList, type SceneEl, type Loose, patch } from './types'
 import { unmaskElements, elementBox, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, userIsBusy, showElements, AGENT_COLOR, PROPOSAL_OPACITY } from './scene'
@@ -120,11 +121,9 @@ export function applyChanges(
     const label = u.label ?? (u.relayout && old ? ((old as Loose & { originalText?: string }).originalText ?? (old as Loose & { text?: string }).text ?? null) : null)
     const oldFontSize = (old as (Loose & { fontSize?: number }) | undefined)?.fontSize
     const oldFontFamily = (old as (Loose & { fontFamily?: number }) | undefined)?.fontFamily
-    const labelProps = {
-      text: label,
-      ...(oldFontSize ? { fontSize: oldFontSize } : {}),
-      ...(oldFontFamily ? { fontFamily: oldFontFamily } : {})
-    }
+    // 原来有字的保留它的字体字号，第一次写上去的才用代理的
+    const font = old ? { ...(oldFontSize ? { fontSize: oldFontSize } : {}), ...(oldFontFamily ? { fontFamily: oldFontFamily } : {}) } : agentText()
+    const labelProps = { text: label, ...font }
     const grow: Record<string, unknown> = {}
     if (label) {
       let text: SceneEl | undefined
@@ -144,8 +143,7 @@ export function applyChanges(
               x: 0,
               y: 0,
               text: label,
-              ...(oldFontSize ? { fontSize: oldFontSize } : {}),
-              ...(oldFontFamily ? { fontFamily: oldFontFamily } : {})
+              ...font
             }] as unknown as SkeletonList,
             { regenerateIds: false }
           )[0]
@@ -587,7 +585,7 @@ export async function applyPlan(
       ...(n.color ? { strokeColor: n.color } : {}),
       ...(n.fill ? (n.fill === 'transparent' ? { backgroundColor: 'transparent' } : { backgroundColor: n.fill, fillStyle: 'solid' as const }) : {}),
       ...(n.label
-        ? { label: { text: n.label, ...(n.fontSize ? { fontSize: n.fontSize } : {}), ...(n.color ? { strokeColor: n.color } : {}) } }
+        ? { label: { text: n.label, ...agentText(n.fontSize), ...(n.color ? { strokeColor: n.color } : {}) } }
         : {})
     })),
     // 有箭头或要绑到方框上的画成箭头（只有箭头能绑定），其余画成普通折线
@@ -616,7 +614,7 @@ export async function applyPlan(
       // 有拐点的连线画成圆滑的曲线，和用户手画的箭头一个样子
       ...(e.points.length > 2 ? { roundness: { type: 2 } } : {}),
       endArrowhead: 'arrow' as const,
-      ...(e.label ? { label: { text: e.label } } : {})
+      ...(e.label ? { label: { text: e.label, ...agentText() } } : {})
     })),
     ...plan.texts.map((t) => ({
       type: 'text' as const,
@@ -624,7 +622,7 @@ export async function applyPlan(
       x: t.x,
       y: t.y,
       text: t.text,
-      ...(t.fontSize ? { fontSize: t.fontSize } : {}),
+      ...agentText(t.fontSize),
       ...(t.color ? { strokeColor: t.color } : {})
     })),
     ...images.map((img) => ({ type: 'image' as const, id: img.elementId, fileId: img.fileId, x: img.x, y: img.y, width: img.w, height: img.h }))
@@ -708,7 +706,7 @@ export async function applyPlan(
   // 提议里的改动预览标记框：虚线框 + 上方一句说明文字，成组方便用户整处删掉表示不同意
   const markerSkeletons = plan.markers.flatMap((m) => [
     { type: 'rectangle' as const, id: m.frameId, x: m.x, y: m.y, width: m.w, height: m.h },
-    { type: 'text' as const, id: m.noteId, x: m.x, y: m.y - 26, text: m.note }
+    { type: 'text' as const, id: m.noteId, x: m.x, y: m.y - 32, text: m.note, ...agentText() }
   ]) as unknown as SkeletonList
   const markerMeta = new Map(plan.markers.flatMap((m) => [[m.frameId, m], [m.noteId, m]]))
   const markerElements = markerSkeletons.length
@@ -735,7 +733,7 @@ export async function applyPlan(
   // 不和原位标记框共用 groupIds，否则拖落点框会把原位框一起拖走；两者只靠 customData.moveOf 关联。
   const ghostElements = (plan.moveGhosts ?? []).flatMap((g) =>
     convertToExcalidrawElements(
-      [{ type: 'rectangle', id: g.ghostId, x: g.x, y: g.y, width: g.w, height: g.h, label: { text: g.label } }] as unknown as SkeletonList,
+      [{ type: 'rectangle', id: g.ghostId, x: g.x, y: g.y, width: g.w, height: g.h, label: { text: g.label, ...agentText() } }] as unknown as SkeletonList,
       { regenerateIds: false }
     ).map(
       (el) =>

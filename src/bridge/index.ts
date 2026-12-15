@@ -1068,14 +1068,14 @@ const addImageOps = [
           'Use \\text{…} for words (Chinese works), and \\begin{aligned} … \\end{aligned} with & and \\\\ to line up a multi-line derivation.'
       ),
     display: z.boolean().optional().describe('Display style (default true): full-size fractions, limits above and below ∑ and ∫. false gives inline style.'),
-    font_size: z.number().min(8).max(120).optional().describe('Height of normal letters in px (default 20, the same as canvas text).'),
+    font_size: z.number().min(8).max(120).optional().describe('Height of normal letters in px (default 24, the same as canvas text).'),
     color: z.string().optional().describe('Formula color as hex (default "#1e1e1e").'),
     ...imagePlaceFields
   }),
   z.object({
     op: z.literal('add_image'),
     path: z.string().trim().min(1).optional().describe('Path of a local PNG, JPEG, WebP, GIF or SVG file (at most 3 MB); an absolute path is safest. The canvas tool reads the file.'),
-    svg: z.string().min(1).optional().describe('SVG markup that starts with <svg and has width/height or a viewBox.'),
+    svg: z.string().min(1).optional().describe('SVG markup that starts with <svg and has width/height or a viewBox. Leave out font-family to get the canvas font (Kai for Chinese); keep text 16 px or larger.'),
     data: z.string().min(1).optional().describe('Base64 image data, or a data URL like "data:image/png;base64,…".'),
     width: z.number().min(4).max(8000).optional().describe('Width on the canvas in px. Give only width or only height to keep the aspect ratio. Default: the image size, at most 1200 px on the long side.'),
     height: z.number().min(4).max(8000).optional().describe('Height on the canvas in px.'),
@@ -1110,7 +1110,7 @@ const derivationOp = z.object({
     .describe('The derivation, one transformation per step: substituting, cancelling and simplifying are separate steps. Never jump to the result. Supported neighboring expressions linked by "=" are checked numerically. Possible mismatches are marked in red and reported in the tool result.'),
   align: z.boolean().optional().describe('Line up later steps that start with "=" (or another relation) under the first step\'s "=" (default true).'),
   step_gap: z.number().min(0).max(200).optional().describe('Vertical spacing between steps in px (default 10).'),
-  font_size: z.number().min(8).max(120).optional().describe('Height of normal letters in px (default 20).'),
+  font_size: z.number().min(8).max(120).optional().describe('Height of normal letters in px (default 24).'),
   color: z.string().optional().describe('Formula color as hex (default "#1e1e1e"). The "why" notes stay gray.'),
   ...imagePlaceFieldsPlain,
   id: z
