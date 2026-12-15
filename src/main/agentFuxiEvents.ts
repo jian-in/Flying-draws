@@ -185,7 +185,7 @@ export function handleFuxiEvent(host: FuxiEventHost, event: HostEvent): void {
       const visual = resolveVisualStatus(run, run.status, host.state.toolLabels)
       run.status = visual.status
       if (visual.compareImageId) run.compareImageId = visual.compareImageId
-      if (visual.warning) run.verificationWarning = visual.warning
+      if (visual.warning) run.verificationWarning ??= visual.warning
       host.flushDrafts(run)
       run.endedAt = new Date().toISOString()
       for (const approval of run.approvals) approval.answered = true

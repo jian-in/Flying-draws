@@ -93,7 +93,7 @@ export type TraceElement =
   | { kind: 'line'; points: [number, number][]; arrow?: 'none' | 'end' | 'start' | 'both'; color?: string; dashed?: boolean; from?: string; to?: string }
 
 export type DrawOp =
-  | { op: 'add_node'; id: string; label?: string; shape?: NodeShape; x?: number; y?: number; frame?: string }
+  | { op: 'add_node'; id: string; label?: string; shape?: NodeShape; x?: number; y?: number; frame?: string; file?: string }
   | { op: 'add_edge'; from: string; to: string; label?: string }
   | { op: 'add_text'; text: string; near?: string; x?: number; y?: number; frame?: string }
   | AddFrameOp
@@ -128,6 +128,7 @@ export interface PlannedNode {
   color?: string
   fill?: string
   fontSize?: number
+  file?: string // 项目地图上的节点代表哪个文件
 }
 
 export interface PlannedEdge {
@@ -139,6 +140,7 @@ export interface PlannedEdge {
   x: number // 起点
   y: number
   points: [number, number][] // 相对起点的折线，第一个点是 [0, 0]；超过两个点说明绕开了别的节点
+  sharp?: true // 折线照直画，不磨成曲线
 }
 
 export interface PlannedText {
@@ -186,6 +188,7 @@ export interface PlannedFrame extends Bbox {
   key: string | null
   elementId: string
   title: string
+  map?: true // 编程模式的项目地图
 }
 
 export interface PlannedFrameLayout {

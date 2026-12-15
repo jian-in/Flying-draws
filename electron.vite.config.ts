@@ -89,7 +89,7 @@ export default defineConfig({
     publicDir: resolve(__dirname, 'src/renderer/public'),
     build: {
       rollupOptions: {
-        input: resolve(__dirname, 'src/renderer/index.html')
+        input: { index: resolve(__dirname, 'src/renderer/index.html'), page: resolve(__dirname, 'src/renderer/page.html') }
       }
     },
     plugins: [react(), contentSecurityPolicy(), pdfjsOfflineAssets()]

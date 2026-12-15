@@ -2,6 +2,7 @@
 import { rename as fsRename, unlink as fsUnlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { PAPER_COLOR } from '../shared/paper.ts'
+import { boardModeOf, type BoardMode } from '../shared/codeMode.ts'
 
 export const DEFAULT_BOARD_ID = 'default'
 export const BOARD_EXT = '.excalidraw'
@@ -14,6 +15,7 @@ const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform ===
 export interface BoardMeta {
   board: string
   title: string | null
+  mode: BoardMode
   version: number
   elements: number
   updatedAt: string
@@ -75,11 +77,11 @@ export function normalizeBoardTitle(raw: unknown): string | null {
 }
 
 /**
- * 画板文件里的 flyingdraws 字段：版本号、标题，以及 exactBackground 标记——
+ * 画板文件里的 flyingdraws 字段：版本号、标题、模式（学习模式是默认，不写），以及 exactBackground 标记——
  * 这份文件的背景色就是用户看到的，载入时原样恢复（见 shared/paper.ts）。
  */
-export function boardSceneMeta(version: number, title?: string | null): Record<string, unknown> {
-  return { version, ...(title ? { title } : {}), exactBackground: true }
+export function boardSceneMeta(version: number, title?: string | null, mode: BoardMode = 'study'): Record<string, unknown> {
+  return { version, ...(title ? { title } : {}), ...(mode === 'code' ? { mode } : {}), exactBackground: true }
 }
 
 export function emptyBoardScene(opts?: { title?: string | null }): Record<string, unknown> {
@@ -108,14 +110,14 @@ export function parseBoardMeta(id: string, json: string, updatedAt: string): Boa
   try {
     const scene = JSON.parse(json) as {
       elements?: { isDeleted?: boolean }[]
-      flyingdraws?: { version?: unknown; title?: unknown }
+      flyingdraws?: { version?: unknown; title?: unknown; mode?: unknown }
     }
     const elements = Array.isArray(scene.elements) ? scene.elements.filter((el) => !el?.isDeleted).length : 0
     const version = Number(scene?.flyingdraws?.version) || 1
     const title = normalizeBoardTitle(scene?.flyingdraws?.title)
-    return { board: id, title, version, elements, updatedAt }
+    return { board: id, title, mode: boardModeOf(scene?.flyingdraws?.mode), version, elements, updatedAt }
   } catch {
-    return { board: id, title: null, version: 1, elements: 0, updatedAt }
+    return { board: id, title: null, mode: 'study', version: 1, elements: 0, updatedAt }
   }
 }
 

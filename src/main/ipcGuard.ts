@@ -13,11 +13,12 @@ export interface IpcGuard {
   once(channel: string, listener: (event: IpcMainEvent, ...args: any[]) => void): void
 }
 
-export function createIpcGuard(rendererFile: string, devUrl = process.env['ELECTRON_RENDERER_URL']): IpcGuard {
+export function createIpcGuard(rendererFiles: string | readonly string[], devUrl = process.env['ELECTRON_RENDERER_URL']): IpcGuard {
+  const own = [rendererFiles].flat()
   const trusted = (event: Event): boolean => {
     const frame = event.senderFrame
     // 只认顶层页面；Excalidraw 嵌入的 iframe 不算
-    return !!frame && frame.parent === null && isAppRendererUrl(frame.url, rendererFile, devUrl)
+    return !!frame && frame.parent === null && own.some((file) => isAppRendererUrl(frame.url, file, devUrl))
   }
   const reject = (channel: string, event: Event): never => {
     throw new Error(`拒绝来自非应用页面的 IPC 调用：${channel} (${event.senderFrame?.url ?? 'unknown'})`)

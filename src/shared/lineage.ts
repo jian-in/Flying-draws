@@ -254,6 +254,8 @@ export function displaySizeForImage(naturalWidth: number, naturalHeight: number)
 }
 
 export function formatLineageEdgeLabel(meta?: ImageSourceMeta, fallbackRound = 2): string {
+  // 用户自己点的重拍，不属于哪一轮任务
+  if (meta?.page && !meta.round) return '重拍'
   // 轮次就是任务里的第几轮，和面板、语义层一致；只有没记录轮次的图才退回用版本号。
   // 不能取两者较大值：第 1 轮出的是 v2（v1 是用户放的原图），那样连线会比面板多一轮。
   const round = meta?.round && meta.round > 0 ? meta.round : fallbackRound

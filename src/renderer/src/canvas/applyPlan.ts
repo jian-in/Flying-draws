@@ -612,7 +612,7 @@ export async function applyPlan(
       height: Math.max(...e.points.map((p) => p[1])) - Math.min(...e.points.map((p) => p[1])),
       points: e.points,
       // 有拐点的连线画成圆滑的曲线，和用户手画的箭头一个样子
-      ...(e.points.length > 2 ? { roundness: { type: 2 } } : {}),
+      ...(e.points.length > 2 && !e.sharp ? { roundness: { type: 2 } } : {}),
       endArrowhead: 'arrow' as const,
       ...(e.label ? { label: { text: e.label, ...agentText() } } : {})
     })),
@@ -658,6 +658,11 @@ export async function applyPlan(
   const lineById = new Map(lines.map((l) => [l.elementId, l]))
   const mathById = new Map(images.flatMap((img) => (img.math ? [[img.elementId, { math: img.math, ...(img.grade ? { grade: true } : {}) }] as const] : [])))
   const plots = new Set(images.filter((img) => img.plot).map((img) => img.elementId))
+  // 项目地图：节点记着自己是哪个文件，卡片记着自己是地图
+  const mapMarks = new Map<string, Record<string, unknown>>([
+    ...plan.nodes.flatMap((n) => (n.file ? [[n.elementId, { file: n.file }] as const] : [])),
+    ...(plan.frames ?? []).flatMap((f) => (f.map ? [[f.elementId, { map: true }] as const] : []))
+  ])
   const newFrames = new Set((plan.frames ?? []).map((frame) => frame.elementId))
   // Excalidraw 用「x || 子元素外框」定 frame 位置，坐标正好是 0 时会被当成没给；转换后按计划值写回
   const frameGeometry = new Map((plan.frames ?? []).map((frame) => [frame.elementId, { x: frame.x, y: frame.y, width: frame.w, height: frame.h }] as const))
@@ -672,7 +677,7 @@ export async function applyPlan(
     const frameId = frameByChild.get(el.id) ?? (el.type === 'text' ? frameByChild.get(el.containerId ?? '') : undefined)
     const deferredOrigin = proposalId && frameId && !newFrames.has(frameId) ? plan.frameLayout?.origins[frameId] : undefined
     const ownLook = isTraced ? (proposalId ? { opacity: PROPOSAL_OPACITY, strokeStyle: 'dashed' as const } : {}) : look
-    const ownMark = isTraced ? { ...mark, traced: true, ...(line?.dashed ? { dashed: true } : {}) } : math ? { ...mark, ...math } : plots.has(el.id) ? { ...mark, plot: true } : mark
+    const ownMark = isTraced ? { ...mark, traced: true, ...(line?.dashed ? { dashed: true } : {}) } : math ? { ...mark, ...math } : plots.has(el.id) ? { ...mark, plot: true } : { ...mark, ...mapMarks.get(el.id) }
     const tagged = {
       ...el, ...(frameGeometry.get(el.id) ?? {}), ...ownLook,
       // Excalidraw 将子元素与框架透明度相乘，框内提议只需要框架淡一次。

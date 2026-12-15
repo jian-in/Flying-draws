@@ -58,6 +58,11 @@ flowchart LR
 | `src/main/imageOps.ts` | `add_image` 的 SVG / base64 按文件头识别格式并解析尺寸，`add_math` 交给页面排版后换成带 LaTeX 原文的图片指令 | 纯函数 + 注入的 `renderMath` |
 | `src/renderer/src/canvas/agentFont.ts` | Agent 写的字用什么字体：把楷体清单注册成 Excalidraw 的 4 号字体，数字和字母用 KaTeX 的字体；清单和默认字号在 `src/shared/agentText.ts`，主进程按同一个字号留空。用户自己打的字不受影响 | 渲染进程 |
 | `src/renderer/src/canvas/mathImage.ts` | KaTeX 排版 LaTeX，连同用到的字体（data URL 内嵌）放进 SVG `foreignObject`，按 3 倍栅格化成 PNG | 渲染进程（KaTeX） |
+| `src/main/projectMap.ts` | 编程模式：列项目文件、按路径和引用关系挑出界面文件、用 Dagre 排成项目地图；页面里的源码位置换算成项目相对路径 | 纯函数 + `git ls-files` |
+| `src/main/pageElements.ts`、`pageWindow.ts` | 编程模式的页面窗口：在页面里读每个元素的位置和框架留下的出处，React 19 的调用栈用 source map 换回原文件行号；`capturePage` 截图，整页靠临时拉高 | Electron `WebContentsView` |
+| `src/main/devServer.ts`、`projectStore.ts`、`codeIpc.ts` | 跑项目自己的开发命令并认出网址、每块画板对着哪个项目文件夹、编程模式的全部接口 | Node.js 标准库 |
+| `src/shared/codeMode.ts` | 画板模式、页面元素表，以及「圈住或指着的是哪个元素」的判断 | 纯函数 |
+| `src/renderer/src/components/ProjectPanel.tsx`、`PageOverlay.tsx`、`src/renderer/src/pageBar.tsx` | 左侧项目面板、画布上的圈画标注和组件轮廓、页面窗口的工具栏（独立入口 `page.html`） | 渲染进程 |
 | `src/main/diff.ts` | `captureBaseline` 提议底稿快照、`diffProposal` 几何去噪与中文自然语言差异合成 | 纯函数，零外部依赖 |
 | `src/main/dock.ts` & `dockGeometry.ts` | `koffi` Win32/DWM FFI、`SetWinEventHook` 跨进程窗口跟随、`DWMWA_EXTENDED_FRAME_BOUNDS` 跨 DPI 隐形边框二次校准 | 主进程（Windows 原生 API） |
 | `src/main/daemon.ts` & `atomicWrite.ts` | `127.0.0.1` 防重绑定 HTTP 服务、常量时间 Token 鉴权、单文件路径串行队列原子写 | Node.js 标准库 |
@@ -175,6 +180,12 @@ flowchart TD
   3. 投射到裁剪源矩形 `src`（若开启裁剪则为 `el.crop`，否则为 `0, 0, naturalWidth, naturalHeight`），输出精准到原图像素的 `pixelBbox` 与 `pixelPoint`（`ImageRegionAnnotation`）。
 - **正向比例还原（`trace_image`）**：反向同理，Agent 只需在原图像素坐标系 `space: { w, h }` 下描述看到的 `box / text / line`，`planTrace()` 自动按 `sx = box.w / space.w, sy = box.h / space.h` 缩放坐标与字号，默认通过 `placeBlock` 摆在原图右侧空位并保留原图十六进制配色。
 - **公式与图片上画布（`add_math` / `add_image`）**：桥接把 `add_image.path` 读成 base64 再发给画布服务，服务本身不按 agent 给的路径读文件。`drawOps()` 在规划前调用 `resolveImageOps()`：图片按文件头认格式、量尺寸；公式经 `rpc('renderMath')` 交给页面用 KaTeX 排版成 PNG。`planOps()` 只负责摆位置（`x/y`、`near + side`，下方默认左对齐，或跟在新内容后面）。公式图片在 `customData.flyingdraws.math` 里留着 LaTeX 原文，读画布时照原样给出，全是公式时不要求附图。Excalidraw 缩小图片时默认用低质量插值，会丢掉 1～2 像素的细横线；`smoothImages.ts` 在页面启动时把新建 2D 上下文的 `imageSmoothingQuality` 默认设为 `high`。
+
+### 编程模式：从圈画到源码行
+- **拍页面时就把出处记下来**：`pageElements.ts` 的脚本在页面主世界里走一遍 DOM，记下看得见的元素的位置、文字和可能的出处（React 的 `_debugStack` / `_debugSource` 与 `_debugOwner`、Vue 的 `__file`、Svelte 的 `__svelte_meta`、Astro 的 `data-astro-source-*`）。元素写在第三方组件里时，沿「谁渲染了它」往上给几个候选，主进程取第一个真在项目文件列表里的。结果存在图片元素的 `customData.flyingdraws.page`，跟着画板走。
+- **圈画对元素**：`buildGraph()` 先照旧把圈换算成原图像素，再用 `elementsIn()` 对元素表：圈里有整个元素取最外层，圈得比元素小或只是箭头一点就取最里层。画布上的标注（`page:hits`）、`canvas_read` 和内置 Agent 的提示用的是同一份结果。
+- **改完重拍**：一轮结束、算出改动文件之后、定收尾状态之前，`AgentService.reshootPage()` 照圈选那张的网址和视口重拍。页面窗口正停在那一页就直接拍，看着没变化再刷新一次；不在那一页就在后台开一个离屏窗口拍。哈希和原来相同时不放图，只提醒「看不出变化」。
+- **边界**：页面窗口用单独的会话、沙箱、没有 preload，只能打开 http(s) 和项目文件夹里的网页；开发命令只能是 `package.json` 里写着的，要用户点启动，退出应用时连子进程一起停掉。
 
 ### 3. 多轮视觉演进墙与防递归上墙（`src/shared/lineage.ts`）
 - **防画中画死循环（`shouldAutoPlaceResultImage`）**：内置 Agent 既会调用 `render_page` / `browser_page` 产出网页渲染截图，也会调用 `canvas_read` 获取画布自身截图。`shouldAutoPlaceResultImage()` 根据工具名与 `toolLabels` 映射严格剔除 `canvas_read` / `canvas_list` 等画布自省工具，确保只有外部页面/产物截图才会触发自动上墙。

@@ -26,6 +26,7 @@ import { explainProblemDisplay, explainProblemGoal, explainStepDisplay, explainS
 import { gradeStepsDisplay, gradeStepsGoal, type HandwritingTarget } from '../../shared/handwriting'
 import { AGENT_WIDTH_DEFAULT, AGENT_WIDTH_MAX, AGENT_WIDTH_MIN, clampAgentWidth } from './canvas/minimapGeometry'
 import { shouldAutoPlaceResultImage } from '../../shared/lineage'
+import type { BoardMode } from '../../shared/codeMode'
 import {
   ACP_PRESETS,
   acpAllowOnceOption,
@@ -102,6 +103,11 @@ const STARTERS = [
   '把画布上选中的区域整理成更清晰的图示',
   '接着当前画板上的笔记往下讲，并在画布上补充图解'
 ]
+const CODE_STARTERS = [
+  '看看我圈出来的地方，照旁边写的改',
+  '看一遍画布上的页面截图，挑出最影响使用的 3 个问题，说清楚在哪、怎么改，先不动代码',
+  '对着项目地图讲讲这个项目是怎么组织的，从哪里看起'
+]
 const EMPTY: AgentState = {
   connection: 'offline', error: null, busy: false, setupNeeded: true, vision: false,
   provider: '', model: '', choices: [], engine: 'fuxi', seat: 'Fuxi',
@@ -112,6 +118,7 @@ const EMPTY: AgentState = {
 export function AgentPanel({
   open,
   board,
+  mode = 'study',
   newDraftKey,
   onClose,
   capture,
@@ -130,6 +137,8 @@ export function AgentPanel({
 }: {
   open: boolean
   board: string
+  /** 学习画板和编程画板的开场示例不一样 */
+  mode?: BoardMode
   newDraftKey: string
   onClose(): void
   capture(): Promise<AgentCapture>
@@ -1184,7 +1193,7 @@ export function AgentPanel({
                   : '画草图、圈出问题，或直接写下目标。Agent 会带着画布上下文开始工作。'}</p>
                 {state.setupNeeded ? <button className="fd-agent-primary" onClick={() => openSettingsPanel(true)}>先连接模型</button> : (
                   <div className="fd-agent-starters" role="group" aria-label="快捷开场示例">
-                    {STARTERS.map(sample => (
+                    {(mode === 'code' ? CODE_STARTERS : STARTERS).map(sample => (
                       <button
                         key={sample}
                         type="button"

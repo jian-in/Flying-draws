@@ -66,6 +66,7 @@ test('parseBoardMeta 统计未删除元素、版本号和标题', () => {
   assert.deepEqual(parseBoardMeta('flow', json, '2026-11-15T12:00:00.000Z'), {
     board: 'flow',
     title: '主流程',
+    mode: 'study',
     version: 7,
     elements: 2,
     updatedAt: '2026-11-15T12:00:00.000Z'
@@ -75,6 +76,7 @@ test('parseBoardMeta 统计未删除元素、版本号和标题', () => {
   assert.deepEqual(parseBoardMeta('broken', '{bad', '2026-11-15T12:00:00.000Z'), {
     board: 'broken',
     title: null,
+    mode: 'study',
     version: 1,
     elements: 0,
     updatedAt: '2026-11-15T12:00:00.000Z'

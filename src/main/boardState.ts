@@ -11,10 +11,12 @@ import { atomicWriteJson, atomicWriteParts } from './atomicWrite'
 import { BoardFiles } from './boardFiles'
 import { BoardMetaCache } from './boardMetaCache'
 import { BOARD_EXT, DEFAULT_BOARD_ID, boardFilePath, boardSceneMeta, caseOnlyRenameFile, emptyBoardScene, isValidBoardId, matchExistingBoardId, normalizeBoardId, normalizeBoardTitle, pickFallbackBoard, resolveBoardRenameTitle, retryOnBusy, sameBoardOnDisk, switchBoardWithRollback, updateBoardSceneTitle, validateBoardId, type BoardMeta } from './boards'
-import { BOARDS_DIR, legacyM0Path, pendingPath, statePath, TEST_INSTANCE } from './paths'
+import { BOARDS_DIR, legacyM0Path, pendingPath, projectsPath, statePath, TEST_INSTANCE } from './paths'
+import { ProjectStore } from './projectStore'
 import { patchAppStateFile } from './appStateFile'
 import { scenePrefsKey } from '../shared/scenePrefs'
 import { hasExactBackground } from '../shared/paper'
+import { boardModeOf, type BoardMode } from '../shared/codeMode'
 import type { ScenePack } from '../shared/scenePack'
 import { win, agent, currentBoardId, setCurrentBoardId, windowReady } from './context'
 import { rpc, takeSnapshot, type Snapshot, type SnapshotOptions } from './rpc'
@@ -28,6 +30,7 @@ export const HISTORY_LIMIT = 60
 export interface BoardSession {
   id: string
   title: string | null
+  mode: BoardMode
   version: number
   lastElementsKey: string | null
   lastPrefsKey: string | null
@@ -52,6 +55,8 @@ export let saveCount = 0
 /** 主进程让页面换过几次画板。换之前已经确认旧画面全部落盘，所以换之前就在排队的自动保存都是旧的 */
 export let pageSwaps = 0
 const boardMetaCache = new BoardMetaCache()
+/** 编程模式的画板各自对着哪个项目文件夹 */
+export const projects = new ProjectStore(projectsPath)
 
 export function persistCurrentBoard(): void {
   try {
@@ -68,6 +73,7 @@ export function getSession(id: string): BoardSession {
     const session: BoardSession = {
       id,
       title: null,
+      mode: 'study',
       version: 0,
       lastElementsKey: null,
       lastPrefsKey: null,
@@ -150,13 +156,13 @@ export function elementsKey(elements: { id?: string; version?: number; versionNo
   return hash.digest('hex')
 }
 
-export async function loadBoard(id = currentBoardId): Promise<{ board: string; title: string | null; version: number; json: string | null; path: string }> {
+export async function loadBoard(id = currentBoardId): Promise<{ board: string; title: string | null; mode: BoardMode; version: number; json: string | null; path: string }> {
   const { scene: _parsed, ...loaded } = await openBoard(id)
   return loaded
 }
 
 /** 从文件读一块画板，会话里的版本号、指纹和图片都以文件为准。scene 是解析好的内容，文件不存在时为 null */
-export async function openBoard(id: string): Promise<{ board: string; title: string | null; version: number; json: string | null; path: string; scene: ScenePayload | null }> {
+export async function openBoard(id: string): Promise<{ board: string; title: string | null; mode: BoardMode; version: number; json: string | null; path: string; scene: ScenePayload | null }> {
   const path = boardFilePath(BOARDS_DIR, id)
   const session = getSession(id)
   for (const other of sessions.values()) if (other !== session && other.id !== currentBoardId) other.files = null
@@ -170,12 +176,13 @@ export async function openBoard(id: string): Promise<{ board: string; title: str
     if (!Array.isArray(scene?.elements)) throw new Error('画板缺少元素列表')
     session.version = Number(scene?.flyingdraws?.version) || 1
     session.title = typeof scene?.flyingdraws?.title === 'string' && scene.flyingdraws.title.trim() ? scene.flyingdraws.title.trim() : null
+    session.mode = boardModeOf(scene?.flyingdraws?.mode)
     session.lastElementsKey = elementsKey(scene.elements ?? [])
     session.lastPrefsKey = scenePrefsKey(scene.appState)
     session.backgroundMarked = hasExactBackground(scene?.flyingdraws)
     session.files = new BoardFiles(scene.files)
     syncBoardSeats(id, (scene.elements ?? []) as SceneElement[])
-    return { board: id, title: session.title, version: session.version, json, path, scene }
+    return { board: id, title: session.title, mode: session.mode, version: session.version, json, path, scene }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       session.version = 0
@@ -184,7 +191,7 @@ export async function openBoard(id: string): Promise<{ board: string; title: str
       session.backgroundMarked = false
       session.files = new BoardFiles()
       session.drawnAgents = new Set()
-      return { board: id, title: session.title, version: session.version, json: null, path, scene: null }
+      return { board: id, title: session.title, mode: session.mode, version: session.version, json: null, path, scene: null }
     }
     throw err
   }
@@ -238,9 +245,9 @@ export async function acceptPack(
   scene.files = files.pick(ids)
   const write = async (version: number): Promise<void> => {
     // 存的是页面当时显示的背景色，带上 exactBackground，下次载入原样恢复（用户选的纯白也留得住）
-    await atomicWriteParts(path, files.compose(pack.json, ids, boardSceneMeta(version, session.title)))
+    await atomicWriteParts(path, files.compose(pack.json, ids, boardSceneMeta(version, session.title, session.mode)))
     saveCount += 1
-    await boardMetaCache.put(path, { board: id, title: session.title, version, elements: elements.length }).catch(() => undefined)
+    await boardMetaCache.put(path, { board: id, title: session.title, mode: session.mode, version, elements: elements.length }).catch(() => undefined)
   }
   syncBoardSeats(id, elements)
   const key = elementsKey(elements)
@@ -278,6 +285,21 @@ export async function syncFromPage(
   const accepted = (await acceptPack(scene, boardId)) ??
     (await acceptPack({ ...(await takeSnapshot(boardId, { complete: true })).scene, complete: true }, boardId))!
   return { ...accepted, pngBase64, view }
+}
+
+/** 换眼前这块画板的模式。只有内容没变时不会自己落盘，借「标记没写过」让它写一次 */
+export async function setBoardMode(mode: BoardMode): Promise<void> {
+  const session = getSession(currentBoardId)
+  if (session.mode === mode) return
+  const previous = session.mode
+  session.mode = mode
+  session.backgroundMarked = false
+  try {
+    await syncFromPage(currentBoardId)
+  } catch (err) {
+    session.mode = previous
+    throw err
+  }
 }
 
 export async function listDiskBoardIds(): Promise<string[]> {
@@ -333,6 +355,7 @@ export async function listBoards(): Promise<BoardInfo[]> {
     items.push({
       board: currentBoardId,
       title: s.title,
+      mode: s.mode,
       version: s.version,
       elements: 0,
       updatedAt: new Date().toISOString(),
@@ -362,6 +385,7 @@ export async function switchBoard(
 ): Promise<{
   board: string
   title: string | null
+  mode: BoardMode
   version: number
   path: string
   json: string | null
@@ -412,7 +436,7 @@ export async function switchBoard(
             await windowReady
             const deadline = Date.now() + 12_000
             while (win && !win.isDestroyed()) {
-              const { stale } = await rpc<{ stale?: boolean }>('loadScene', { board: targetId, title: l.title, version: l.version, json: l.json })
+              const { stale } = await rpc<{ stale?: boolean }>('loadScene', { board: targetId, title: l.title, mode: l.mode, version: l.version, json: l.json })
               if (!stale) break
               // 读文件这会儿用户又动了笔：补存好再换，旧画面没落盘就不拆
               if (Date.now() > deadline) throw new Error(`The user is busy drawing on board "${prevBoardId}". Try again in a moment.`)
@@ -457,6 +481,7 @@ export async function switchBoard(
   return {
     board: loaded.board,
     title: loaded.title,
+    mode: loaded.mode,
     version: loaded.version,
     path: loaded.path,
     json: loaded.json,
@@ -532,6 +557,7 @@ export async function renameBoard(
   persistPending()
 
   await agent.renameBoard(fromId, toId)
+  projects.rename(fromId, toId)
   const loaded = await loadBoard(toId)
   updateWindowTitle()
   if (toId === currentBoardId) pushHubState()
@@ -572,6 +598,7 @@ export async function deleteBoard(
   deleted: string
   board: string
   title: string | null
+  mode: BoardMode
   version: number
   path: string
   json: string | null
@@ -618,6 +645,7 @@ export async function deleteBoard(
     })
   }
   await agent.deleteBoard(targetId)
+  projects.remove(targetId)
 
   const oldSession = sessions.get(targetId)
   if (oldSession) {
@@ -643,7 +671,7 @@ export async function deleteBoard(
     await windowReady
     if (win && !win.isDestroyed()) {
       if (deletedActive) {
-        await rpc('loadScene', { board: loaded.board, title: loaded.title, version: loaded.version, json: loaded.json, discard: true })
+        await rpc('loadScene', { board: loaded.board, title: loaded.title, mode: loaded.mode, version: loaded.version, json: loaded.json, discard: true })
       } else {
         await rpc('syncBoards', { board: loaded.board, title: loaded.title, version: loaded.version, path: loaded.path, boards, hubState })
       }
@@ -654,6 +682,7 @@ export async function deleteBoard(
     deleted: targetId,
     board: loaded.board,
     title: loaded.title,
+    mode: loaded.mode,
     version: loaded.version,
     path: loaded.path,
     json: loaded.json,

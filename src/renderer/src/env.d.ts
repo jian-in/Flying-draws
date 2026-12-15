@@ -1,5 +1,6 @@
 import type { AgentApi } from '../../shared/agent'
 import type { ScenePack } from '../../shared/scenePack'
+import type { BoardMode, DevServerState, PageHit, PageMark, PageShot, PageState, PageTarget, ProjectInfo } from '../../shared/codeMode'
 export {}
 
 declare global {
@@ -31,6 +32,7 @@ declare global {
   interface BoardSummary {
     board: string
     title: string | null
+    mode: BoardMode
     version: number
     elements: number
     updatedAt: string
@@ -41,6 +43,7 @@ declare global {
     recoveryFrom?: string
     board: string
     title: string | null
+    mode?: BoardMode
     version: number
     json: string | null
     path: string
@@ -71,6 +74,32 @@ declare global {
       }) => Promise<BoardLoadResult>
       deleteBoard: (payload: { board: string }) => Promise<BoardLoadResult>
       revealBoard: () => Promise<void>
+      setBoardMode: (mode: BoardMode) => Promise<BoardSummary[]>
+      project: {
+        info: () => Promise<ProjectInfo | null>
+        /** testDir 只有隔离的测试实例认 */
+        choose: (testDir?: string) => Promise<ProjectInfo | null>
+        drawMap: (at: { x: number; y: number }) => Promise<void>
+        addFile: (file: string) => Promise<void>
+        start: (script: string) => Promise<void>
+        stop: () => Promise<void>
+        onServer: (fn: (state: DevServerState) => void) => () => void
+        onChanged: (fn: () => void) => () => void
+      }
+      page: {
+        state: () => Promise<PageState>
+        /** 给空字符串时打开项目里的静态首页 */
+        open: (url: string) => Promise<string>
+        nav: (action: 'back' | 'forward' | 'reload') => Promise<void>
+        width: (width: number | null) => Promise<void>
+        shoot: (full: boolean) => Promise<void>
+        reshoot: (target: PageTarget) => Promise<PageShot | null>
+        elements: (hash: string) => Promise<PageMark | null>
+        /** 这些元素里，圈在页面截图上的各对着哪个元素 */
+        hits: (elements: readonly unknown[]) => Promise<PageHit[]>
+        onState: (fn: (state: PageState) => void) => () => void
+        onShot: (fn: (payload: { board: string; shot: PageShot }) => void) => () => void
+      }
       loadLibrary: () => Promise<{ libraryItems: unknown[] } | null>
       saveLibrary: (data: { libraryItems: readonly unknown[] }) => Promise<void>
       onLibraryInstall: (fn: (payload: { json?: string; itemCount?: number; error?: string }) => void) => () => void

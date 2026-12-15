@@ -1,0 +1,78 @@
+/* 页面窗口的工具栏。高度和 main/pageWindow.ts 的 BAR_HEIGHT 一致；右边给系统的窗口按钮让位 */
+body { background: var(--fd-paper); color: var(--fd-text); overflow: hidden; }
+.fd-pagebar {
+  height: 46px;
+  box-sizing: border-box;
+  padding: 0 148px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: var(--fd-line) solid var(--fd-border);
+  font-size: 13px;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+.fd-pagebar > * { -webkit-app-region: no-drag; }
+.fd-pagebar button {
+  flex: none;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fd-text);
+  font: inherit;
+  cursor: pointer;
+}
+.fd-pagebar button:hover:enabled { background: var(--fd-surface-hover); }
+.fd-pagebar button:disabled { opacity: 0.4; cursor: default; }
+.fd-pagebar button:focus-visible, .fd-pagebar input:focus-visible, .fd-pagebar-error button:focus-visible { outline: 2px solid var(--fd-agent); outline-offset: 1px; }
+.fd-pagebar .is-loading { animation: fd-pagebar-spin 0.9s linear infinite; }
+@keyframes fd-pagebar-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .fd-pagebar .is-loading { animation: none; } }
+.fd-pagebar form { position: relative; flex: 1; min-width: 90px; }
+.fd-pagebar input {
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--fd-border) 34%, transparent);
+  border-radius: 8px;
+  background: var(--fd-surface);
+  color: var(--fd-text);
+  font: inherit;
+}
+.fd-pagebar-note {
+  position: absolute;
+  inset: 1px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--fd-surface);
+  color: var(--fd-ok);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.fd-pagebar-note.is-bad { color: var(--fd-danger); font-weight: 500; }
+.fd-pagebar-widths { flex: none; display: flex; border: 1px solid color-mix(in srgb, var(--fd-border) 34%, transparent); border-radius: 8px; overflow: hidden; }
+.fd-pagebar .fd-pagebar-widths button { height: 28px; padding: 0 9px; border-radius: 0; color: var(--fd-muted); }
+.fd-pagebar .fd-pagebar-widths button[aria-pressed='true'] { background: color-mix(in srgb, var(--fd-primary) 60%, transparent); color: var(--fd-text); font-weight: 600; }
+.fd-pagebar .fd-pagebar-text { padding: 0 10px; }
+.fd-pagebar .fd-pagebar-shoot {
+  padding: 0 14px;
+  border: var(--fd-line) solid var(--fd-border);
+  background: var(--fd-primary);
+  color: var(--fd-on-primary);
+  font-weight: 650;
+  box-shadow: 2px 2px 0 var(--fd-ink);
+}
+.fd-pagebar .fd-pagebar-shoot:hover:enabled { background: var(--fd-primary-hover); }
+.fd-pagebar .fd-pagebar-shoot:active:enabled { transform: translate(2px, 2px); box-shadow: none; }
+.fd-pagebar-error { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18vh 24px 0; font-size: 15px; text-align: center; }
+.fd-pagebar-error p { margin: 0; max-width: 560px; line-height: 1.7; overflow-wrap: anywhere; }
+.fd-pagebar-error button { height: 34px; padding: 0 16px; border: var(--fd-line) solid var(--fd-border); border-radius: 8px; background: var(--fd-surface); color: var(--fd-text); font: inherit; cursor: pointer; }

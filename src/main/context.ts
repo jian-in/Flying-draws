@@ -4,7 +4,7 @@ import { BrowserWindow } from 'electron'
 import { registerAgent } from './agentIpc'
 import { createIpcGuard } from './ipcGuard'
 import { DEFAULT_BOARD_ID, isValidBoardId } from './boards'
-import { HOME, statePath, RENDERER_FILE } from './paths'
+import { HOME, statePath, RENDERER_FILE, PAGE_BAR_FILE } from './paths'
 import { readAppStateFile, type Theme } from './appStateFile'
 
 export let win: BrowserWindow | null = null
@@ -12,7 +12,7 @@ export function setWin(next: BrowserWindow | null): void {
   win = next
 }
 
-export const ipc = createIpcGuard(RENDERER_FILE)
+export const ipc = createIpcGuard([RENDERER_FILE, PAGE_BAR_FILE])
 export const agent = registerAgent(HOME, () => win, () => currentBoardId, ipc)
 
 // 用户要真正退出（托盘菜单、系统注销/关机、before-quit）时置为 true，关窗口就不再只是藏到后台

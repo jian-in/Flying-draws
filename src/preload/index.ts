@@ -1,6 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ScenePack } from '../shared/scenePack'
 
+const listen = (channel: string) => (fn: (payload: unknown) => void) => {
+  const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => fn(payload)
+  ipcRenderer.on(channel, listener)
+  return () => ipcRenderer.removeListener(channel, listener)
+}
+
 // 渲染进程只能通过这几个函数和主进程打交道，拿不到完整的 Node 能力
 contextBridge.exposeInMainWorld('flyingdraws', {
   agent: {
@@ -47,6 +53,30 @@ contextBridge.exposeInMainWorld('flyingdraws', {
   renameBoard: (payload: { board?: string; name: string; title?: string | null }) => ipcRenderer.invoke('board:rename', payload),
   deleteBoard: (payload: { board: string }) => ipcRenderer.invoke('board:delete', payload),
   revealBoard: () => ipcRenderer.invoke('board:reveal'),
+  // 编程模式：画板的模式、项目文件夹和开发服务、页面窗口
+  setBoardMode: (mode: 'study' | 'code') => ipcRenderer.invoke('board:mode', mode),
+  project: {
+    info: () => ipcRenderer.invoke('project:info'),
+    choose: (testDir?: string) => ipcRenderer.invoke('project:choose', testDir),
+    drawMap: (at: { x: number; y: number }) => ipcRenderer.invoke('project:map', at),
+    addFile: (file: string) => ipcRenderer.invoke('project:add', file),
+    start: (script: string) => ipcRenderer.invoke('project:start', script),
+    stop: () => ipcRenderer.invoke('project:stop'),
+    onServer: listen('project:server'),
+    onChanged: listen('project:changed')
+  },
+  page: {
+    state: () => ipcRenderer.invoke('page:state'),
+    open: (url: string) => ipcRenderer.invoke('page:open', url),
+    nav: (action: 'back' | 'forward' | 'reload') => ipcRenderer.invoke('page:nav', action),
+    width: (width: number | null) => ipcRenderer.invoke('page:width', width),
+    shoot: (full: boolean) => ipcRenderer.invoke('page:shoot', full),
+    reshoot: (target: unknown) => ipcRenderer.invoke('page:reshoot', target),
+    elements: (hash: string) => ipcRenderer.invoke('page:elements', hash),
+    hits: (elements: readonly unknown[]) => ipcRenderer.invoke('page:hits', elements),
+    onState: listen('page:state'),
+    onShot: listen('page:shot')
+  },
   loadLibrary: () => ipcRenderer.invoke('library:load'),
   saveLibrary: (data: { libraryItems: readonly unknown[] }) => ipcRenderer.invoke('library:save', data),
   onLibraryInstall: (fn: (payload: { json?: string; itemCount?: number; error?: string }) => void) => {

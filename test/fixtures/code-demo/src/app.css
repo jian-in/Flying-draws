@@ -1,0 +1,14 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f4f5f7; font-family: "Microsoft YaHei", sans-serif; color: #222; }
+main { max-width: 760px; margin: 0 auto; padding: 40px 24px; }
+header { display: flex; justify-content: space-between; align-items: center; }
+h1 { font-size: 28px; margin: 0; }
+.add { background: #b9c7e8; color: #fff; border: 0; border-radius: 4px; padding: 6px 12px; font-size: 13px; }
+.filters { display: flex; gap: 8px; margin: 24px 0; }
+.filters button { border: 1px solid #d5d9e0; background: #fff; border-radius: 16px; padding: 6px 16px; }
+.filters .on { background: #2f6fed; color: #fff; border-color: #2f6fed; }
+.list { display: grid; gap: 12px; }
+.card { display: flex; align-items: center; gap: 16px; background: #fff; border-radius: 12px; padding: 18px 20px; }
+.card div { flex: 1; } .card h2 { font-size: 17px; margin: 0 0 4px; } .card p { margin: 0; color: #b5bac4; font-size: 12px; }
+.tag { padding: 4px 10px; border-radius: 6px; background: #eef1f6; font-size: 13px; }
+.done { border: 0; background: #2f6fed; color: #fff; border-radius: 8px; padding: 8px 18px; }

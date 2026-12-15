@@ -397,6 +397,13 @@ export async function drawOps(
   }
 }
 
+/** 应用自己排好的内容（项目地图）直接画到眼前这块画板上，不经过指令解析。要在 serialized() 里面调用 */
+export async function drawOwnPlan(boardId: string, plan: DrawPlan): Promise<void> {
+  await windowReady
+  const applied = await rpc<ScenePack>('applyPlan', { plan, proposalId: null, agent: null, seat: false, color: null }, 14_000)
+  if (!(await acceptPack(applied, boardId))) await syncFromPage(boardId)
+}
+
 export function touchSeat(body: Record<string, unknown>): void {
   seatRegistry.touch({
     bridgeId: typeof body.bridge_id === 'string' ? body.bridge_id : null,

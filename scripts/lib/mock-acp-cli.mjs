@@ -415,6 +415,18 @@ function runMockServer() {
           })
         }
 
+        // PAGE_EDIT:旧=>新：改工作目录里的 src/app.css，给「改完自动重拍页面」用
+        const swap = /PAGE_EDIT:(\S+?)=>(\S+)/.exec(text)
+        if (swap && sessionCwd) {
+          const target = join(sessionCwd, 'src', 'app.css')
+          writeFileSync(target, readFileSync(target, 'utf8').replace(swap[1], swap[2]), 'utf8')
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc_css', title: 'edit_file', kind: 'edit', status: 'completed', rawInput: { path: target } } }
+          })
+        }
+
         if (text.includes('WORKSPACE_EDIT') && sessionCwd) {
           const target = join(sessionCwd, 'mock-edited.txt')
           const nextContent = existsSync(target)

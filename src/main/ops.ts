@@ -649,7 +649,7 @@ export function planOps(
     const coords = optionalCoords(op.x, op.y, `ops[${i}]`)
     const placed = coords !== null
     const frameId = resolveFrame(op.frame, `ops[${i}].frame`)
-    const node: PlannedNode = { key, elementId: newId(), shape, label, x: coords ? coords.x : 0, y: coords ? coords.y : 0, ...nodeSize(shape, label), ...(frameId ? { frameId } : {}) }
+    const node: PlannedNode = { key, elementId: newId(), shape, label, x: coords ? coords.x : 0, y: coords ? coords.y : 0, ...nodeSize(shape, label), ...(frameId ? { frameId } : {}), ...(typeof op.file === 'string' ? { file: op.file } : {}) }
     if (frameId) {
       framedNodes.set(i, node)
       if (!placed) unplacedFrameNodes.add(key)

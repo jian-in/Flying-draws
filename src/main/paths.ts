@@ -26,3 +26,5 @@ export const WAIT_DEFAULT_S = 40
 export const BACKGROUND_ARG = '--background'
 export const TEST_INSTANCE = Boolean(process.env['FLYINGDRAWS_HOME'] && process.env['FLYINGDRAWS_DEBUG_PORT'])
 export const RENDERER_FILE = join(__dirname, '../renderer/index.html')
+export const PAGE_BAR_FILE = join(__dirname, '../renderer/page.html')
+export const projectsPath = join(HOME, 'projects.json')

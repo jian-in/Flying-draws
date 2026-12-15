@@ -11,12 +11,15 @@ import { SelfTestBar, SelfTestOverlay, type SelfTestOverlayHandle } from './comp
 import { useSelfTest, type SelfTestControl } from './useSelfTest'
 import { useMockExam, type MockExamCard, type MockExamControl } from './useMockExam'
 import { MockExamBar, MockExamReport } from './components/MockExam'
+import { PageOverlay, type PageOverlayHandle } from './components/PageOverlay'
+import { ProjectPanel, type ProjectPanelHandle } from './components/ProjectPanel'
 import { dueLabel, MAX_HINT_LEVEL, RATING_LABELS, readReview, scheduleReview, selfTestHintDisplay, selfTestHintGoal, titleWithoutTopics, type Rating, type ReviewState } from '../../shared/study'
 import { selectedFrameIdOf, type ProblemSceneElement } from './problemCards'
 import { IDLE_PROBLEM_QUEUE_SNAPSHOT, type ProblemQueueSnapshot } from './problemQueue'
 import type { ProblemQueueControl, ProblemQueueHost } from './useProblemQueue'
 import { Banner, BoardNameModal, ConfirmModal, MoreMenu, StatusText, type MenuItem, type SaveStatus as Status } from './components/CanvasChrome'
-import { AGENT_SEAT } from '../../shared/agent'
+import { AGENT_SEAT, type AgentResultImage, type ImageRegionAnnotation } from '../../shared/agent'
+import { boardModeOf, type BoardMode, type PageMark, type PageShot } from '../../shared/codeMode'
 import { isFormulaElement, isProblemImage, problemTarget } from '../../shared/mathFollowUp'
 import { handwritingTarget, inkSelection } from '../../shared/handwriting'
 import { frameMemberIds } from '../../shared/canvasPlan'
@@ -28,6 +31,7 @@ import type { OnChange, SceneArgs, Api, HiddenMap, AuthorFilter, SeatEntry, Skel
 import { SAVE_DELAY_MS, elementsVersion, extractPlacedResults, unmaskElements, placementArea, snapshot, exportScenePng, packScene, PAPER_COLOR, boardBackground, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, originalImage, userIsBusy, showElements, AGENT_COLOR } from './canvas/scene'
 import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter, reconcileHiddenState, masking } from './canvas/filters'
 import { agentText, loadAgentFont } from './canvas/agentFont'
+import { fitInView, pageTargetOf, planPageShot, shotMeta } from './canvas/pageShots'
 import { applyPlan } from './canvas/applyPlan'
 import { backgroundApi } from './canvas/backgroundScene'
 import { renderMathImages } from './canvas/mathImage'
@@ -67,6 +71,9 @@ export default function App() {
   const problemQueueControlRef = useRef<ProblemQueueControl | null>(null)
   const [problemQueueView, setProblemQueueView] = useState<ProblemQueueSnapshot>(IDLE_PROBLEM_QUEUE_SNAPSHOT)
   const minimapRef = useRef<CanvasMinimapHandle>(null)
+  const [projectOpen, setProjectOpen] = useState(true)
+  const projectPanelRef = useRef<ProjectPanelHandle>(null)
+  const pageOverlayRef = useRef<PageOverlayHandle>(null)
   const [selectedImage, setSelectedImage] = useState<string | null>(null)
   const selectedImageRef = useRef<string | null>(null)
   const [selectedCount, setSelectedCount] = useState(0)
@@ -82,16 +89,18 @@ export default function App() {
   const prevSelectedIdsRef = useRef<unknown>(null)
   const [api, setApi] = useState<Api | null>(null)
   const [status, setStatus] = useState<Status>({ kind: 'loading' })
-  const [boardInfo, showBoard] = useState({ board: 'default', title: null as string | null, draftKey: '' })
+  const [boardInfo, showBoard] = useState({ board: 'default', title: null as string | null, mode: 'study' as BoardMode, draftKey: '' })
+  const coding = boardInfo.mode === 'code'
   const [boards, setBoards] = useState<BoardSummary[]>([])
   // 尚未提交的任务没有 ID。让草稿跟着画板改名，删除后新建的同名板使用新的键。
   const draftKeys = useRef(new Map<string, string>())
-  const setBoardInfo = useCallback((info: { board: string; title: string | null }, renamedFrom?: string) => {
+  // 没给 mode 的（改名、换标题）沿用现在的
+  const setBoardInfo = useCallback((info: { board: string; title: string | null; mode?: BoardMode }, renamedFrom?: string) => {
     const keys = draftKeys.current
     const draftKey = keys.get(renamedFrom ?? info.board) ?? crypto.randomUUID()
     if (renamedFrom) keys.delete(renamedFrom)
     keys.set(info.board, draftKey)
-    showBoard({ ...info, draftKey })
+    showBoard((prev) => ({ board: info.board, title: info.title, mode: info.mode ?? prev.mode, draftKey }))
     if (renamedFrom && renamedFrom !== info.board) {
       // 还没放回画布的 PDF 题图认的是画板名，跟着一起改，不然改名后再也放不回来
       const follow = <T extends { board: string }>(batch: T): T => (batch.board === renamedFrom ? { ...batch, board: info.board } : batch)
@@ -200,7 +209,7 @@ export default function App() {
       .loadBoard()
       .then((res) => {
         boardIdRef.current = res.board
-        setBoardInfo({ board: res.board, title: res.title })
+        setBoardInfo({ board: res.board, title: res.title, mode: boardModeOf(res.mode) })
         setBoards(res.boards)
         if (res.recoveryFrom) setToast(`「${res.recoveryFrom}」无法载入，原件已保留。新笔迹将保存到「${res.board}」`)
         setStatus(res.json ? { kind: 'saved', path: res.path, version: res.version, savedAt: new Date().toISOString() } : { kind: 'idle' })
@@ -330,6 +339,7 @@ export default function App() {
       res: {
         board: string
         title: string | null
+        mode?: BoardMode
         version: number
         json: string | null
         path?: string
@@ -400,7 +410,7 @@ export default function App() {
       currentApi.history.clear()
       minimapRef.current?.scheduleDraw()
       problemIndexRef.current?.scheduleRefresh()
-      setBoardInfo({ board: res.board, title: res.title })
+      setBoardInfo({ board: res.board, title: res.title, mode: boardModeOf(res.mode) })
       if (res.boards) setBoards(res.boards)
       else void window.flyingdraws.listBoards().then((list) => setBoards(list.boards)).catch(() => undefined)
       if (res.hubState) {
@@ -784,6 +794,8 @@ export default function App() {
       minimapRef.current?.scheduleDraw()
       problemIndexRef.current?.scheduleRefresh()
       selfTestOverlayRef.current?.scheduleDraw()
+      pageOverlayRef.current?.scheduleDraw()
+      projectPanelRef.current?.scheduleRefresh()
       if (elementsChanged && selfTestRef.current?.view) queueMicrotask(() => selfTestRef.current?.sync())
       // 只换了背景色、开关了网格：元素版本不变，下面那条路径认不出来，单独排一次保存
       const prefs = scenePrefsKey(appState)
@@ -931,7 +943,7 @@ export default function App() {
           const { items } = params as { items: MathRenderRequest[] }
           window.flyingdraws.rpcReply(id, await renderMathImages(Array.isArray(items) ? items : []))
         } else if (method === 'loadScene') {
-          const next = params as { board: string; title: string | null; version: number; json: string | null; discard?: boolean }
+          const next = params as { board: string; title: string | null; mode?: BoardMode; version: number; json: string | null; discard?: boolean }
           // 换画板会拆掉眼前的画面。还有没交出去的笔迹就先不换，主进程补存后会再来（discard：眼前这块刚被删掉，不用管）
           if (!next.discard && (userIsBusy(current) || elementsVersion(current.getSceneElementsIncludingDeleted()) !== handedOver.current)) {
             window.flyingdraws.rpcReply(id, { stale: true })
@@ -1349,6 +1361,300 @@ export default function App() {
     }
   }
 
+  // 把一张结果图放上画布：找得到它改自哪张就排在右边、连上线，并把改前圈的位置投过去对照
+  const insertResultImage = (
+    image: AgentResultImage,
+    dataURL: string,
+    opts?: { auto?: boolean; annotations?: readonly ImageRegionAnnotation[]; seat?: string; page?: PageMark }
+  ): Promise<void> => {
+    const targetBoard = boardIdRef.current
+    const epoch = sceneEpoch.current
+    const runInsert = async () => {
+      const current = apiRef.current
+      if (!current) {
+        if (opts?.auto) return
+        throw new Error('画布还没准备好')
+      }
+      if (boardIdRef.current !== targetBoard || epoch !== sceneEpoch.current) {
+        if (opts?.auto) return
+        throw new Error('画板已切换，请回到原画板再放入图片')
+      }
+      if (opts?.auto) {
+        const startedAt = Date.now()
+        const deadline = startedAt + USER_BUSY_WAIT_MS
+        let notified = false
+        try {
+          while (userIsBusy(current)) {
+            if (apiRef.current !== current || boardIdRef.current !== targetBoard) return
+            if (Date.now() > deadline) {
+              setToast('结果图片已就绪，可在侧栏点击「放到画布」加入演进链')
+              return
+            }
+            if (!notified && Date.now() - startedAt >= DEFERRED_NOTICE_MS) {
+              notified = true
+              setDeferredDraw({ agent: opts?.seat || AGENT_SEAT, editingText: Boolean(current.getAppState().editingTextElement) })
+            }
+            await sleep(100)
+          }
+        } finally {
+          if (notified) setDeferredDraw(null)
+        }
+      } else if (userIsBusy(current)) {
+        throw new Error('请先完成当前绘制或编辑')
+      }
+
+      const bitmap = new Image()
+      bitmap.src = dataURL
+      await bitmap.decode()
+      if (apiRef.current !== current || boardIdRef.current !== targetBoard || epoch !== sceneEpoch.current) {
+        if (opts?.auto) return
+        throw new Error('画板已切换，请回到原画板再放入图片')
+      }
+
+      const natW = bitmap.naturalWidth > 0 ? bitmap.naturalWidth : (image.meta?.naturalWidth || 640)
+      const natH = bitmap.naturalHeight > 0 ? bitmap.naturalHeight : (image.meta?.naturalHeight || 480)
+      const elements = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
+      // 画布重拍的页面：带上各元素的出处，接着能在新图上圈；和原来那张画得一样宽，好对照
+      const page = opts?.page ?? (image.meta?.page ? await window.flyingdraws.page.elements(image.id).catch(() => null) : null)
+      const source = image.meta?.page ? elements.find((el) => el.id === image.meta?.sourceImageRef && !el.isDeleted) : undefined
+      const { w, h } = source ? { w: source.width, h: Math.round((source.width * natH) / natW) } : displaySizeForImage(natW, natH)
+      const view = placementArea(current.getAppState())
+      const plan = planImageLineage({
+        elements: elements as unknown as LineageCanvasElement[],
+        image,
+        size: { w, h },
+        naturalSize: { w: natW, h: natH },
+        view,
+        ...(opts?.annotations?.length ? { annotations: opts.annotations } : {})
+      })
+
+      if (plan.alreadyPlaced) {
+        if (!opts?.auto && plan.existingElementId) {
+          const targetEl = current.getSceneElements().find((el) => el.id === plan.existingElementId && el.opacity > 0)
+          if (targetEl) showElements(current, [targetEl], false)
+          setToast('该结果图片已在画布演进链中')
+        }
+        return
+      }
+
+      type ImageEl = Extract<SceneEl, { type: 'image' }>
+      const fileId = image.id as NonNullable<ImageEl['fileId']>
+      current.addFiles([{ id: fileId, dataURL: dataURL as Parameters<Api['addFiles']>[0][number]['dataURL'], mimeType: image.mediaType, created: Date.now() }])
+
+      const skeletons: Record<string, unknown>[] = [
+        {
+          type: 'image',
+          id: plan.imageId,
+          fileId,
+          x: plan.x,
+          y: plan.y,
+          width: plan.w,
+          height: plan.h
+        }
+      ]
+      if (plan.edge) {
+        skeletons.push({
+          type: 'arrow',
+          id: plan.edge.id,
+          x: plan.edge.x,
+          y: plan.edge.y,
+          width: Math.abs(plan.edge.points[1][0]),
+          height: Math.abs(plan.edge.points[1][1]),
+          points: plan.edge.points,
+          endArrowhead: 'arrow',
+          label: { text: plan.edge.label, ...agentText(18) }
+        })
+      }
+      // 改前圈选位置投到改后截图上：红色虚线框 + 编号，只是对照用，不进语义层
+      for (const overlay of plan.overlays) {
+        skeletons.push({ type: 'rectangle', id: overlay.id, x: overlay.x, y: overlay.y, width: overlay.w, height: overlay.h })
+        skeletons.push({ type: 'text', id: `${overlay.id}_lbl`, x: overlay.x, y: Math.max(plan.y, overlay.y - 24), text: overlay.label, ...agentText(18) })
+      }
+      const overlayIds = new Set(plan.overlays.flatMap((o) => [o.id, `${o.id}_lbl`]))
+      if (plan.caption) {
+        skeletons.push({
+          type: 'text',
+          id: plan.caption.id,
+          x: plan.caption.x,
+          y: plan.caption.y,
+          text: plan.caption.text,
+          ...agentText(plan.caption.fontSize)
+        })
+      }
+
+      // 用户自己点的重拍不算哪个席位画的
+      const baseMark = opts?.page ? { author: 'agent', layer: 'final' } : {
+        author: 'agent',
+        agent: opts?.seat || AGENT_SEAT,
+        seat: true,
+        layer: 'final'
+      }
+      const created = convertToExcalidrawElements(skeletons as unknown as SkeletonList, { regenerateIds: false })
+      const added = created.map((el) => {
+        if (el.type === 'image') {
+          const bound = plan.edge
+            ? [...(el.boundElements ?? []), { id: plan.edge.id, type: 'arrow' as const }]
+            : el.boundElements
+          return {
+            ...el,
+            ...(bound ? { boundElements: bound } : {}),
+            customData: {
+              ...el.customData,
+              flyingdraws: {
+                ...baseMark,
+                result: image.id,
+                lineageVersion: plan.versionNumber,
+                imageMeta: {
+                  ...image.meta,
+                  naturalWidth: natW,
+                  naturalHeight: natH
+                },
+                ...(page ? { page: { title: page.title, elements: page.elements } } : {})
+              }
+            }
+          } as SceneEl
+        }
+        if (overlayIds.has(el.id)) {
+          return {
+            ...el,
+            strokeColor: '#e03131',
+            backgroundColor: 'transparent',
+            strokeStyle: el.type === 'text' ? el.strokeStyle : 'dashed',
+            opacity: 85,
+            customData: { ...el.customData, flyingdraws: { ...baseMark, role: 'compare-overlay', lineageRole: 'compare-overlay' } }
+          } as SceneEl
+        }
+        if (el.type === 'arrow' && plan.edge && el.id === plan.edge.id) {
+          return {
+            ...el,
+            strokeColor: AGENT_COLOR,
+            startBinding: { elementId: plan.edge.fromId, focus: 0, gap: 8 },
+            endBinding: { elementId: plan.edge.toId, focus: 0, gap: 8 },
+            customData: {
+              ...el.customData,
+              flyingdraws: {
+                ...baseMark,
+                lineageRole: 'edge'
+              }
+            }
+          } as SceneEl
+        }
+        return {
+          ...el,
+          strokeColor: AGENT_COLOR,
+          customData: {
+            ...el.customData,
+            flyingdraws: {
+              ...baseMark,
+              lineageRole: (el as Loose).containerId ? 'edge-label' : 'caption'
+            }
+          }
+        } as SceneEl
+      })
+
+      const updatedExisting =
+        plan.parentId && plan.edge
+          ? elements.map((el) => {
+              if (el.id !== plan.parentId) return el
+              const prevBound = el.boundElements ?? []
+              if (prevBound.some((b) => b.id === plan.edge!.id)) return el
+              return newElementWith(el, {
+                boundElements: [...prevBound, { id: plan.edge!.id, type: 'arrow' }]
+              })
+            })
+          : elements
+
+      const nextAll = [...updatedExisting, ...added]
+      commitAdded(nextAll)
+      const nextPlaced = extractPlacedResults(nextAll)
+      lastPlacedKeyRef.current = nextPlaced.join('|')
+      setPlacedResultIds(new Set(nextPlaced))
+      const addedIds = new Set(added.map((a) => a.id))
+      // 父图（圈选原图）和新图一起进视野，方便并排对照
+      if (plan.parentId) addedIds.add(plan.parentId)
+      const visibleAdded = current.getSceneElements().filter((el) => addedIds.has(el.id) && el.opacity > 0)
+      if (image.meta?.page) fitInView(current, visibleAdded)
+      else showElements(current, visibleAdded, false)
+      setToast(
+        image.meta?.page ? `重拍好了，排在原来那张右边（v${plan.versionNumber}），可以接着在上面圈` : plan.parentId
+          ? `已连入视觉演进链（v${plan.versionNumber}），可继续圈选批注`
+          : '结果图片已放到画布，可直接圈选批注'
+      )
+    }
+    const next = insertQueueRef.current.then(runInsert, runInsert)
+    insertQueueRef.current = next.catch(() => undefined)
+    return next
+  }
+
+  // 页面窗口拍下的一屏：第一次放在项目地图右边，之后每个页面另起一行
+  const placePageShot = (shot: PageShot) => {
+    const current = apiRef.current
+    if (!current) return
+    const base = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
+    const plan = planPageShot(current, base, shot)
+    if ('existing' in plan) {
+      setToast('这一屏已经在画布上了')
+      fitInView(current, [plan.existing])
+      return
+    }
+    current.addFiles([{ id: shot.hash as Parameters<Api['addFiles']>[0][number]['id'], dataURL: shot.dataURL as Parameters<Api['addFiles']>[0][number]['dataURL'], mimeType: shot.mimeType, created: Date.now() }])
+    commitAdded([...base, ...plan.added])
+    fitInView(current, plan.added)
+    setToast('页面放到画布上了。圈出要改的地方，旁边写一句，再发给代理')
+  }
+  // 换上添了新东西的画面：筛选遮住的先还原，放上去以后再按现在的筛选遮回去
+  const commitAdded = (next: SceneEl[]) => {
+    const current = apiRef.current
+    if (!current) return
+    if (hiddenStateRef.current.size > 0) {
+      const shown = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
+      hiddenStateRef.current.clear()
+      flushSync(() => current.updateScene({ elements: shown, captureUpdate: CaptureUpdateAction.NEVER }))
+    }
+    flushSync(() => current.updateScene({ elements: next, captureUpdate: CaptureUpdateAction.IMMEDIATELY }))
+    if (masking(filterRef.current, hiddenStateRef.current)) {
+      applyAuthorFilter(current, filterRef.current, hiddenStateRef.current, primaryAgentRef.current, isDynamicSeats(extractSeats(next)))
+    }
+  }
+  const placePageShotRef = useRef(placePageShot)
+  placePageShotRef.current = placePageShot
+  useEffect(() => window.flyingdraws.page.onShot(({ board, shot }) => {
+    if (board === boardIdRef.current) placePageShotRef.current(shot)
+  }), [])
+  // 选中画布拍的页面再拍一次：照原来的网址和大小，排在它右边
+  const selectedShot = coding && selectedImage ? pageTargetOf(api?.getSceneElements().find((el) => el.id === selectedImage)) : null
+  const reshootSelected = async () => {
+    if (!selectedShot || !selectedImage) return
+    const source = selectedImage
+    const shot = await window.flyingdraws.page.reshoot(selectedShot)
+    if (!shot) {
+      setToast('重拍的页面和这张一模一样，没有变化')
+      return
+    }
+    await insertResultImage(
+      { id: shot.hash, mediaType: shot.mimeType, name: '画布重拍', meta: { ...shotMeta(shot), sourceImageRef: source } }, shot.dataURL, { page: shot }
+    )
+  }
+  const switchMode = async (mode: BoardMode) => {
+    if (mode === boardInfo.mode || boardOpLockRef.current) return
+    boardOpLockRef.current = true
+    setSwitchingBoard(true)
+    try {
+      setBoards(await window.flyingdraws.setBoardMode(mode))
+      showBoard((prev) => ({ ...prev, mode }))
+      if (mode === 'code') {
+        stopSelfTest()
+        mockExam.close()
+        setProjectOpen(true)
+      }
+    } catch (err) {
+      setToast(`没能切换模式：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      boardOpLockRef.current = false
+      setSwitchingBoard(false)
+    }
+  }
+
   const onlineSeats = hub.onlineSeats ?? []
   // 点选的席位中途离场了就退回「所有 agent」
   const sendTarget = sendTo && onlineSeats.some((s) => s.name === sendTo) ? sendTo : null
@@ -1392,8 +1698,12 @@ export default function App() {
             items={[
               { label: '重命名', title: '重命名当前画板', disabled: switchingBoard, onSelect: () => setRenaming(true) },
               { label: '立即保存', title: '立即把当前画布写入文件', onSelect: () => void save(true) },
-              { label: '导入 PDF…', title: '从 PDF 框选题目并去白底放到画布', disabled: switchingBoard || viewMode, onSelect: openPdfFile },
-              { label: '题册', title: problemIndexOpen ? '收起题册目录与连讲面板' : '打开当前画板的题册目录与连讲面板', disabled: switchingBoard, onSelect: () => setProblemIndexOpen((value) => !value) },
+              ...(coding
+                ? [{ label: '项目面板', title: projectOpen ? '收起左边的项目面板' : '打开左边的项目面板', disabled: switchingBoard, onSelect: () => setProjectOpen((value) => !value) }]
+                : [
+                    { label: '导入 PDF…', title: '从 PDF 框选题目并去白底放到画布', disabled: switchingBoard || viewMode, onSelect: openPdfFile },
+                    { label: '题册', title: problemIndexOpen ? '收起题册目录与连讲面板' : '打开当前画板的题册目录与连讲面板', disabled: switchingBoard, onSelect: () => setProblemIndexOpen((value) => !value) }
+                  ]),
               {
                 label: '打开文件位置',
                 title: '在资源管理器中显示画板文件',
@@ -1417,6 +1727,11 @@ export default function App() {
               }
             ]}
           />
+          <div className="fd-mode-switch" role="radiogroup" aria-label="画板模式">
+            {([['study', '学习', '讲题、批改、题册和复习'], ['code', '编程', '看项目、拍页面、圈画改界面']] as const).map(([mode, label, title]) => (
+              <button key={mode} type="button" role="radio" aria-checked={boardInfo.mode === mode} title={`${title}。每块画板各记各的`} disabled={switchingBoard} onClick={() => void switchMode(mode)}>{label}</button>
+            ))}
+          </div>
           <StatusText status={status} />
           <button className={agentOpen ? 'fd-primary' : undefined} onClick={() => setAgentOpen(value => !value)} aria-expanded={agentOpen}>内置 Agent</button>
           {dock.docked ? (
@@ -1466,7 +1781,7 @@ export default function App() {
       <div className="fd-workspace">
       <ProblemIndex
         ref={problemIndexRef}
-        open={problemIndexOpen}
+        open={problemIndexOpen && !coding}
         board={boardInfo.board}
         api={api}
         queue={problemQueueView}
@@ -1480,6 +1795,22 @@ export default function App() {
         onStartReview={startReview}
         exam={mockExam.view}
         onStartExam={startExam}
+      />
+      <ProjectPanel
+        ref={projectPanelRef}
+        open={coding && projectOpen}
+        board={boardInfo.board}
+        api={api}
+        selectedShot={selectedShot}
+        onReshoot={reshootSelected}
+        onFocus={(id) => {
+          const el = api?.getSceneElements().find((item) => item.id === id)
+          if (!api || !el) return
+          api.updateScene({ appState: { selectedElementIds: { [id]: true } }, captureUpdate: CaptureUpdateAction.NEVER })
+          api.scrollToContent(el, { animate: true })
+        }}
+        onClose={() => setProjectOpen(false)}
+        notify={setToast}
       />
       <div onDropCapture={onCanvasDropCapture} className={`fd-canvas${request || composing || hub.elsewhere?.length || hub.agentWaiting || hub.handoff || hub.inbox > 0 || deferredDraw ? ' fd-has-notice' : ''}`}>
       <Excalidraw
@@ -1512,6 +1843,7 @@ export default function App() {
           <MainMenu.DefaultItems.ChangeCanvasBackground />
         </MainMenu>
       </Excalidraw>
+      {coding ? <PageOverlay ref={pageOverlayRef} api={api} selected={selectedImage} /> : null}
       <SelfTestOverlay ref={selfTestOverlayRef} api={api} view={selfTest.view} onNext={selfTest.next} />
       <SelfTestBar
         view={selfTest.view}
@@ -1701,8 +2033,9 @@ export default function App() {
         board={boardInfo.board}
         onClose={() => setAgentOpen(false)}
         selectedCount={selectedCount}
-        selectedFormulas={selectedFormulas}
-        selectedProblem={selectedProblem}
+        mode={boardInfo.mode}
+        selectedFormulas={coding ? 0 : selectedFormulas}
+        selectedProblem={coding ? null : selectedProblem}
         prepareProblem={async (targetFrameId?: string) => {
           const current = apiRef.current
           const targetBoard = boardIdRef.current
@@ -1739,7 +2072,7 @@ export default function App() {
           }
         }}
         problemQueue={problemQueueHost}
-        selectedInk={selectedInk}
+        selectedInk={coding ? null : selectedInk}
         prepareGrading={async () => {
           const current = apiRef.current
           const targetBoard = boardIdRef.current
@@ -1764,234 +2097,7 @@ export default function App() {
           if (!current) return
           current.updateScene({ appState: { selectedElementIds: {} }, captureUpdate: CaptureUpdateAction.NEVER })
         }}
-        insertImage={(image, dataURL, opts) => {
-          const targetBoard = boardIdRef.current
-          const epoch = sceneEpoch.current
-          const runInsert = async () => {
-            const current = apiRef.current
-            if (!current) {
-              if (opts?.auto) return
-              throw new Error('画布还没准备好')
-            }
-            if (boardIdRef.current !== targetBoard || epoch !== sceneEpoch.current) {
-              if (opts?.auto) return
-              throw new Error('画板已切换，请回到原画板再放入图片')
-            }
-            if (opts?.auto) {
-              const startedAt = Date.now()
-              const deadline = startedAt + USER_BUSY_WAIT_MS
-              let notified = false
-              try {
-                while (userIsBusy(current)) {
-                  if (apiRef.current !== current || boardIdRef.current !== targetBoard) return
-                  if (Date.now() > deadline) {
-                    setToast('结果图片已就绪，可在侧栏点击「放到画布」加入演进链')
-                    return
-                  }
-                  if (!notified && Date.now() - startedAt >= DEFERRED_NOTICE_MS) {
-                    notified = true
-                    setDeferredDraw({ agent: opts?.seat || AGENT_SEAT, editingText: Boolean(current.getAppState().editingTextElement) })
-                  }
-                  await sleep(100)
-                }
-              } finally {
-                if (notified) setDeferredDraw(null)
-              }
-            } else if (userIsBusy(current)) {
-              throw new Error('请先完成当前绘制或编辑')
-            }
-
-            const bitmap = new Image()
-            bitmap.src = dataURL
-            await bitmap.decode()
-            if (apiRef.current !== current || boardIdRef.current !== targetBoard || epoch !== sceneEpoch.current) {
-              if (opts?.auto) return
-              throw new Error('画板已切换，请回到原画板再放入图片')
-            }
-
-            const natW = bitmap.naturalWidth > 0 ? bitmap.naturalWidth : (image.meta?.naturalWidth || 640)
-            const natH = bitmap.naturalHeight > 0 ? bitmap.naturalHeight : (image.meta?.naturalHeight || 480)
-            const { w, h } = displaySizeForImage(natW, natH)
-            const elements = unmaskElements(current.getSceneElementsIncludingDeleted(), hiddenStateRef.current)
-            const view = placementArea(current.getAppState())
-            const plan = planImageLineage({
-              elements: elements as unknown as LineageCanvasElement[],
-              image,
-              size: { w, h },
-              naturalSize: { w: natW, h: natH },
-              view,
-              ...(opts?.annotations?.length ? { annotations: opts.annotations } : {})
-            })
-
-            if (plan.alreadyPlaced) {
-              if (!opts?.auto && plan.existingElementId) {
-                const targetEl = current.getSceneElements().find((el) => el.id === plan.existingElementId && el.opacity > 0)
-                if (targetEl) showElements(current, [targetEl], false)
-                setToast('该结果图片已在画布演进链中')
-              }
-              return
-            }
-
-            type ImageEl = Extract<SceneEl, { type: 'image' }>
-            const fileId = image.id as NonNullable<ImageEl['fileId']>
-            current.addFiles([{ id: fileId, dataURL: dataURL as Parameters<Api['addFiles']>[0][number]['dataURL'], mimeType: image.mediaType, created: Date.now() }])
-
-            const skeletons: Record<string, unknown>[] = [
-              {
-                type: 'image',
-                id: plan.imageId,
-                fileId,
-                x: plan.x,
-                y: plan.y,
-                width: plan.w,
-                height: plan.h
-              }
-            ]
-            if (plan.edge) {
-              skeletons.push({
-                type: 'arrow',
-                id: plan.edge.id,
-                x: plan.edge.x,
-                y: plan.edge.y,
-                width: Math.abs(plan.edge.points[1][0]),
-                height: Math.abs(plan.edge.points[1][1]),
-                points: plan.edge.points,
-                endArrowhead: 'arrow',
-                label: { text: plan.edge.label, ...agentText(18) }
-              })
-            }
-            // 改前圈选位置投到改后截图上：红色虚线框 + 编号，只是对照用，不进语义层
-            for (const overlay of plan.overlays) {
-              skeletons.push({ type: 'rectangle', id: overlay.id, x: overlay.x, y: overlay.y, width: overlay.w, height: overlay.h })
-              skeletons.push({ type: 'text', id: `${overlay.id}_lbl`, x: overlay.x, y: Math.max(plan.y, overlay.y - 24), text: overlay.label, ...agentText(18) })
-            }
-            const overlayIds = new Set(plan.overlays.flatMap((o) => [o.id, `${o.id}_lbl`]))
-            if (plan.caption) {
-              skeletons.push({
-                type: 'text',
-                id: plan.caption.id,
-                x: plan.caption.x,
-                y: plan.caption.y,
-                text: plan.caption.text,
-                ...agentText(plan.caption.fontSize)
-              })
-            }
-
-            const baseMark = {
-              author: 'agent',
-              agent: opts?.seat || AGENT_SEAT,
-              seat: true,
-              layer: 'final'
-            }
-            const created = convertToExcalidrawElements(skeletons as unknown as SkeletonList, { regenerateIds: false })
-            const added = created.map((el) => {
-              if (el.type === 'image') {
-                const bound = plan.edge
-                  ? [...(el.boundElements ?? []), { id: plan.edge.id, type: 'arrow' as const }]
-                  : el.boundElements
-                return {
-                  ...el,
-                  ...(bound ? { boundElements: bound } : {}),
-                  customData: {
-                    ...el.customData,
-                    flyingdraws: {
-                      ...baseMark,
-                      result: image.id,
-                      lineageVersion: plan.versionNumber,
-                      imageMeta: {
-                        ...image.meta,
-                        naturalWidth: natW,
-                        naturalHeight: natH
-                      }
-                    }
-                  }
-                } as SceneEl
-              }
-              if (overlayIds.has(el.id)) {
-                return {
-                  ...el,
-                  strokeColor: '#e03131',
-                  backgroundColor: 'transparent',
-                  strokeStyle: el.type === 'text' ? el.strokeStyle : 'dashed',
-                  opacity: 85,
-                  customData: { ...el.customData, flyingdraws: { ...baseMark, role: 'compare-overlay', lineageRole: 'compare-overlay' } }
-                } as SceneEl
-              }
-              if (el.type === 'arrow' && plan.edge && el.id === plan.edge.id) {
-                return {
-                  ...el,
-                  strokeColor: AGENT_COLOR,
-                  startBinding: { elementId: plan.edge.fromId, focus: 0, gap: 8 },
-                  endBinding: { elementId: plan.edge.toId, focus: 0, gap: 8 },
-                  customData: {
-                    ...el.customData,
-                    flyingdraws: {
-                      ...baseMark,
-                      lineageRole: 'edge'
-                    }
-                  }
-                } as SceneEl
-              }
-              return {
-                ...el,
-                strokeColor: AGENT_COLOR,
-                customData: {
-                  ...el.customData,
-                  flyingdraws: {
-                    ...baseMark,
-                    lineageRole: (el as Loose).containerId ? 'edge-label' : 'caption'
-                  }
-                }
-              } as SceneEl
-            })
-
-            const updatedExisting =
-              plan.parentId && plan.edge
-                ? elements.map((el) => {
-                    if (el.id !== plan.parentId) return el
-                    const prevBound = el.boundElements ?? []
-                    if (prevBound.some((b) => b.id === plan.edge!.id)) return el
-                    return newElementWith(el, {
-                      boundElements: [...prevBound, { id: plan.edge!.id, type: 'arrow' }]
-                    })
-                  })
-                : elements
-
-            const nextAll = [...updatedExisting, ...added]
-            if (hiddenStateRef.current.size > 0) {
-              hiddenStateRef.current.clear()
-              flushSync(() => {
-                current.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER })
-              })
-            }
-            if (masking(filterRef.current, hiddenStateRef.current)) {
-              flushSync(() => {
-                current.updateScene({ elements: nextAll, captureUpdate: CaptureUpdateAction.IMMEDIATELY })
-              })
-            } else {
-              current.updateScene({ elements: nextAll, captureUpdate: CaptureUpdateAction.IMMEDIATELY })
-            }
-            const nextPlaced = extractPlacedResults(nextAll)
-            lastPlacedKeyRef.current = nextPlaced.join('|')
-            setPlacedResultIds(new Set(nextPlaced))
-            if (masking(filterRef.current, hiddenStateRef.current)) {
-              applyAuthorFilter(current, filterRef.current, hiddenStateRef.current, primaryAgentRef.current, isDynamicSeats(extractSeats(nextAll)))
-            }
-            const addedIds = new Set(added.map((a) => a.id))
-            // 父图（圈选原图）和新图一起进视野，方便并排对照
-            if (plan.parentId) addedIds.add(plan.parentId)
-            const visibleAdded = current.getSceneElements().filter((el) => addedIds.has(el.id) && el.opacity > 0)
-            showElements(current, visibleAdded, false)
-            setToast(
-              plan.parentId
-                ? `已连入视觉演进链（v${plan.versionNumber}），可继续圈选批注`
-                : '结果图片已放到画布，可直接圈选批注'
-            )
-          }
-          const next = insertQueueRef.current.then(runInsert, runInsert)
-          insertQueueRef.current = next.catch(() => undefined)
-          return next
-        }}
+        insertImage={insertResultImage}
         capture={async () => {
           const current = apiRef.current
           if (!current) throw new Error('画布还没准备好')

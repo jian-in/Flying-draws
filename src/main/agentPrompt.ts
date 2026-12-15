@@ -9,6 +9,7 @@ import {
   type ImageRegionAnnotation
 } from '../shared/agent.ts'
 import { GRADE_GOAL_LEAD } from '../shared/handwriting.ts'
+import type { BoardMode } from '../shared/codeMode.ts'
 
 export const ALLOWED_LIMIT = 50
 const THINKING_LIMIT = 60_000
@@ -93,6 +94,7 @@ export function canvasPrompt(
     followUp?: boolean; graph?: SemanticGraph; seat?: string; engine?: AgentEngine; acpPreset?: AcpPresetId
     /** 这句话是任务进行中插进来的：被打断的那一轮原来的要求 */
     interrupted?: string
+    mode?: BoardMode
   }
 ): string {
   if (!goal.trim() || goal.length > 16_000) throw new Error('请填写目标（最多 16000 字符）')
@@ -112,7 +114,14 @@ export function canvasPrompt(
   const grading = goal.startsWith(GRADE_GOAL_LEAD)
   const annotated = grading ? [] : graph.images.filter(img => img.annotations.length && !isProblemImage(img))
   const pageImage = annotated.find(img => img.meta?.url) ?? annotated[0]
-  const visual = annotated.length
+  const code = opts?.mode === 'code'
+  const visual = pageImage?.meta?.page
+    ? [
+        `这是在页面截图上圈出的视觉改动，截图是画布从 ${pageImage.meta.url} 拍的。标注后面写着圈住的元素和它在源码里的位置，先去那里看；行号来自开发服务器，可能差一两行。` +
+          '改完不用你起开发服务器或截图：画布会照原样重拍一张放在旁边，由用户对照。结果里说明改了哪些文件、为什么这样改，不要宣称视觉效果已经通过。',
+        '用户没提到、但你看到明显影响使用的地方，在回复末尾提一两条建议就好，不要直接动手改。'
+      ]
+    : annotated.length
     ? [
         '这是在页面截图上圈出的视觉改动。改完后，用和改前截图相同的页面地址和视口尺寸再截一张完整视口图作为对照，只需要最后一张' +
           (pageImage?.meta?.url ? `（改前截图的页面地址：${pageImage.meta.url}` + (pageImage.meta.viewport ? `，视口 ${pageImage.meta.viewport.w}×${pageImage.meta.viewport.h}` : '') + '）' : '') +
@@ -131,7 +140,7 @@ export function canvasPrompt(
               : '这份快照中的短编号仅用于解释本次输入；引用已有画布元素前，先调用 canvas_read 获取当前 base_version 和编号。',
             `调用画布 MCP 工具（canvas_read / canvas_draw / canvas_propose 等）时均显式传 board=${JSON.stringify(board)}、as=${JSON.stringify(seat)}。需要用户确认的画布修改使用 canvas_propose。`,
             ACP_CANVAS_ONLY_RULE,
-            CANVAS_MATH_RULE
+            ...(code ? [] : [CANVAS_MATH_RULE])
           ])
     : (followUp
         ? [
@@ -143,7 +152,7 @@ export function canvasPrompt(
               ? '目标已指定稳定图片元素 ID，可直接按该稳定 ID 调用 canvas_propose，无需先调用 canvas_read。'
               : '这份快照中的短编号仅用于解释本次输入；引用已有画布元素前，先调用 canvas_read 获取当前 base_version 和编号。',
             `画布工具均显式使用 board=${JSON.stringify(board)}、as=${JSON.stringify(seat)}。需要用户确认的画布修改使用 canvas_propose；根据工具描述读取结果。`,
-            CANVAS_MATH_RULE,
+            ...(code ? [] : [CANVAS_MATH_RULE]),
             '查看目录、搜索和读取文件时优先用 glob、grep、read_file 这类工具，不要用 shell 去列目录或读文件。',
             '需要开发服务器预览页面时，用普通的后台 job 启动（不要设 keep_alive），预览完关掉它。',
             '用 browser_page 截本轮自己启动的页面时不要带 actions，需要等页面渲染就用 wait_ms；这样截图不用用户确认。',

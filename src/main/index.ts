@@ -7,6 +7,7 @@ import { serialized } from './draw'
 import { tray, createTray, bringToFront, createWindow, closeLibraryWindow } from './window'
 import { routes } from './routes'
 import './ipcHandlers'
+import { closeCodeMode } from './codeIpc'
 
 // ---------- 启动 ----------
 
@@ -65,7 +66,8 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault()
     if (engineClosing) return
     engineClosing = true
-    void agent.close().catch(error => console.error('[flyingdraws] agent shutdown failed:', error)).finally(() => {
+    // 替用户起的开发服务也一起停掉，不留在后台占着端口
+    void Promise.all([agent.close(), closeCodeMode()]).catch(error => console.error('[flyingdraws] agent shutdown failed:', error)).finally(() => {
       engineClosed = true
       app.quit()
     })

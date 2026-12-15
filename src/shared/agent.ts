@@ -1,3 +1,5 @@
+import type { PageTarget } from './codeMode.ts'
+
 /** The built-in Fuxi agent's seat on the canvas: its tools, drawings and inserted images use this name. */
 export const AGENT_SEAT = 'Fuxi'
 /** Default canvas seat name when running via Antigravity / external ACP backend. */
@@ -196,6 +198,8 @@ export interface ImageSourceMeta {
   capturedAt?: string
   /** 拍这张图之前，本轮已经改过文件（用来挑「改后」对照图）。 */
   afterEdit?: boolean
+  /** 画布自己的页面窗口拍的：照着网址和视口能原样重拍 */
+  page?: { hash: string; full?: true }
 }
 export interface ImageRegionAnnotation {
   imageId: string
@@ -298,6 +302,8 @@ export interface AgentRun {
   images?: AgentResultImage[]
   annotations?: ImageRegionAnnotation[]
   sourceImageRef?: string
+  /** 圈的是画布自己拍的页面：改完照这个重拍一张对照 */
+  page?: PageTarget
   changedFiles?: string[]
   /** 本轮用来和改前圈选图对照的那张改后截图（只自动上墙这一张） */
   compareImageId?: string
@@ -479,7 +485,7 @@ const TOOL_NAMES: Record<string, string> = {
   deliver_task: '交付结果', verify_artifact: '核对产物', render_page: '渲染页面', browser_page: '打开网页',
   canvas_read: '读取画布', canvas_list: '列出画板', canvas_open: '打开画板', canvas_draw: '在画布上画',
   canvas_propose: '提议画布修改', canvas_request: '请你画', canvas_wait: '等待画布', canvas_pass: '递画笔',
-  canvas_rename: '重命名画板', canvas_delete: '删除画板'
+  canvas_rename: '重命名画板', canvas_delete: '删除画板', page_shot: '画布重拍页面'
 }
 
 /**

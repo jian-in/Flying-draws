@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { AgentClient, type HostEvent } from './agentClient.ts'
 import {
   AcpClient,
@@ -18,6 +18,7 @@ import {
 import { atomicWriteBytes, atomicWriteJson } from './atomicWrite.ts'
 import { parseImageBytesSize } from './imageSize.ts'
 import { extractChangedFiles, shouldAutoPlaceResultImage } from '../shared/lineage.ts'
+import type { BoardMode, PageShot, PageTarget } from '../shared/codeMode.ts'
 import { captureRoundBaseline, collectRoundChanges, pruneRoundSnapshots, roundPatch } from './roundBaseline.ts'
 import {
   AGENT_SEAT,
@@ -135,6 +136,14 @@ interface Options {
   /** 停止 ACP 任务后等代理结束本轮的宽限时间；超时就结束连接（默认 8 秒） */
   acpCancelGraceMs?: number
 }
+/** 编程模式要主进程帮忙的两件事：这块画板是哪种模式、照原样重拍页面（没变化返回 null） */
+export interface PageHooks {
+  mode(board: string): BoardMode
+  reshoot(target: PageTarget, dir: string): Promise<PageShot | null>
+}
+const sameDir = (a: string, b: string): boolean =>
+  process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b)
+
 /** 待用户确认的 ACP 启动命令 */
 export interface AcpLaunchReview {
   preset: AcpPresetId
@@ -203,6 +212,10 @@ export class AgentService extends EventEmitter {
   private board = 'default'
   // 尚未发送首条消息时没有工作项，切回画板也应保留它自己选过的目录。
   private readonly boardWorkspaces = new Map<string, string>()
+  /** 编程模式的画板选定的项目文件夹：自动连接时不接别的目录里的旧任务 */
+  private readonly projectDirs = new Map<string, string>()
+  /** 由主进程接上；没接时都按学习模式、也不重拍页面 */
+  pages: PageHooks | null = null
   private connecting: Promise<void> | null = null
   private persistTimer: ReturnType<typeof setTimeout> | null = null
   private emitTimer: ReturnType<typeof setTimeout> | null = null
@@ -715,6 +728,7 @@ export class AgentService extends EventEmitter {
     this.changed()
     try {
       const engine = this.currentEngine()
+      const project = this.projectDirs.get(board)
       // 两种后端可能共用工作目录。旧 ACP 仍在运行时，切到 Fuxi 也要等它退出。
       this.acpStuck = this.acpStuck.filter(client => !client.hasExited)
       if (this.acpStuck.length) {
@@ -770,7 +784,7 @@ export class AgentService extends EventEmitter {
         const item = target
           ? target.item
           : preferred ?? [...this.state.items].reverse().find(item =>
-              item.board === board && !item.archived && (item.engine ?? 'fuxi') === 'acp' && (item.acpPreset ?? 'antigravity') === presetId
+              item.board === board && !item.archived && (item.engine ?? 'fuxi') === 'acp' && (item.acpPreset ?? 'antigravity') === presetId && (!project || sameDir(item.cwd, project))
             )
         await this.openAcpWorkspace(board, item, target?.cwd, { explicit: Boolean(target?.item), keepSelected: Boolean(!target && preferred) })
         return
@@ -786,7 +800,7 @@ export class AgentService extends EventEmitter {
       const preferred = this.preferredItem(board)
       const item = target
         ? target.item
-        : preferred ?? [...this.state.items].reverse().find(item => item.board === board && !item.archived && (item.engine ?? 'fuxi') === 'fuxi')
+        : preferred ?? [...this.state.items].reverse().find(item => item.board === board && !item.archived && (item.engine ?? 'fuxi') === 'fuxi' && (!project || sameDir(item.cwd, project)))
       await this.openWorkspace(board, item, target?.cwd, { explicit: Boolean(target?.item), keepSelected: Boolean(!target && preferred) })
     } catch (error) {
       this.state.connection = 'error'
@@ -896,7 +910,7 @@ export class AgentService extends EventEmitter {
   /** opts.explicit：用户主动打开这项任务；opts.keepSelected：重连时接着用户当前选中的任务（工作目录不在时同样只读，不另起新任务） */
   private async openAcpWorkspace(board: string, item?: AgentWorkItem, cwdOverride?: string, opts?: { explicit?: boolean; keepSelected?: boolean }): Promise<void> {
     const key = createHash('sha256').update(board).digest('hex').slice(0, 16)
-    let fallbackWorkspace = this.state.readOnlyTask && this.board === board ? '' : this.boardWorkspaces.get(board) ?? ''
+    let fallbackWorkspace = this.defaultWorkspace(board)
     let workspaceWarning: string | undefined = undefined
     const candidate = cwdOverride || item?.cwd || fallbackWorkspace
     const acp = this.acpHost()
@@ -1012,7 +1026,7 @@ export class AgentService extends EventEmitter {
   }
   private async openWorkspace(board: string, item?: AgentWorkItem, cwdOverride?: string, opts?: { explicit?: boolean; keepSelected?: boolean }): Promise<void> {
     const key = createHash('sha256').update(board).digest('hex').slice(0, 16)
-    let fallbackWorkspace = this.state.readOnlyTask && this.board === board ? '' : this.boardWorkspaces.get(board) ?? ''
+    let fallbackWorkspace = this.defaultWorkspace(board)
     let workspaceWarning: string | undefined = undefined
     const candidate = cwdOverride || item?.cwd || fallbackWorkspace
     if (candidate && !(await stat(candidate).then(info => info.isDirectory(), () => false))) {
@@ -1074,6 +1088,19 @@ export class AgentService extends EventEmitter {
         : undefined
     }
     this.changed()
+  }
+  /** 编程模式选定项目文件夹。没连接时先记下，连上时用它；正连着这块画板就当场换过去 */
+  async useProject(board: string, dir: string): Promise<void> {
+    if (this.hasOpenBoard(board) && !sameDir(this.state.workspace, dir)) await this.setWorkspace(board, dir)
+    this.projectDirs.set(board, dir)
+  }
+  /** 不接着旧任务时在哪个目录开工：选过项目文件夹就是它，其次是这块画板上次用的；空字符串是应用专用目录 */
+  private defaultWorkspace(board: string): string {
+    return this.projectDirs.get(board) ?? (this.state.readOnlyTask && this.board === board ? '' : this.boardWorkspaces.get(board) ?? '')
+  }
+  /** 正连着的是不是这块画板 */
+  hasOpenBoard(board: string): boolean {
+    return this.board === board && this.state.connection === 'ready'
   }
   async setWorkspace(board: string, path: string): Promise<void> {
     return this.withTransition(async () => {
@@ -1358,7 +1385,7 @@ export class AgentService extends EventEmitter {
     try {
       text = canvasPrompt(input.goal, input.board, input.capture, previous, {
         followUp, graph, seat: this.activeSeat(), engine, acpPreset: engine === 'acp' ? this.currentAcpPreset() : undefined,
-        interrupted: interrupted?.goal
+        interrupted: interrupted?.goal, mode: this.pages?.mode(input.board)
       })
       if (input.resume === true && engine === 'fuxi' && !(previous?.taskId && previous.mode !== 'plan' && ['interrupted', 'cancelled', 'failed'].includes(previous.status))) {
         throw new Error('没有可续接的原任务，请开始新任务')
@@ -1382,6 +1409,8 @@ export class AgentService extends EventEmitter {
     if (annotations.length) run.annotations = annotations
     const sourceImageRef = capturedSourceImageRef ?? (resume ? previous?.sourceImageRef : undefined)
     if (sourceImageRef) run.sourceImageRef = sourceImageRef
+    const shot = graph.images.find(img => img.ref === sourceImageRef)?.meta
+    if (shot?.page && shot.url && shot.viewport) run.page = { url: shot.url, viewport: shot.viewport, full: Boolean(shot.page.full), hash: shot.page.hash }
     const images = this.captureImages(input.capture)
     try {
       if (mode !== 'plan') await this.beginBaseline(run, item.cwd)
@@ -1441,12 +1470,16 @@ export class AgentService extends EventEmitter {
     const workspace = this.boardWorkspaces.get(from)
     if (workspace) this.boardWorkspaces.set(to, workspace)
     this.boardWorkspaces.delete(from)
+    const project = this.projectDirs.get(from)
+    if (project) this.projectDirs.set(to, project)
+    this.projectDirs.delete(from)
     if (this.board === from) this.board = to
     this.changed()
     await this.persist().catch(error => this.report(error))
   }
   async deleteBoard(board: string): Promise<void> {
     this.boardWorkspaces.delete(board)
+    this.projectDirs.delete(board)
     for (const item of this.state.items) if (item.board === board && !item.archived) {
       item.archived = true
       for (const run of item.runs) if (run.status === 'planned') {
@@ -1537,6 +1570,23 @@ export class AgentService extends EventEmitter {
       setTimeout(() => void this.maybePruneSnapshots(), 5_000).unref?.()
     } catch (error) {
       run.roundChangesNote = `没能算出本轮差异（${error instanceof Error ? error.message : '未知错误'}），本轮改动只按工具记录统计。`
+    }
+  }
+  /** 圈的是画布自己拍的页面：改了文件就照原样重拍一张，当作改后的对照图 */
+  private async reshootPage(run: AgentRun): Promise<void> {
+    const item = this.state.items.find(item => item.runs.includes(run))
+    if (this.closing || !run.page || !this.pages || !item) return
+    if (!(run.changedFiles ?? extractChangedFiles(run.tools, this.state.toolLabels)).length) return
+    try {
+      const shot = await this.pages.reshoot(run.page, item.cwd)
+      if (!shot) {
+        run.verificationWarning = '改了文件，但重拍的页面和改前一模一样：可能改的不是这一屏，也可能要重启开发服务才看得到。'
+        return
+      }
+      await this.saveImage(run, { data: shot.dataURL.slice(shot.dataURL.indexOf(',') + 1), media_type: shot.mimeType, dimensions: [shot.width, shot.height] }, 'page_shot',
+        JSON.stringify({ untrusted_page_observation: { url: shot.url }, width: shot.viewport.w, height: shot.viewport.h }))
+    } catch (error) {
+      run.verificationWarning = `改了文件，但没能重拍页面：${error instanceof Error ? error.message : '未知错误'}`
     }
   }
   async roundDiff(runId: string, path?: string): Promise<string> {
@@ -1757,6 +1807,7 @@ export class AgentService extends EventEmitter {
       // 请求报错时代理也可能已经改过文件：照常结算快照。没收到完成事件的工具保持原状态（显示为未完成），不按成功算
       if (this.imageWrites.size) await Promise.allSettled([...this.imageWrites])
       if (run.baseline && !run.roundChanges) await this.finishBaseline(run).catch(error => this.report(error))
+      if (!failure && !cancelled && run.mode !== 'plan') await this.reshootPage(run)
       if (!failure) {
         if (result?.usage && typeof result.usage === 'object') {
           const u = result.usage as Record<string, unknown>
@@ -1793,7 +1844,7 @@ export class AgentService extends EventEmitter {
           const visual = resolveVisualStatus(run, 'completed', this.state.toolLabels)
           run.status = visual.status
           if (visual.compareImageId) run.compareImageId = visual.compareImageId
-          if (visual.warning) run.verificationWarning = visual.warning
+          if (visual.warning) run.verificationWarning ??= visual.warning
         }
       } else if (cancelled) {
         run.status = 'cancelled'
@@ -2163,6 +2214,7 @@ export class AgentService extends EventEmitter {
           runId: run.id,
           ...(roundIdx >= 0 ? { round: roundIdx + 1 } : {}),
           tool: effectiveTool,
+          ...(effectiveTool === 'page_shot' ? { page: { hash: id, ...(run.page?.full ? { full: true as const } : {}) } } : {}),
           ...(run.sourceImageRef ? { sourceImageRef: run.sourceImageRef } : {}),
           ...(changedFiles.length ? { changedFiles, afterEdit: true } : {}),
           capturedAt: new Date().toISOString()
@@ -2186,7 +2238,10 @@ export class AgentService extends EventEmitter {
       // 本轮差异要在定收尾状态之前算好：resolveVisualStatus 和改动摘要都用它
       const run = event.run_id ? this.state.items.flatMap(item => item.runs).find(run => run.id === event.run_id) : undefined
       if (run?.baseline && !run.roundChanges) {
-        const diff = this.finishBaseline(run).catch(error => this.report(error))
+        const { outcome, error: failed } = (event.data ?? {}) as { outcome?: { status?: unknown }; error?: unknown }
+        const diff = this.finishBaseline(run)
+          .then(() => (failed || outcome?.status !== 'completed' ? undefined : this.reshootPage(run)))
+          .catch(error => this.report(error))
         this.roundDiffs.add(diff)
         void diff.finally(() => this.roundDiffs.delete(diff))
       }

@@ -2,6 +2,7 @@
 // 纯函数，不依赖 Electron，可以直接用 node --test 测试。
 import { parseImageHeaderSize } from './imageSize.ts'
 import type { AcpPresetId, ImageSourceMeta } from '../shared/agent.ts'
+import { describeElement, elementsIn, type PageElement, type PageMark } from '../shared/codeMode.ts'
 import type { Bbox } from '../shared/geometry.ts'
 import { isFrameKind } from '../shared/canvasPlan.ts'
 import { readFrame, type CanvasReadScope } from '../shared/canvasReadScope.ts'
@@ -65,6 +66,8 @@ export interface SceneElement {
       imageMeta?: ImageSourceMeta
       math?: string // add_math 排出来的公式图片：LaTeX 原文
       plot?: boolean // add_plot 画出的函数图像
+      file?: string // 项目地图上的节点代表哪个文件
+      page?: PageMark // 页面截图上每个元素的位置和源码出处
       pendingFrame?: { id: string; x: number; y: number }
     }
   } | null
@@ -98,6 +101,7 @@ export interface SemanticNode {
   ref: string // Excalidraw 元素 id
   kind: string
   label: string | null
+  file?: string // 项目地图上的节点代表哪个文件
   bbox: Bbox
   frameId?: string // 所属框架的短编号
   frameUpdated?: number // 框架最近一次子元素更新时间
@@ -164,6 +168,7 @@ export interface SemanticImageAnnotation {
   pixelBbox?: Bbox
   pixelPoint?: { x: number; y: number }
   note?: string | null
+  elements?: PageElement[] // 圈在页面截图上时，圈住或指着的是哪些元素
 }
 
 // 图片按出现顺序编号 I1、I2……，agent 用它把图里的内容转成可编辑元素（trace_image）或读取圈选的原图像素坐标
@@ -519,6 +524,7 @@ export function buildGraph(
       ref: el.id,
       kind: el.type,
       label: (el.type === 'text' ? el.text?.trim() : frame ? el.name?.trim() : boundText.get(el.id) ?? el.name) || null,
+      ...(el.customData?.flyingdraws?.file ? { file: el.customData.flyingdraws.file } : {}),
       bbox: bboxOf(el),
       ...frameFields(el),
       ...(frame ? { frameUpdated: latestChild.get(frame) ?? el.updated ?? 0 } : {}),
@@ -903,6 +909,17 @@ export function buildGraph(
     }
   }
 
+  // 圈在页面截图上的：对出圈住的是哪个元素、写在哪个文件
+  for (const { el, image } of imageInfos) {
+    const table = el.customData?.flyingdraws?.page?.elements
+    if (!Array.isArray(table) || !table.length) continue
+    for (const ann of image.annotations) {
+      if (ann.kind === 'text' || ann.kind === 'stroke_group') continue
+      const region = ann.pixelBbox ?? (ann.pixelPoint ? { ...ann.pixelPoint, w: 0, h: 0 } : null)
+      if (region) ann.elements = elementsIn(table, region)
+    }
+  }
+
   const graph: SemanticGraph = { nodes, edges, notes, strokes: numbered, strokeGroups, containment, images, lines, needsImage: false }
   graph.needsImage = needsImageFor(graph)
   return graph
@@ -1087,7 +1104,7 @@ export function describeGraph(source: SemanticGraph, meta: { board: string; vers
       const kind = KIND_NAMES[n.kind] ?? n.kind
       const parent = parentOf.get(n.id)
       const where = parent && parent !== n.frameId ? `，在 ${nodeName(nodes, parent)} 里面` : inFrame(n)
-      out.push(`  ${n.id} ${n.label ? `「${n.label}」` : '（无文字）'}${kind}${where}${byAgent(n)}`)
+      out.push(`  ${n.id} ${n.label ? `「${n.label}」` : '（无文字）'}${kind}${n.file ? `，文件 ${n.file}` : ''}${where}${byAgent(n)}`)
     }
   }
 
@@ -1180,7 +1197,7 @@ export function describeGraph(source: SemanticGraph, meta: { board: string; vers
         `  ${img.id} 左上角 (${Math.round(img.bbox.x)}, ${Math.round(img.bbox.y)})，画布上 ${Math.round(img.bbox.w)}×${Math.round(img.bbox.h)}${extra}${inFrame(img)}${byAgent(img)}`
       )
       for (const ann of img.annotations) {
-        const notePart = ann.note ? `，批注「${ann.note}」` : ''
+        const notePart = `${ann.elements?.length ? `，对应 ${ann.elements.map(describeElement).join('、')}` : ''}${ann.note ? `，批注「${ann.note}」` : ''}`
         if (ann.kind === 'arrow') {
           const where = ann.pixelPoint
             ? `原图像素点 (${ann.pixelPoint.x}, ${ann.pixelPoint.y})`

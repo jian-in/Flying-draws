@@ -12,6 +12,7 @@ Flying draws 是一块本地桌面画布（Electron + Excalidraw）：人在画�
 - `npm run build`：构建到 `out/`，并编译 MCP 桥接。
 - `npm run e2e:draw`：隔离实例里的画板、绘制和提议端到端测试。
 - `npm run e2e:agent`：隔离实例加本机假模型的内置 Agent 端到端测试，不调用真实模型。
+- `npm run e2e:code`：编程模式端到端测试（项目地图、开发服务、拍页面、圈画认源码、改完重拍），用 `test/fixtures/code-demo` 和模拟 ACP，不调用真实模型。
 - `npm run package:desktop`：打 Windows 目录包。目标目录已存在时加 `-- --keep-old`，旧包按打包时间改名保留，新包先在临时目录打完再换到标准路径。
 
 ## 红线
