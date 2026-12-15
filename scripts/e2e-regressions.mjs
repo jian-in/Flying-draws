@@ -109,6 +109,8 @@ try {
     type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 })
   const write = async (y, midway) => {
     await js("window.__flyingdrawsApi.setActiveTool({ type: 'freedraw' })")
+    // 页面忙的时候，按下会抢在工具生效之前，这一笔就成了框选
+    await until(() => js("window.__flyingdrawsApi.getAppState().activeTool.type === 'freedraw'"), '切到画笔')
     await mouse('mousePressed', 500, y)
     for (let i = 1; i <= 40; i++) {
       await mouse('mouseMoved', 500 + i * 8, y + (i % 6) * 3)
