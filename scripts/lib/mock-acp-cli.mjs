@@ -154,17 +154,14 @@ function runMockServer() {
       })
     })
 
-  const runMcpDraw = (board, label) =>
+  const runMcpDraw = (board, label, ops = [{ op: 'add_node', id: `acp_node_${Date.now()}`, label: label || `ACP(${seatName || preset})` }]) =>
     new Promise((resolveDraw, rejectDraw) => {
       if (!mcpBridge?.command) return rejectDraw(new Error('No flying_draws MCP server provided in session/new'))
       const childEnv = { ...process.env }
       for (const entry of mcpBridge.env || []) {
         childEnv[entry.name] = entry.value
       }
-      const payload = JSON.stringify({
-        board: board || 'default',
-        ops: [{ op: 'add_node', id: `acp_node_${Date.now()}`, label: label || `ACP(${seatName || preset})` }]
-      })
+      const payload = JSON.stringify({ board: board || 'default', ops })
       const callArgs = [...(mcpBridge.args || []), 'call', 'canvas_draw', payload]
       execFile(mcpBridge.command, callArgs, { env: childEnv, windowsHide: true, timeout: 20000 }, (err, stdout, stderr) => {
         if (err) rejectDraw(new Error(`${err.message}\n${stderr}`))
@@ -425,6 +422,38 @@ function runMockServer() {
             method: 'session/update',
             params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc_css', title: 'edit_file', kind: 'edit', status: 'completed', rawInput: { path: target } } }
           })
+          // 顺带看到的不动手改，照提示钉一条意见在截图上
+          const shot = /review_page 钉到这张截图上（image 填 "([^"]+)"）/.exec(text)?.[1]
+          if (shot) {
+            await runMcpDraw(/画板 ID[：:]\s*([^\s。]+)/.exec(text)?.[1], '', [{ op: 'review_page', image: shot, opinions: [
+              { at: '完成', title: '「完成」和「新建任务」一样抢眼', why: '都是实心蓝，分不出主次', fix: '「完成」改成描边' }
+            ] }])
+          }
+        }
+
+        // 「照打勾的改」：照每条意见给的颜色和字号改示例项目（test/fixtures/code-demo）的样式
+        if (/^照用户打了勾的 \d+ 条意见改这个页面/.test(text) && sessionCwd) {
+          const target = join(sessionCwd, 'src', 'app.css')
+          let css = readFileSync(target, 'utf8')
+          for (const [, part, color] of text.matchAll(/用户打了勾要改：.*把(底|字)色调到 (#[0-9a-f]{6})/g)) {
+            css = part === '底' ? css.replace(/(\.add \{ background: )#\w+/, `$1${color}`).replace(/(\.add \{.*font-size: )13px/, '$114px') : css.replace(/(\.card p \{ margin: 0; color: )#\w+/, `$1${color}`)
+          }
+          writeFileSync(target, css, 'utf8')
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc_picked', title: 'edit_file', kind: 'edit', status: 'completed', rawInput: { path: target } } }
+          })
+        }
+
+        // 「让代理补几条」：对着列出来的元素交两条意见
+        const asked = /review_page 一次交上，image 填 "([^"]+)"/.exec(text)
+        if (asked) {
+          const done = /^(E\d+) <button\.done>/m.exec(text)?.[1]
+          await runMcpDraw(/画板 ID[：:]\s*([^\s。]+)/.exec(text)?.[1], '', [{ op: 'review_page', image: asked[1], opinions: [
+            { at: done, title: '三个「完成」比「新建任务」还抢眼', why: '最常点的是新建，一眼先看到的却是三个实心蓝按钮', fix: '「完成」改成描边，只留「新建任务」一个实心' },
+            { title: '没有任务时是空白', why: '筛选后一条都没有，看着像坏了', fix: '空的时候写一句「这一类还没有任务」' }
+          ] }])
         }
 
         if (text.includes('WORKSPACE_EDIT') && sessionCwd) {

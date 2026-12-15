@@ -4,6 +4,24 @@ import { SourceMap, type SourceMapPayload } from 'node:module'
 import type { PageElement } from '../shared/codeMode.ts'
 import { projectPath } from './projectMap.ts'
 
+/** 量页面要用的：都是页面当时的实际样子，尺寸是页面像素 */
+export interface Look {
+  size?: number
+  bold?: boolean
+  /** 文字颜色（红绿蓝 0–255，透明度 0–1，算上外层的透明度）和第一行字的位置 */
+  ink?: [number, number, number, number]
+  line?: { x: number; y: number; w: number; h: number }
+  /** 能点的东西有多大 */
+  tap?: { w: number; h: number }
+  /** 停用的控件，淡一点是应该的 */
+  off?: boolean
+  /** 文字被框切掉了：横着还是竖着 */
+  cut?: 'x' | 'y'
+  broken?: boolean
+  /** 输入框没有任何说明 */
+  bare?: boolean
+}
+
 export interface RawElement {
   x: number
   y: number
@@ -11,6 +29,7 @@ export interface RawElement {
   h: number
   tag: string
   text?: string
+  look?: Look
   /** 可能的出处，从近到远：元素写在第三方组件里时，后面几个是用到那个组件的地方 */
   places?: RawPlace[]
 }
@@ -30,6 +49,8 @@ export interface RawPage {
   url: string
   viewport: { w: number; h: number }
   elements: RawElement[]
+  /** 页面比窗口宽多少，撑宽它的是第几个元素 */
+  wide?: { by: number; index: number | null }
 }
 
 /** 在页面里执行的脚本：只读，不改动页面，也不留东西在上面 */
@@ -39,7 +60,8 @@ export const COLLECT_SCRIPT = String.raw`(() => {
   const LEAFY = /^(A|BUTTON|LABEL|SUMMARY|H[1-6]|LI|TD|TH|OPTION|DT|DD|CAPTION|LEGEND)$/i
   const FOREIGN = /node_modules|\/\.vite\/|\/@vite|\/@react-refresh|\/@id\/|react-dom|react-server-dom|next\/dist|webpack\/(bootstrap|runtime)|chrome-extension:/
   const vw = window.innerWidth, vh = window.innerHeight
-  const clean = text => (text || '').replace(/\s+/g, ' ').trim().slice(0, 40)
+  // 图标字体用的是私有区的字符，不算文字
+  const clean = text => (text || '').replace(/[\ue000-\uf8ff]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40)
   const base = path => String(path || '').split(/[\\/]/).pop().replace(/\.\w+$/, '')
   const typeName = type => !type ? '' : typeof type === 'function' ? type.displayName || type.name || ''
     : typeof type === 'object' ? type.displayName || typeName(type.render || type.type) : ''
@@ -89,7 +111,8 @@ export const COLLECT_SCRIPT = String.raw`(() => {
     return m ? [{ component: base(m[1]), path: m[1], line: +m[2] }] : []
   }
   const textOf = el => {
-    const own = clean([...el.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join(' '))
+    // 挨着的两段文字是一句话，中间隔着别的元素才分开
+    const own = clean([...el.childNodes].map(n => n.nodeType === 3 ? n.data : ' ').join(''))
     // 输入框里填了什么不记，只记提示文字
     return own || (LEAFY.test(el.tagName) ? clean(el.innerText) : '')
       || clean(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || el.getAttribute('title'))
@@ -104,12 +127,83 @@ export const COLLECT_SCRIPT = String.raw`(() => {
     return !top || el.contains(top) || top.contains(el)
   })
   const shown = el => !el.checkVisibility || el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true })
-  const walk = (node, parent) => {
+  const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+  const inks = new Map()
+  // 颜色写法很多（oklch、color()……），让浏览器自己画一个点再读出来
+  const rgba = value => {
+    if (!inks.has(value)) { pen.clearRect(0, 0, 1, 1); pen.fillStyle = '#000'; pen.fillStyle = value; pen.fillRect(0, 0, 1, 1); inks.set(value, [...pen.getImageData(0, 0, 1, 1).data]) }
+    return inks.get(value)
+  }
+  // 第一行字在哪；字可能装在组件的插槽里，颜色和字号要看插槽那边的
+  const firstLine = el => {
+    for (const node of el.childNodes) {
+      if (node.nodeType !== 3 || !/[\p{L}\p{N}]/u.test(node.data)) continue
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      const lines = [...range.getClientRects()].filter(b => b.width >= 2 && b.height >= 4)
+      if (lines.length) return { lines, slot: node.assignedSlot }
+    }
+  }
+  const hides = value => value === 'hidden' || value === 'clip'
+  // 这行字露在外面的那一块。点得到才算：收起来的菜单、被盖住的、只给读屏用的都点不到
+  const seen = (el, cs, r, line) => {
+    const boxed = cs.overflowX !== 'visible' || cs.overflowY !== 'visible'
+    const x = boxed ? Math.max(line.left, r.left) : line.left, y = boxed ? Math.max(line.top, r.top) : line.top
+    const w = (boxed ? Math.min(line.right, r.right) : line.right) - x, h = (boxed ? Math.min(line.bottom, r.bottom) : line.bottom) - y
+    if (w < 2 || h < 4 || x < 0 || y < 0 || x + w > vw || y + h > vh) return null
+    const top = el.getRootNode().elementFromPoint(x + w / 2, y + h / 2)
+    return top && (el.contains(top) || (cs.pointerEvents === 'none' && top.contains(el))) ? { x, y, w, h } : null
+  }
+  // 能点的范围有多大。用看不见的边悄悄放大过的，按真点得到的算
+  const grabOf = (el, r) => {
+    const x = r.left + r.width / 2, y = r.top + r.height / 2, far = (vw <= 480 ? 40 : 24) / 2 - 1
+    const hit = (dx, dy) => el.contains(el.getRootNode().elementFromPoint(x + dx, y + dy))
+    if (!hit(0, 0)) return
+    return { w: hit(-far, 0) && hit(far, 0) ? Math.max(r.width, far * 2 + 2) : r.width, h: hit(0, -far) && hit(0, far) ? Math.max(r.height, far * 2 + 2) : r.height }
+  }
+  const disabled = el => {
+    for (let at = el; at; at = at.parentElement) if (at.matches(':disabled, [aria-disabled="true"]') || [...at.classList].some(name => /(^|[-_])disabled$/i.test(name))) return true
+    return false
+  }
+  const lookOf = (el, cs, r, opacity) => {
+    const look = {}, tag = el.tagName, type = String(el.type || '').toLowerCase(), text = firstLine(el)
+    const line = text && seen(el, cs, r, text.lines[0])
+    if (line) {
+      const ink = text.slot ? getComputedStyle(text.slot) : cs
+      look.size = parseFloat(ink.fontSize)
+      if (+ink.fontWeight >= 700) look.bold = true
+      // 代码块的配色是另一回事，不量
+      if (!el.closest('pre')) {
+        const [red, green, blue, alpha] = rgba(ink.webkitTextFillColor || ink.color)
+        look.ink = [red, green, blue, alpha / 255 * opacity]
+        look.line = line
+      }
+      // 有省略号、尾巴渐隐的是有意收起来的；竖着的只认拦腰切断的那种，正好停在两行之间的也多半是有意的
+      const plain = cs.textOverflow !== 'ellipsis' && cs.webkitLineClamp === 'none' && (cs.maskImage || 'none') === 'none'
+      if (plain && el.clientWidth && hides(cs.overflowX) && el.scrollWidth - el.clientWidth > 2) look.cut = 'x'
+      else if (plain && el.clientHeight && hides(cs.overflowY) && text.lines.some(b => b.top < r.bottom - 3 && b.bottom > r.bottom + 3)) look.cut = 'y'
+    }
+    // 复选框和单选框本来就小，用按钮仿的也一样，不算
+    const role = el.getAttribute('role') || ''
+    const whole = r.left >= 0 && r.top >= 0 && r.right <= vw && r.bottom <= vh && !/^(checkbox|radio)$/.test(role)
+    if (whole && (tag === 'BUTTON' || tag === 'SUMMARY' || (tag === 'A' && el.hasAttribute('href') && cs.display !== 'inline') || (tag === 'INPUT' && /^(submit|button|reset)$/.test(type))
+      || /^(button|tab|switch|menuitem)$/.test(role))) look.tap = grabOf(el, r)
+    if (disabled(el)) look.off = true
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag) && !/^(hidden|submit|button|reset|image|checkbox|radio|range|color|file)$/.test(type) && !(el.labels && el.labels.length)
+      && !['aria-label', 'aria-labelledby', 'placeholder', 'title'].some(name => (el.getAttribute(name) || '').trim())
+      // 旁边写着字的也算有说明，哪怕没和它绑在一起；外层是一大片内容的不算旁边
+      && ![el.parentElement, el.parentElement && el.parentElement.parentElement].some(box => { const words = box ? (box.innerText || '').trim().length : 0; return words && words < 80 })) look.bare = true
+    if (tag === 'IMG' && el.complete && !el.naturalWidth && el.getAttribute('src')) look.broken = true
+    return look
+  }
+  const pageWidth = document.documentElement.clientWidth
+  let widest = null
+  const walk = (node, parent, opacity, outside) => {
     for (const el of node.children) {
       if (out.length >= LIMIT) return
       if (SKIP.test(el.tagName)) continue
       let rec = parent
-      const r = el.getBoundingClientRect()
+      const r = el.getBoundingClientRect(), cs = getComputedStyle(el), alpha = opacity * cs.opacity, over = r.right + scrollX > pageWidth + 4
       const x = Math.max(0, r.left), y = Math.max(0, r.top)
       const b = { x, y, w: Math.min(vw, r.right) - x, h: Math.min(vh, r.bottom) - y }
       if (b.w >= 4 && b.h >= 4 && shown(el) && onTop(el, b)) {
@@ -118,15 +212,21 @@ export const COLLECT_SCRIPT = String.raw`(() => {
         const text = textOf(el)
         const same = parent && Math.abs(b.x - parent.x) <= 2 && Math.abs(b.y - parent.y) <= 2 && Math.abs(b.w - parent.w) <= 2 && Math.abs(b.h - parent.h) <= 2
         // 只起包裹作用、和外层一样大的不记
-        if (!same || text || (near && near.root)) out.push(rec = { ...b, tag: el.tagName.toLowerCase() + selector(el), text, places })
+        if (!same || text || (near && near.root)) out.push(rec = { ...b, tag: el.tagName.toLowerCase() + selector(el), text, places, look: lookOf(el, cs, r, alpha) })
+        // 外层没超、自己先超出去的，就是它撑宽了页面
+        if (over && !outside && (!widest || r.right > widest.right)) widest = { right: r.right, index: out.indexOf(rec) }
       }
       if (el.tagName.toLowerCase() === 'svg') continue
-      walk(el, rec)
-      if (el.shadowRoot) walk(el.shadowRoot, rec)
+      // 自己能滚、会裁掉的框，里面再宽也撑不开页面
+      const past = outside || over || cs.overflowX !== 'visible'
+      walk(el, rec, alpha, past)
+      if (el.shadowRoot) walk(el.shadowRoot, rec, alpha, past)
     }
   }
-  if (document.body) walk(document.body, null)
-  return { title: document.title, url: location.href, viewport: { w: vw, h: vh }, elements: out }
+  if (document.body) walk(document.body, null, 1, false)
+  const by = Math.round((document.scrollingElement || document.documentElement).scrollWidth - pageWidth)
+  const scrolls = by > 4 && ![document.documentElement, document.body].some(el => el && hides(getComputedStyle(el).overflowX))
+  return { title: document.title, url: location.href, viewport: { w: vw, h: vh }, elements: out, ...(scrolls ? { wide: { by, index: widest ? widest.index : null } } : {}) }
 })()`
 
 const MAX_SCRIPTS = 80

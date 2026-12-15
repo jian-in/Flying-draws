@@ -1,0 +1,66 @@
+/* 左侧面板里的意见列表：按钮和提示沿用题册、项目面板那一套 */
+.fd-review { flex: 0 1 auto; min-height: 170px; overflow-y: auto; gap: 6px; padding-bottom: 0; }
+.fd-review h3 { display: flex; gap: 6px; min-width: 0; }
+.fd-review h3 span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.fd-review ul { margin: 0; padding: 0; list-style: none; }
+
+.fd-review-list { display: flex; flex-direction: column; margin: 0 -4px !important; }
+.fd-review-list li { display: flex; gap: 8px; padding: 6px 6px 4px; border-radius: 8px; }
+.fd-review-list li + li { margin-top: 1px; }
+.fd-review-list li:hover, .fd-review-list li.is-pointed { background: var(--fd-pidx-tint); }
+.fd-review-list li.is-picked { background: color-mix(in srgb, var(--fd-agent) 9%, transparent); }
+.fd-review-side { flex: none; width: 18px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.fd-proj .fd-review-list input { flex: none; width: 15px; height: 15px; margin: 2px 0 0; padding: 0; accent-color: var(--fd-agent); cursor: pointer; }
+.fd-review-body { flex: 1; min-width: 0; }
+.fd-review-list label { display: block; cursor: pointer; overflow-wrap: anywhere; }
+.fd-review-list b { display: block; font-size: 12.5px; font-weight: 650; line-height: 1.5; }
+.fd-review-list label span { display: block; font-size: 11.5px; line-height: 1.55; }
+.fd-review-list .fd-review-why { color: var(--fd-muted); }
+
+.fd-review-foot { display: flex; align-items: center; gap: 6px; min-height: 18px; color: var(--fd-muted); font-size: 11px; }
+.fd-review-foot span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--fd-pidx-mono); }
+.fd-review-foot button, .fd-review-more, .fd-review-quiet button {
+  flex: none;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fd-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.fd-review-foot button:hover:enabled, .fd-review-more:hover, .fd-review-quiet button:hover { color: var(--fd-text); text-decoration: underline; }
+/* 编号和截图上钉的一样 */
+.fd-review-no {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border: 1.5px solid var(--fd-agent);
+  border-radius: 9px;
+  background: var(--fd-surface);
+  color: var(--fd-agent);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  cursor: pointer;
+}
+.fd-review-no:hover:enabled, .is-picked .fd-review-no:enabled { background: var(--fd-agent); color: var(--fd-surface); }
+.fd-review-no:disabled { border-color: var(--fd-pidx-hair-strong); color: var(--fd-muted); cursor: default; }
+.fd-review-more { align-self: flex-start; padding-left: 2px; font-size: 11.5px; }
+.fd-review-quiet li { display: flex; align-items: baseline; gap: 6px; padding: 2px 2px; color: var(--fd-muted); font-size: 11.5px; }
+.fd-review-quiet span { flex: 1; min-width: 0; }
+
+.fd-review-checks { padding: 7px 9px; border: 1px solid var(--fd-pidx-hair-strong); border-radius: 8px; background: var(--fd-surface); }
+.fd-review-checks p { margin: 0 0 3px; font-size: 12px; font-weight: 650; }
+.fd-review-checks li { display: flex; gap: 6px; font-size: 11.5px; line-height: 1.6; color: var(--fd-muted); }
+.fd-review-checks li > span:first-child { flex: none; width: 12px; font-weight: 700; text-align: center; }
+.fd-review-checks b { display: block; font-weight: 500; color: var(--fd-text); }
+.fd-review-checks .is-fixed > span:first-child { color: var(--fd-ok); }
+.fd-review-checks .is-still > span:first-child { color: var(--fd-danger); }
+.fd-review-checks :is(.is-look, .is-gone) > span:first-child { color: var(--fd-warn); }
+
+/* 条目再多，按钮也一直看得见 */
+.fd-review-actions { position: sticky; bottom: 0; margin: 0 -10px; padding: 8px 10px 10px; background: var(--fd-paper); }

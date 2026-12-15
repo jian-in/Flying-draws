@@ -189,6 +189,7 @@ export function rebaseOps(
       case 'set_style':
         return { ...op, id: fix(op.id), from: fix(op.from), to: fix(op.to) }
       case 'trace_image':
+      case 'review_page':
         return { ...op, image: fix(op.image) }
       default:
         return op
@@ -295,6 +296,7 @@ export function collectShortIdRefs(ops: readonly DrawOp[]): string[] {
         addIfShort(op.to)
         break
       case 'trace_image':
+      case 'review_page':
         addIfShort(op.image)
         break
     }

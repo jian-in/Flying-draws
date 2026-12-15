@@ -1,5 +1,6 @@
 // 主进程与渲染进程共用的画布绘图计划、提议变更与公式渲染协议类型。
 import type { Bbox } from './geometry.ts'
+import type { GivenOpinion, Opinion } from './pageReview.ts'
 
 export type NodeShape = 'rectangle' | 'ellipse' | 'diamond'
 export type Direction = 'right' | 'down'
@@ -87,6 +88,13 @@ export interface TraceImageOp {
   elements: TraceElement[]
 }
 
+// 给画布拍的页面截图提几条设计意见。只写到那张截图上让用户打勾，不动画布上别的东西。
+export interface ReviewPageOp {
+  op: 'review_page'
+  image: string // I1 这类编号，或图片元素的稳定 id
+  opinions: GivenOpinion[]
+}
+
 export type TraceElement =
   | { kind: 'box'; id?: string; x: number; y: number; w: number; h: number; shape?: NodeShape; label?: string; color?: string; fill?: string; font_size?: number }
   | { kind: 'text'; x: number; y: number; text: string; color?: string; font_size?: number }
@@ -110,6 +118,7 @@ export type DrawOp =
   | { op: 'delete_strokes'; id: string } // 一组手写或一笔手绘（S1 这类编号）
   | ({ op: 'set_style'; id?: string; from?: string; to?: string } & StyleProps) // id 是节点、文字或手绘；from + to 指一条连线
   | TraceImageOp
+  | ReviewPageOp
   | AddImageOp
   | AddMathOp
 
@@ -283,6 +292,7 @@ export interface DrawPlan {
   existingRefs: string[] // 这批指令引用到的已有元素（Excalidraw id），页面执行前要确认它们还在
   // 用稳定 id（元素自己的 id）而不是 N1/I1 这类短编号引用的元素：不会随版本错位，不要求 base_version，但执行前同样要确认还在
   stableRefs?: string[]
+  pageReviews?: { elementId: string; opinions: Opinion[] }[] // 只有 review_page 会产生
   modifiedRefs: string[] // 其中要被改动或删除的。这些元素在 agent 读过之后不能被别人动过
 }
 

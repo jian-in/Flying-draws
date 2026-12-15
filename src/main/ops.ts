@@ -34,10 +34,12 @@ import type {
   PlannedReroute,
   PlannedStyle,
   PlannedText,
+  ReviewPageOp,
   StyleProps,
   TraceElement,
   TraceImageOp
 } from '../shared/canvasPlan.ts'
+import { elementAt, tasteOpinion } from '../shared/pageReview.ts'
 import { bboxOf, frameMatches, isMarker, type SceneElement, type SemanticGraph } from './semantic.ts'
 import {
   SHORT_ID_RE,
@@ -663,6 +665,7 @@ export function planOps(
   const stableRefs = new Set<string>()
   const edgeOps: { from: string; to: string; label: string | null }[] = []
   const traceOps: { op: TraceImageOp; where: string }[] = []
+  const pageReviews: NonNullable<DrawPlan['pageReviews']> = []
   type TextPlacement = { text: string; near: string | null; x: number | null; y: number | null; frameId?: string }
   type ImagePlan = {
     key: string | null
@@ -918,6 +921,23 @@ export function planOps(
     } else if (op.op === 'trace_image') {
       requireSettledRef(String(op.image ?? '').trim(), `ops[${i}].image`)
       traceOps.push({ op, where: `ops[${i}]` })
+    } else if (op.op === 'review_page') {
+      const where = `ops[${i}]`
+      const id = String(op.image ?? '').trim()
+      const target = targetsById.get(id) ?? targetsByRef.get(id)
+      const [ref] = target?.kind === 'image' ? target.elementIds : []
+      const page = ref ? rawById.get(ref)?.customData?.flyingdraws?.page : undefined
+      if (!ref || !page) throw new OpsError(`${where}.image: "${id}" is not a page screenshot taken by the canvas. Opinions can only be pinned on those`)
+      requireSettledRef(id, where, target)
+      ;(targetsById.has(id) ? existingRefs : stableRefs).add(ref)
+      pageReviews.push({
+        elementId: ref,
+        opinions: (op as ReviewPageOp).opinions.map((given, j) => {
+          const element = given.at?.trim() ? elementAt(given.at, page.elements ?? []) : undefined
+          if (element === null) throw new OpsError(`${where}.opinions[${j}].at: no element matches "${given.at}". Use its visible text, its component name, an E number from the task, or "x,y" in image pixels`)
+          return tasteOpinion(given, element)
+        })
+      })
     } else if (op.op === 'add_image') {
       const where = `ops[${i}]`
       const source = op.source
@@ -938,7 +958,7 @@ export function planOps(
       throw new OpsError(`ops[${i}]: add_math has to be typeset before planning`)
     } else if (op.op !== 'add_node' && op.op !== 'add_frame') {
       throw new OpsError(
-        `ops[${i}]: unknown op "${String((op as { op?: unknown }).op)}". Supported: add_frame, add_node, add_edge, add_text, add_image, add_math, trace_image, ` +
+        `ops[${i}]: unknown op "${String((op as { op?: unknown }).op)}". Supported: add_frame, add_node, add_edge, add_text, add_image, add_math, trace_image, review_page, ` +
           'move, update_frame, update_node, delete_node, delete_image, update_edge, delete_edge, update_text, delete_text, delete_strokes, set_style'
       )
     }
@@ -1550,6 +1570,7 @@ export function planOps(
       }
     } : {}),
     ...(stableRefs.size ? { stableRefs: [...stableRefs] } : {}),
+    ...(pageReviews.length ? { pageReviews } : {}),
     updates,
     textEdits,
     styles: [...styles.values()],

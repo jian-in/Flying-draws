@@ -4,6 +4,7 @@ import { parseImageHeaderSize } from './imageSize.ts'
 import type { AcpPresetId, ImageSourceMeta } from '../shared/agent.ts'
 import { describeElement, elementsIn, type PageElement, type PageMark } from '../shared/codeMode.ts'
 import type { Bbox } from '../shared/geometry.ts'
+import { describeOpinion } from '../shared/pageReview.ts'
 import { isFrameKind } from '../shared/canvasPlan.ts'
 import { readFrame, type CanvasReadScope } from '../shared/canvasReadScope.ts'
 import { readableFormula } from '../shared/formulaText.ts'
@@ -188,6 +189,7 @@ export interface SemanticImage {
   agent: string | null
   proposed: boolean
   annotations: SemanticImageAnnotation[]
+  review?: { picked: string[]; others: number } // 页面截图上的意见：用户打了勾要改的，以及没打勾的有几条
 }
 
 export interface SemanticGraph {
@@ -909,9 +911,16 @@ export function buildGraph(
     }
   }
 
-  // 圈在页面截图上的：对出圈住的是哪个元素、写在哪个文件
+  // 圈在页面截图上的：对出圈住的是哪个元素、写在哪个文件。已经重拍过的那张，意见都接到新图上了
+  const reshot = new Set(imageInfos.flatMap(({ el, image }) => (el.customData?.flyingdraws?.page && image.meta?.sourceImageRef ? [image.meta.sourceImageRef] : [])))
   for (const { el, image } of imageInfos) {
-    const table = el.customData?.flyingdraws?.page?.elements
+    const page = el.customData?.flyingdraws?.page
+    const opinions = !reshot.has(el.id) && Array.isArray(page?.opinions) ? page.opinions.filter((o) => !o.quiet) : []
+    if (opinions.length) {
+      const picked = opinions.filter((o) => o.picked).map(describeOpinion)
+      image.review = { picked, others: opinions.length - picked.length }
+    }
+    const table = page?.elements
     if (!Array.isArray(table) || !table.length) continue
     for (const ann of image.annotations) {
       if (ann.kind === 'text' || ann.kind === 'stroke_group') continue
@@ -1218,6 +1227,8 @@ export function describeGraph(source: SemanticGraph, meta: { board: string; vers
           out.push(`    标注：${kindLabel}${where}${notePart}`)
         }
       }
+      for (const line of img.review?.picked ?? []) out.push(`    用户打了勾要改：${line}`)
+      if (img.review?.others) out.push(`    另有 ${img.review.others} 条意见用户没打勾，不用改`)
     }
   }
   if (graph.lines.length) {

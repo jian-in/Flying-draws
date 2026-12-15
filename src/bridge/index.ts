@@ -1211,7 +1211,24 @@ const traceOp = z.object({
   elements: z.array(traceElement).min(1).max(500).describe('Every box, text and line you see in the image, with positions, colors and text as in the image.')
 })
 
-const drawOps = [...addOps, ...addImageOps, derivationOp, plotOp, gradeOp, ...modifyOps, traceOp] as const
+// 给画布拍的页面截图提意见：钉在截图上由用户打勾，不算提议，也不改别的东西
+const reviewOp = z.object({
+  op: z.literal('review_page'),
+  image: z.string().min(1).describe('A page screenshot the canvas took: image id like "I1", or its stable element id.'),
+  opinions: z
+    .array(
+      z.object({
+        at: z.string().trim().max(80).optional().describe('The element: its visible text, component name, "x,y" in image pixels, or an E number if the task lists them. Omit for the whole page.'),
+        title: z.string().trim().min(1).max(60).describe('The problem in a few words.'),
+        why: z.string().trim().min(1).max(200).describe('Why it gets in the way.'),
+        fix: z.string().trim().min(1).max(200).describe('The concrete change to make.')
+      })
+    )
+    .min(1)
+    .max(5)
+})
+
+const drawOps = [...addOps, ...addImageOps, derivationOp, plotOp, gradeOp, ...modifyOps, traceOp, reviewOp] as const
 const drawOpSchema = z.discriminatedUnion('op', drawOps)
 type DrawOpInput = z.infer<typeof drawOpSchema>
 
@@ -1462,6 +1479,7 @@ server.registerTool(
       'Math: add_math for a single formula, add_derivation for a derivation or calculation with several steps. Never skip steps, and never write fractions as a/b in plain text. ' +
       'Graph of a function (monotonicity, extrema, limits, area): add_plot. A picture or chart you made yourself: add_image. ' +
       'A diagram image on the canvas into editable shapes: trace_image. ' +
+      'Design opinions on a page screenshot, for the user to tick: review_page. ' +
       'Only these tools change the canvas: do not edit board files or paste into the app window.',
     inputSchema: {
       board: boardSchema,
@@ -1490,10 +1508,12 @@ server.registerTool(
       moved?: number
       deleted: number
       frame_children_deleted?: number
+      opinions?: number
     }
     const changeParts = [
       changed.updated ? `${changed.updated} text(s) updated` : '',
       changed.frames_renamed ? `${changed.frames_renamed} frame(s) renamed` : '',
+      changed.opinions ? `${changed.opinions} opinion(s) pinned for the user to tick` : '',
       changed.styled ? `${changed.styled} styled` : '',
       changed.moved ? `${changed.moved} moved` : '',
       changed.deleted ? `${changed.deleted} deleted${changed.frame_children_deleted ? ` (including ${changed.frame_children_deleted} frame child element(s))` : ''}` : ''

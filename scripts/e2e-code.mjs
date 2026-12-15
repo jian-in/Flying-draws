@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { launchElectron, connectCdpPage, createMcpClient, delay } from './lib/e2e-harness.mjs'
 import { createMockAcpShims } from './lib/mock-acp-cli.mjs'
 
@@ -113,6 +114,38 @@ try {
   assert.equal((await scene()).filter((e) => e.fd.page).length, 1, '同一屏不重复放')
   pass('启动开发服务后自动打开页面，拍下的每个元素都知道是哪个组件、哪一行')
 
+  // 拍完就在本机量好了：看不清的按钮、三处截止日期合成一条；左边列着，截图上钉着同样的编号
+  const rows = () => js(`[...document.querySelectorAll('.fd-review-list li')].map(li => [li.querySelector('b').innerText, li.querySelector('.fd-review-why').innerText, li.querySelector('input').checked])`)
+  const pins = () => js(`[...document.querySelectorAll('.fd-page-pin')].map(p => p.innerText)`)
+  const opinionsOf = (id) => js(`window.__flyingdrawsApi.getSceneElements().find(e => e.id === ${JSON.stringify(id)}).customData.flyingdraws.page.opinions`)
+  await until(async () => (await rows()).length === 2, '意见列出来')
+  const listed = await rows()
+  assert.deepEqual(listed.map(([title]) => title), ['「新建任务」按钮看不清', '「今天截止」文字等 3 处看不清'])
+  assert.match(listed[0][1], /^白字配浅蓝底，对比度 1\.\d，至少要 4\.5，字也只有 13px$/)
+  await until(async () => (await pins()).join() === '1,2', '编号钉在截图上')
+  const pinAt = await js(`(() => { const p = document.querySelector('.fd-page-pin').getBoundingClientRect(), c = document.querySelector('.fd-canvas').getBoundingClientRect(), a = window.__flyingdrawsApi, s = a.getAppState(), z = s.zoom.value; return { x: (p.x + p.width / 2 - c.x) / z - s.scrollX, y: (p.y + p.height / 2 - c.y) / z - s.scrollY } })()`)
+  const gap = v1.x + add.x * scale - pinAt.x
+  assert.ok(gap > 8 && gap < 40 && Math.abs(pinAt.y - (v1.y + (add.y + add.h / 2) * scale)) < 14, '钉子站在按钮左边，不盖住它 ' + JSON.stringify(pinAt))
+  await shoot('review-1-list')
+  // 点钉子打勾，列表跟着勾上；不进撤销记录，刷新后还在
+  await clickSelector('.fd-page-pin')
+  await until(async () => (await rows())[0][2], '点钉子打勾')
+  assert.equal((await opinionsOf(v1.id))[0].picked, true)
+  await until(async () => (await pins()).join() === '✓,2', '钉子变成勾')
+  await js(`document.querySelectorAll('.fd-review-foot button:last-child')[1].click()`)
+  await until(async () => (await rows()).length === 1 && /1 条说过不用再提/.test(await text('.fd-review')), '不用再提')
+  await click('1 条说过不用再提')
+  await click('恢复')
+  await until(async () => (await rows()).length === 2, '恢复')
+  // 旧版本拍的图没量过：样子没变也能补量，记在原来那张上，不多放一张
+  await js(`(() => { const a = window.__flyingdrawsApi; a.updateScene({ elements: a.getSceneElements().map(e => e.id !== ${JSON.stringify(v1.id)} ? e : { ...e, version: e.version + 1, customData: { flyingdraws: { ...e.customData.flyingdraws, page: { title: e.customData.flyingdraws.page.title, elements: e.customData.flyingdraws.page.elements } } } }) }) })()`)
+  await click('重拍量一下')
+  await until(async () => (await rows()).length === 2, '补量', 30_000)
+  assert.equal((await scene()).filter((e) => e.fd.page).length, 1)
+  await js(`document.querySelector('.fd-review-list input').click()`)
+  await until(async () => (await rows())[0][2], '重新打勾')
+  pass('拍完自动量出问题，编号钉在截图上；点钉子打勾，不想听的可以不用再提；旧图能补量')
+
   // 圈一下：画布上标出圈到了什么，canvas_read 里也写着
   const ring = { x: v1.x + (add.x - 14) * scale, y: v1.y + (add.y - 12) * scale, w: (add.w + 28) * scale, h: (add.h + 24) * scale }
   await js(`(() => { const a = window.__flyingdrawsApi, r = ${JSON.stringify(ring)}, pts = Array.from({ length: 40 }, (_, i) => { const t = -2 + i / 39 * 6.5; return [r.w / 2 * Math.cos(t), r.h / 2 * Math.sin(t)] })
@@ -126,9 +159,13 @@ try {
   await shoot('code-3-circle')
   mcp = await createMcpClient({ home, debugPort: app.debugPort, name: 'claude-code' })
   const read = mcp.textOf(await mcp.call('canvas_read', { image: 'never' }))
-  assert.match(read, /圈选原图像素区域 .*，对应 <button\.add>「新建任务」（组件 App，src\/App\.jsx:1[789]）/)
+  assert.match(read, /圈选原图像素区域 .*，对应 <button\.add>「新建任务」（组件 App，src\/App\.jsx:1[789]，字 13px，对比度 1\.\d）/)
+  assert.match(read, /用户打了勾要改：「新建任务」按钮看不清：.*可以这样改：把底色调到 #[0-9a-f]{6}，字放大到 14px 以上。位置：<button\.add>/)
+  assert.match(read, /另有 1 条意见用户没打勾，不用改/)
   assert.match(read, /「App\.jsx」矩形，文件 src\/App\.jsx/)
-  pass('圈住按钮，画布标出元素和源码行，外部代理读画布也看得到')
+  await js(`document.querySelector('.fd-review-list input').click()`)
+  await until(async () => !(await rows())[0][2], '取消打勾')
+  pass('圈住按钮，画布标出元素和源码行，外部代理读画布也看得到；打了勾的意见也在里面')
 
   // 改了代码点重拍：热更新后的样子排在右边；没改过就说没变化
   await click('重拍对照')
@@ -148,7 +185,7 @@ try {
   const run = (await js('window.flyingdraws.agent.state()')).items.at(-1).runs.at(-1)
   assert.deepEqual([run.status, run.changedFiles, run.images.length, run.verificationWarning], ['needs_review', ['app.css'], 1, undefined])
   const sent = readFileSync(join(home, 'logs.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)).findLast((line) => line.event === 'prompt').textSlice
-  assert.match(sent, /对应 <button\.add>「新建任务」（组件 App，src\/App\.jsx:1[789]）/)
+  assert.match(sent, /对应 <button\.add>「新建任务」（组件 App，src\/App\.jsx:1[789]，/)
   assert.match(sent, /画布会照原样重拍一张/)
   assert.doesNotMatch(sent, /add_derivation/)
   const auto = (await scene()).filter((e) => e.fd.page).sort((a, b) => a.x - b.x)
@@ -157,9 +194,14 @@ try {
   // 新旧两张一起进视野，并排看得全（隐藏窗口一秒才刷一帧，多等一会儿）
   const inView = (ids) => js(`(() => { const a = window.__flyingdrawsApi, s = a.getAppState(), z = s.zoom.value; return a.getSceneElements().filter(e => ${JSON.stringify(ids)}.includes(e.id)).every(e => { const x = (e.x + s.scrollX) * z, y = (e.y + s.scrollY) * z; return x >= 0 && y >= 0 && x + e.width * z <= s.width && y + e.height * z <= s.height }) })()`)
   await until(() => inView(auto.map((e) => e.id)), '新旧两张都在视野里', 8_000)
+  // 它顺带看到的没动手改，钉成一条意见等人打勾；重拍以后跟着挪到新图上
+  await until(async () => (await rows()).some(([title]) => title === '「完成」和「新建任务」一样抢眼'), '代理的建议')
+  const carried = (await opinionsOf(auto[1].id)).find((o) => o.kind === 'taste')
+  assert.deepEqual([carried.by, carried.element.text, carried.boxes.length, Boolean(carried.picked)], ['Antigravity', '完成', 1, false])
+  assert.deepEqual((await rows()).map(([title]) => title), ['「今天截止」文字等 3 处看不清', '「完成」和「新建任务」一样抢眼'], '按钮改好了，不再列')
   await shoot('code-5-agent')
   await click('内置 Agent')
-  pass('代理按圈的位置改完，画布自动重拍、排在右边、标出原来圈的地方')
+  pass('代理按圈的位置改完，画布自动重拍、排在右边、标出原来圈的地方；它的建议钉在图上等人打勾')
 
   await js(`window.__flyingdrawsApi.updateScene({ appState: { selectedElementIds: { ${JSON.stringify(v1.id)}: true } } })`)
   await click('重拍对照')
@@ -197,6 +239,65 @@ try {
   assert.equal(tall.fd.imageMeta.viewport.h, meta.viewport.h, '记的是平常的窗口大小')
   assert.ok(tall.y > Math.max(...two.map((e) => e.y + e.h)), '另一屏另起一行')
   pass('拍整页：内容拍全，另起一行')
+
+  // 照打勾的改：只把勾过的交给代理，改完自动重拍，逐条再量一遍。给的颜色照着改就真的够用
+  writeFileSync(css, readFileSync('test/fixtures/code-demo/src/app.css', 'utf8').replace('#b9c7e8', '#c3cfee'))
+  await delay(800)
+  await js(`window.__flyingdrawsApi.updateScene({ appState: { selectedElementIds: {} } })`)
+  await click('拍到画布')
+  await until(async () => (await rows()).length === 2 && !(await js(`!!document.querySelector('.fd-review-checks')`)), '新拍的一屏量好', 20_000)
+  const shotCount = (await scene()).filter((e) => e.fd.page).length
+  assert.ok(await js(`document.querySelector('.fd-review-actions .fd-pidx-start').disabled`), '没打勾不能改')
+  await js(`[...document.querySelectorAll('.fd-review-list input')].forEach(i => i.click())`)
+  await until(async () => (await rows()).every(([, , on]) => on), '两条都勾上')
+  await click('照打勾的改（2）')
+  await until(async () => (await scene()).filter((e) => e.fd.page).length === shotCount + 1, '改完重拍', 60_000)
+  await until(() => js(`!!document.querySelector('.fd-review-checks')`), '逐条对照')
+  const goal = readFileSync(join(home, 'logs.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)).findLast((line) => line.event === 'prompt').textSlice
+  assert.match(goal, /^照用户打了勾的 2 条意见改这个页面/)
+  assert.match(goal, /用户打了勾要改：「今天截止」文字等 3 处看不清：.*位置：<p>「今天截止」（组件 TaskCard，src\/components\/TaskCard\.jsx:\d+，字 12px，对比度 1\.\d）/)
+  assert.match(goal, /画布会照原样重拍一张/)
+  assert.equal(goal.match(/「新建任务」按钮看不清/g).length, 1, '打勾的几条不重复说')
+  const checked = await js(`[...document.querySelectorAll('.fd-review-checks li')].map(li => [li.className, li.lastChild.lastChild.data])`)
+  assert.equal(await text('.fd-review-checks p'), '上次勾了 2 条，2 条好了')
+  for (const [state, note] of checked) assert.ok(state === 'is-fixed' && /^对比度 1\.\d → 4\.[4-9]$/.test(note), JSON.stringify(checked))
+  assert.match(await text('.fd-review'), /都量过了，没看出问题/)
+  await delay(600)
+  await shoot('review-2-fixed')
+  pass('照打勾的改：改完自动重拍，勾过的逐条再量，写明从多少变成多少')
+
+  // 让代理补几条：只说量不出来的，钉在同一张截图上，等用户打勾
+  await click('让代理补几条')
+  await until(async () => (await rows()).length === 2, '代理补的意见', 40_000)
+  assert.deepEqual((await rows()).map(([title, , on]) => [title, on]), [['三个「完成」比「新建任务」还抢眼', false], ['没有任务时是空白', false]])
+  // 点列表里的编号：画面放大到看得清的大小，移到那个元素上
+  await js(`document.querySelector('.fd-review-no').click()`)
+  await until(async () => (await pins()).join() === '1' && (await js('window.__flyingdrawsApi.getAppState().zoom.value')) >= 0.6, '有位置的钉在图上')
+  await until(async () => (await js('window.flyingdraws.agent.state()')).busy === false, '代理收工')
+  const asked = (await js('window.flyingdraws.agent.state()')).items.at(-1).runs.at(-1)
+  assert.deepEqual([asked.status, asked.changedFiles ?? []], ['completed', []], '只看不改，不用用户核对')
+  const refused = await mcp.call('canvas_propose', { question: '这样行吗', ops: [{ op: 'review_page', image: (await scene()).filter((e) => e.fd.page).at(-1).id, opinions: [{ title: 'x', why: 'y', fix: 'z' }] }] })
+  assert.match(mcp.textOf(refused), /Send it with canvas_draw/)
+  await delay(600)
+  await shoot('review-3-agent')
+  await click('内置 Agent')
+  pass('让代理补几条：只补设计判断，钉在截图上等用户打勾，不动代码')
+
+  // 量得准不准：考题页上该说的都说到，不该说的一条不多
+  cpSync('test/fixtures/review-page.html', join(demo, 'review-page.html'))
+  const exam = await js(`window.flyingdraws.page.reshoot({ url: ${JSON.stringify(pathToFileURL(join(demo, 'review-page.html')).href)}, viewport: { w: 1000, h: 800 }, full: false, hash: 'none' }).then(s => s.opinions.map(o => [o.kind, o.title, o.boxes.length]))`)
+  assert.deepEqual(exam, [
+    ['broken', '有图片没载出来', 1],
+    ['wide', '页面比屏幕宽，会横着滚', 1],
+    ['contrast', '「浅灰小字」文字等 2 处看不清', 2],
+    ['contrast', '「半透明的字」文字看不清', 1],
+    ['cut', '「这一行字比框宽，后半截看不到了」文字被切掉了一截', 1],
+    ['cut', '「框的高度写死了，第二行字被拦腰切成两半」文字被切掉了一截', 1],
+    ['tap', '「关」按钮太小，不好点', 1],
+    ['small', '「九像素的字」的字太小', 1],
+    ['bare', '输入框没写要填什么', 1]
+  ])
+  pass('考题页：该说的九条都量到，省略号、读屏字、渐变字、插槽里的字一条都没误报')
 
   // 停掉开发服务：端口放开，再拍会说清原因
   await click('停掉')

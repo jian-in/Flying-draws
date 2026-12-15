@@ -2,8 +2,9 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type { DevServerState, PageState, PageTarget, ProjectInfo } from '../../../shared/codeMode'
 import { readableIpcError } from '../agentPanelHelpers'
-import { fitInView, hasProjectMap, projectMapOn, spotForMap } from '../canvas/pageShots'
+import { fitInView, hasProjectMap, projectMapOn, reviewedShot, spotForMap, type ReviewedShot } from '../canvas/pageShots'
 import type { Api, SceneEl } from '../canvas/types'
+import { PageReview } from './PageReview'
 import './ProblemIndex.css'
 import './ProjectPanel.css'
 
@@ -43,11 +44,15 @@ export const ProjectPanel = forwardRef<ProjectPanelHandle, {
   api: Api | null
   /** 选中的是画布拍的页面时，照着它能重拍 */
   selectedShot: PageTarget | null
-  onReshoot(): Promise<void>
+  onReshoot(shot?: string): Promise<void>
+  /** 选中的图片；意见列的是它，没选就列最近拍的那张 */
+  selected: string | null
+  /** 把打了勾的意见交给内置代理去改，或者让它补几条 */
+  onReview(shot: string, want: 'fix' | 'ask'): Promise<void>
   onFocus(elementId: string): void
   onClose(): void
   notify(text: string): void
-}>(function ProjectPanel({ open, board, api, selectedShot, onReshoot, onFocus, onClose, notify }, ref) {
+}>(function ProjectPanel({ open, board, api, selectedShot, onReshoot, selected, onReview, onFocus, onClose, notify }, ref) {
   const [info, setInfo] = useState<ProjectInfo | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -58,8 +63,11 @@ export const ProjectPanel = forwardRef<ProjectPanelHandle, {
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [drawn, setDrawn] = useState<{ map: boolean; files: ReadonlyMap<string, string> }>({ map: false, files: new Map() })
+  const [shot, setShot] = useState<ReviewedShot | null>(null)
   const boardRef = useRef(board)
   boardRef.current = board
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
   // 从这里启动的开发服务，认出网址后顺手把页面打开
   const openWhenReady = useRef(false)
   const { project, page: pageApi } = window.flyingdraws
@@ -143,6 +151,8 @@ export const ProjectPanel = forwardRef<ProjectPanelHandle, {
     const elements = api.getSceneElements()
     const files = new Map(elements.flatMap((el) => { const file = fileOf(el); return file ? [[file, el.id] as const] : [] }))
     const map = hasProjectMap(elements)
+    const reviewed = reviewedShot(elements, selectedRef.current)
+    setShot((old) => (old?.id === reviewed?.id && old?.page === reviewed?.page ? old : reviewed))
     const digest = `${map}|${[...files].join()}`
     if (digest === digestRef.current) return
     digestRef.current = digest
@@ -153,13 +163,13 @@ export const ProjectPanel = forwardRef<ProjectPanelHandle, {
     timerRef.current = setTimeout(() => {
       timerRef.current = null
       refresh()
-    }, 250)
+    }, 120)
   }, [open, refresh])
   useImperativeHandle(ref, () => ({ scheduleRefresh }), [scheduleRefresh])
   useEffect(() => {
     if (open) refresh()
     return () => { if (timerRef.current !== null) { clearTimeout(timerRef.current); timerRef.current = null } }
-  }, [open, board, refresh])
+  }, [open, board, selected, refresh])
 
   const tree = useMemo(() => treeOf(info?.files ?? []), [info])
   const matches = useMemo(() => {
@@ -262,10 +272,18 @@ export const ProjectPanel = forwardRef<ProjectPanelHandle, {
             {selectedShot ? (
               <div className="fd-proj-line">
                 <span className="fd-proj-grow fd-pidx-hint">选中了一张页面截图</span>
-                <button type="button" className="fd-pidx-selftest-btn" disabled={busy !== null} title="照原来的网址和大小再拍一张，排在它右边，看改了什么" onClick={() => void act('reshoot', onReshoot)}>{busy === 'reshoot' ? '重拍中…' : '重拍对照'}</button>
+                <button type="button" className="fd-pidx-selftest-btn" disabled={busy !== null} title="照原来的网址和大小再拍一张，排在它右边，看改了什么" onClick={() => void act('reshoot', () => onReshoot())}>{busy === 'reshoot' ? '重拍中…' : '重拍对照'}</button>
               </div>
             ) : null}
           </section>
+
+          {api && shot ? (
+            <PageReview
+              key={shot.id} api={api} shot={shot} busy={busy}
+              onFix={() => void act('fix', () => onReview(shot.id, 'fix'))} onAsk={() => void act('ask', () => onReview(shot.id, 'ask'))}
+              onReshoot={() => void act('reshoot', () => onReshoot(shot.id))}
+            />
+          ) : null}
 
           <section className="fd-proj-section" aria-label="项目地图">
             <button type="button" className="fd-pidx-selftest-btn" disabled={busy !== null || !api} title="入口、页面、组件和样式，谁用到谁；在本机算，不调用模型" onClick={() => void act('map', async () => { await load(); await drawMap(); notify('项目地图画好了') })}>

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>量页面的考题</title>
+<style>
+  body { margin: 0; padding: 20px; background: #fff; color: #222; font: 15px/1.6 "Microsoft YaHei", sans-serif; }
+  .pale { color: #b4b4b4; } .half { opacity: .35; } .tiny { font-size: 9px; }
+  .clip { width: 120px; overflow: hidden; white-space: nowrap; } .dots { text-overflow: ellipsis; }
+  .clamp { width: 200px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }
+  .reader { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; color: #eee; }
+  .folded { height: 0; overflow: hidden; color: #eee; }
+  .close { width: 16px; height: 16px; padding: 0; border: 0; background: #444; color: #fff; line-height: 1; }
+  .rainbow { width: 300px; background: linear-gradient(90deg, #f33, #fd3, #3c6, #39f); color: #fff; }
+  .shine { background: linear-gradient(90deg, #f33, #39f); -webkit-background-clip: text; color: transparent; }
+  .night { background: #101418; color: #d8dee6; padding: 4px 8px; }
+  .scroll { width: 300px; overflow-x: auto; } .scroll div { width: 2000px; }
+  .banner { width: 1500px; background: #eef; }
+  pre { color: #ccc; margin: 4px 0; }
+  .sliced, .short { width: 160px; line-height: 24px; overflow: hidden; }
+  .sliced { height: 37px; } .short { height: 48px; }
+  .wide-grip { position: relative; } .wide-grip::after { content: ""; position: absolute; inset: -10px; }
+  .is-disabled { color: #ccc; }
+</style>
+</head>
+<body>
+  <!-- 该说的 -->
+  <p class="pale">浅灰小字</p>
+  <span class="pale">同一种浅灰</span>
+  <div class="half">半透明的字</div>
+  <div class="tiny">九像素的字</div>
+  <div class="clip cut">这一行字比框宽，后半截看不到了</div>
+  <div class="sliced">框的高度写死了，第二行字被拦腰切成两半</div>
+  <button class="close">关</button>
+  <input class="bare">
+  <img class="lost" src="not-here.png" width="40" height="30">
+  <div class="banner">比屏幕还宽的横幅</div>
+
+  <!-- 不该说的 -->
+  <x-button>黑底白字的组件</x-button>
+  <div class="clip dots">有省略号的长标题，按设计就是这样</div>
+  <div class="clamp">限制行数的摘要，按设计只露一行，剩下的不显示出来</div>
+  <div class="reader">只给读屏用的字</div>
+  <div class="folded"><p>收起来的菜单</p></div>
+  <div class="rainbow">压在渐变上的字</div>
+  <div class="shine">渐变色的字</div>
+  <div class="night">深色区块里的浅字</div>
+  <div class="scroll"><div>自己能横着滚的表格</div></div>
+  <button disabled style="color: #ccc; background: #fff">停用的按钮</button>
+  <p>正文里的<a href="#x">小链接</a>不算难点</p>
+  <div class="short">有意只露两行的摘要，正好停在两行之间，点开才看得到后面的内容，不算被切掉</div>
+  <p><button class="close wide-grip">大</button></p>
+  <div class="is-disabled">停用的菜单项</div>
+  <button role="checkbox" class="close"></button>
+  <i class="pale">&#xe601;</i>
+  <pre>const pale = 1</pre>
+  <label>有标签 <input></label> <input placeholder="有提示"> <input aria-label="有说明">
+  <div><span>旁边写着字，没绑在一起</span><input></div>
+  <div class="clip" style="mask-image: linear-gradient(90deg, #000 70%, transparent)">尾巴渐隐的长标题，也是有意做成这样的</div>
+  <script>
+    customElements.define('x-button', class extends HTMLElement {
+      connectedCallback() {
+        this.attachShadow({ mode: 'open' }).innerHTML = '<style>button { background: #000; color: #fff; padding: 6px 12px; border: 0 }</style><button><slot></slot></button>'
+      }
+    })
+  </script>
+</body>
+</html>

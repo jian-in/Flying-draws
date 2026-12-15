@@ -31,7 +31,8 @@ import type { OnChange, SceneArgs, Api, HiddenMap, AuthorFilter, SeatEntry, Skel
 import { SAVE_DELAY_MS, elementsVersion, extractPlacedResults, unmaskElements, placementArea, snapshot, exportScenePng, packScene, PAPER_COLOR, boardBackground, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, originalImage, userIsBusy, showElements, AGENT_COLOR } from './canvas/scene'
 import { extractSeats, isDynamicSeats, seatsKeyOf, applyAuthorFilter, reconcileHiddenState, masking } from './canvas/filters'
 import { agentText, loadAgentFont } from './canvas/agentFont'
-import { fitInView, pageTargetOf, planPageShot, shotMeta } from './canvas/pageShots'
+import { fitInView, pageFor, pageTargetOf, patchPage, planPageShot, reviewedShot, shotMeta, shownOpinions } from './canvas/pageShots'
+import { pickedGoal, reviewGoal } from '../../shared/pageReview'
 import { applyPlan } from './canvas/applyPlan'
 import { backgroundApi } from './canvas/backgroundScene'
 import { renderMathImages } from './canvas/mathImage'
@@ -1509,7 +1510,7 @@ export default function App() {
                   naturalWidth: natW,
                   naturalHeight: natH
                 },
-                ...(page ? { page: { title: page.title, elements: page.elements } } : {})
+                ...(page ? { page: pageFor(page, elements, source?.customData?.flyingdraws?.page as PageMark | undefined) } : {})
               }
             }
           } as SceneEl
@@ -1623,10 +1624,19 @@ export default function App() {
   }), [])
   // 选中画布拍的页面再拍一次：照原来的网址和大小，排在它右边
   const selectedShot = coding && selectedImage ? pageTargetOf(api?.getSceneElements().find((el) => el.id === selectedImage)) : null
-  const reshootSelected = async () => {
-    if (!selectedShot || !selectedImage) return
-    const source = selectedImage
-    const shot = await window.flyingdraws.page.reshoot(selectedShot)
+  const reshoot = async (source = selectedImage) => {
+    const current = apiRef.current
+    const original = current?.getSceneElements().find((el) => el.id === source)
+    const target = pageTargetOf(original)
+    if (!current || !target || !source) return
+    // 旧版本拍的没量过：样子没变就把量出来的补记在原来那张上
+    const unmeasured = !(original?.customData?.flyingdraws?.page as PageMark | undefined)?.opinions
+    const shot = await window.flyingdraws.page.reshoot(unmeasured ? { ...target, hash: '' } : target)
+    if (shot?.hash === target.hash) {
+      const all = current.getSceneElementsIncludingDeleted()
+      current.updateScene({ elements: all.map((el) => (el.id === source ? patchPage(el, () => pageFor(shot, all)) : el)), captureUpdate: CaptureUpdateAction.NEVER })
+      return
+    }
     if (!shot) {
       setToast('重拍的页面和这张一模一样，没有变化')
       return
@@ -1634,6 +1644,33 @@ export default function App() {
     await insertResultImage(
       { id: shot.hash, mediaType: shot.mimeType, name: '画布重拍', meta: { ...shotMeta(shot), sourceImageRef: source } }, shot.dataURL, { page: shot }
     )
+  }
+  // 截图上的意见交给内置代理：照打勾的改，或者让它看图补几条量不出来的
+  const reviewWithAgent = async (shotId: string, want: 'fix' | 'ask') => {
+    const current = apiRef.current
+    const board = boardIdRef.current
+    const shot = current && reviewedShot(current.getSceneElements(), shotId)
+    if (!current || !board || shot?.id !== shotId) return
+    const { agent } = window.flyingdraws
+    // 代理面板一打开就会连，这里等它连好
+    setAgentOpen(true)
+    await agent.connect(board)
+    if (want === 'ask' && !(await agent.state()).vision) throw new Error('现在的模型看不了图，换个能看图的再让它补意见')
+    const picked = shownOpinions(shot.page).filter((o) => o.picked).length
+    const source = await originalImage(current, shotId)
+    const snap = await snapshot(current, false, hiddenStateRef.current, true, new Set([shotId]))
+    if (apiRef.current !== current || boardIdRef.current !== board) throw new Error('画板已切换，没有发出去')
+    // 只是请它看看：打过的勾不带过去，免得它顺手就改了
+    const scene = JSON.parse(snap.sceneJson) as { elements: SceneEl[] }
+    if (want === 'ask') scene.elements = scene.elements.map((el) => patchPage(el, (page) => ({ ...page, opinions: [] })))
+    await agent.submit({
+      board,
+      goal: want === 'fix' ? pickedGoal(picked) : reviewGoal(shotId, { w: shot.meta.naturalWidth, h: shot.meta.naturalHeight }, shot.page),
+      display: want === 'fix' ? `照打勾的改 ${picked} 条` : '给这张页面截图补几条意见',
+      capture: { sceneJson: JSON.stringify(scene), pngBase64: source.base64, selectedIds: [shotId] },
+      mode: 'direct',
+      resume: false
+    })
   }
   const switchMode = async (mode: BoardMode) => {
     if (mode === boardInfo.mode || boardOpLockRef.current) return
@@ -1802,7 +1839,9 @@ export default function App() {
         board={boardInfo.board}
         api={api}
         selectedShot={selectedShot}
-        onReshoot={reshootSelected}
+        onReshoot={reshoot}
+        selected={selectedImage}
+        onReview={reviewWithAgent}
         onFocus={(id) => {
           const el = api?.getSceneElements().find((item) => item.id === id)
           if (!api || !el) return
@@ -1843,7 +1882,7 @@ export default function App() {
           <MainMenu.DefaultItems.ChangeCanvasBackground />
         </MainMenu>
       </Excalidraw>
-      {coding ? <PageOverlay ref={pageOverlayRef} api={api} selected={selectedImage} /> : null}
+      {coding ? <PageOverlay ref={pageOverlayRef} api={api} selected={selectedImage} reviewing={projectOpen} /> : null}
       <SelfTestOverlay ref={selfTestOverlayRef} api={api} view={selfTest.view} onNext={selfTest.next} />
       <SelfTestBar
         view={selfTest.view}

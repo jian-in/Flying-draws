@@ -25,3 +25,23 @@
   line-height: 1.5;
   white-space: nowrap;
 }
+/* 意见钉在截图上的编号；打了勾的换成实心的勾 */
+.fd-page-pin {
+  position: absolute;
+  min-width: 21px;
+  height: 21px;
+  padding: 0 4px;
+  border: 1.5px solid var(--fd-agent);
+  border-radius: 11px;
+  background: var(--fd-surface);
+  color: var(--fd-agent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 28%);
+  cursor: pointer;
+}
+.fd-page-pin.is-picked { background: var(--fd-agent); color: var(--fd-surface); }
+.fd-page-at { position: absolute; border: 2px solid var(--fd-agent); border-radius: 4px; box-sizing: border-box; background: color-mix(in srgb, var(--fd-agent) 12%, transparent); }

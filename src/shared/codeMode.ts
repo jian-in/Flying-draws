@@ -1,6 +1,7 @@
 // 编程模式：画板分学习和编程两种，以及页面截图上「每个元素在哪、来自哪段源码」的记录和对照。
 // 主进程和页面共用，纯函数。坐标都是截图的原图像素。
 import type { Bbox } from './geometry.ts'
+import type { Opinion, OpinionCheck } from './pageReview.ts'
 
 /** 模式记在画板文件的 flyingdraws.mode 里；没写过的画板都是学习模式 */
 export type BoardMode = 'study' | 'code'
@@ -16,12 +17,19 @@ export interface PageElement extends Bbox {
   source?: string
   /** 组件最外层的元素，画组件轮廓时用 */
   root?: true
+  /** 字号（像素）和字与底色的对比度，拍的时候量的 */
+  size?: number
+  contrast?: number
 }
 
 /** 拍页面时记在图片元素 customData.flyingdraws.page 里，跟着画板走 */
 export interface PageMark {
   title: string
   elements: PageElement[]
+  /** 对这一屏的意见，用户在上面打勾 */
+  opinions?: Opinion[]
+  /** 改完重拍的：上一张打了勾的几条各怎么样了 */
+  checks?: OpinionCheck[]
 }
 
 /** 一处圈画对着页面截图上的哪些元素；box 是画布坐标 */
@@ -138,6 +146,8 @@ export const shortSource = (source: string): string => source.slice(source.lastI
 
 /** 给代理看的：<button.add>「新建任务」（组件 App，src/App.jsx:18） */
 export function describeElement(el: PageElement): string {
-  const from = [el.component ? `组件 ${el.component}` : '', el.source ?? ''].filter(Boolean).join('，')
+  const from = [
+    el.component ? `组件 ${el.component}` : '', el.source ?? '', el.size ? `字 ${el.size}px` : '', el.contrast ? `对比度 ${el.contrast}` : ''
+  ].filter(Boolean).join('，')
   return `<${el.tag}>${el.text ? `「${el.text}」` : ''}${from ? `（${from}）` : ''}`
 }

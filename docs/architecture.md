@@ -61,8 +61,9 @@ flowchart LR
 | `src/main/projectMap.ts` | 编程模式：列项目文件、按路径和引用关系挑出界面文件、用 Dagre 排成项目地图；页面里的源码位置换算成项目相对路径 | 纯函数 + `git ls-files` |
 | `src/main/pageElements.ts`、`pageWindow.ts` | 编程模式的页面窗口：在页面里读每个元素的位置和框架留下的出处，React 19 的调用栈用 source map 换回原文件行号；`capturePage` 截图，整页靠临时拉高 | Electron `WebContentsView` |
 | `src/main/devServer.ts`、`projectStore.ts`、`codeIpc.ts` | 跑项目自己的开发命令并认出网址、每块画板对着哪个项目文件夹、编程模式的全部接口 | Node.js 标准库 |
-| `src/shared/codeMode.ts` | 画板模式、页面元素表，以及「圈住或指着的是哪个元素」的判断 | 纯函数 |
-| `src/renderer/src/components/ProjectPanel.tsx`、`PageOverlay.tsx`、`src/renderer/src/pageBar.tsx` | 左侧项目面板、画布上的圈画标注和组件轮廓、页面窗口的工具栏（独立入口 `page.html`） | 渲染进程 |
+| `src/main/pageMeasure.ts` | 量页面：对比度（底色取截图像素）、字号、点击区域、被切掉的字、撑宽页面的元素；合并同类、给出刚好够用的颜色 | 纯函数 |
+| `src/shared/codeMode.ts`、`pageReview.ts` | 画板模式、页面元素表，「圈住或指着的是哪个元素」的判断；意见怎么说给 Agent、改完怎么逐条对照 | 纯函数 |
+| `src/renderer/src/components/ProjectPanel.tsx`、`PageReview.tsx`、`PageOverlay.tsx`、`src/renderer/src/pageBar.tsx` | 左侧项目面板和意见列表、画布上的圈画标注、意见编号和组件轮廓、页面窗口的工具栏（独立入口 `page.html`） | 渲染进程 |
 | `src/main/diff.ts` | `captureBaseline` 提议底稿快照、`diffProposal` 几何去噪与中文自然语言差异合成 | 纯函数，零外部依赖 |
 | `src/main/dock.ts` & `dockGeometry.ts` | `koffi` Win32/DWM FFI、`SetWinEventHook` 跨进程窗口跟随、`DWMWA_EXTENDED_FRAME_BOUNDS` 跨 DPI 隐形边框二次校准 | 主进程（Windows 原生 API） |
 | `src/main/daemon.ts` & `atomicWrite.ts` | `127.0.0.1` 防重绑定 HTTP 服务、常量时间 Token 鉴权、单文件路径串行队列原子写 | Node.js 标准库 |
@@ -185,6 +186,9 @@ flowchart TD
 - **拍页面时就把出处记下来**：`pageElements.ts` 的脚本在页面主世界里走一遍 DOM，记下看得见的元素的位置、文字和可能的出处（React 的 `_debugStack` / `_debugSource` 与 `_debugOwner`、Vue 的 `__file`、Svelte 的 `__svelte_meta`、Astro 的 `data-astro-source-*`）。元素写在第三方组件里时，沿「谁渲染了它」往上给几个候选，主进程取第一个真在项目文件列表里的。结果存在图片元素的 `customData.flyingdraws.page`，跟着画板走。
 - **圈画对元素**：`buildGraph()` 先照旧把圈换算成原图像素，再用 `elementsIn()` 对元素表：圈里有整个元素取最外层，圈得比元素小或只是箭头一点就取最里层。画布上的标注（`page:hits`）、`canvas_read` 和内置 Agent 的提示用的是同一份结果。
 - **改完重拍**：一轮结束、算出改动文件之后、定收尾状态之前，`AgentService.reshootPage()` 照圈选那张的网址和视口重拍。页面窗口正停在那一页就直接拍，看着没变化再刷新一次；不在那一页就在后台开一个离屏窗口拍。哈希和原来相同时不放图，只提醒「看不出变化」。
+- **意见先量后说**（`src/main/pageMeasure.ts`、`src/shared/pageReview.ts`）：拍的时候页面脚本顺带记下每个元素的字号、字色（含外层透明度；装在插槽里的字看插槽那边的样式）、露在外面的那行字在哪、能点多大。主进程从截图像素里取占得最多的颜色当底色，算 WCAG 对比度；占不到四成半的（图片、渐变）不判断。对比度按「字色 + 底色」合并成一条，别的按组件合并，按碍事程度排，最多 10 条，连同具体该改成的颜色一起写进图片元素的 `customData.flyingdraws.page.opinions`。打勾也记在那里，不进撤销记录，也不算进元素指纹，用户随手打个勾不会让 Agent 的写入报冲突。
+- **只照打勾的改**：`canvas_read` 和内置 Agent 的提示里只写打了勾的几条（位置、原因、改法），没勾的只说有几条、不用改。重拍后由 `followUp()` 接着用：勾过的逐条对照，量不到元素或者量不出数字时说「你看一眼」，不说改好了；没改好的还勾着；没勾的设计意见跟着元素挪到新图上。哪张图已经重拍过，看画布上有没有 `sourceImageRef` 指着它的图，不另外记状态。
+- **Agent 提设计意见**：`canvas_draw` 的 `review_page` 把意见钉到截图上，元素可以用 E 编号、文字、组件名或像素坐标指认。它只是列出来让用户打勾，所以不走提议，`canvas_propose` 里会被拒绝。
 - **边界**：页面窗口用单独的会话、沙箱、没有 preload，只能打开 http(s) 和项目文件夹里的网页；开发命令只能是 `package.json` 里写着的，要用户点启动，退出应用时连子进程一起停掉。
 
 ### 3. 多轮视觉演进墙与防递归上墙（`src/shared/lineage.ts`）

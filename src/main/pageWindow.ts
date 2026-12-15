@@ -1,6 +1,6 @@
 // 编程模式的页面窗口：打开项目的真页面，看到哪拍到哪。上面一条是自己的工具栏（renderer/page.html），下面是页面本身。
 // 页面用单独的会话、不带任何本应用的接口，它的代码碰不到画布。
-import { app, BrowserWindow, screen, WebContentsView, type NativeImage, type WebContents } from 'electron'
+import { app, BrowserWindow, nativeImage, screen, WebContentsView, type NativeImage, type WebContents } from 'electron'
 import { createHash } from 'node:crypto'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import type { PageMark, PageShot, PageState, PageTarget } from '../shared/codeMo
 import { savedTheme } from './context'
 import { parseImageBytesSize } from './imageSize'
 import { COLLECT_SCRIPT, locateElements, type RawPage } from './pageElements'
+import { measurePage } from './pageMeasure'
 import { PAGE_BAR_FILE, TEST_INSTANCE } from './paths'
 import { listProjectFiles } from './projectMap'
 import { TITLEBAR_COLORS } from './window'
@@ -186,10 +187,12 @@ export function closePageWindow(): void {
   if (bar && !bar.isDestroyed()) bar.destroy()
 }
 
-// 等字体和正在做的重绘落定再拍；页面一直在动也最多等一秒半
+// 等字体、重绘和有头有尾的动画落定再拍（淡入到一半时字是发灰的）；页面一直在动也最多等两秒
 const SETTLE = `Promise.race([
-  (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))),
-  new Promise(done => setTimeout(done, 1500))
+  (document.fonts ? document.fonts.ready : Promise.resolve())
+    .then(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+    .then(() => Promise.allSettled(document.getAnimations().filter(a => a.playState === 'running' && a.timeline === document.timeline && a.effect && a.effect.getComputedTiming().endTime < 5000).map(a => a.finished))),
+  new Promise(done => setTimeout(done, 2000))
 ]).then(() => true)`
 
 /** 页面装在哪里：setHeight 临时拉高来拍整页，null 是恢复原样 */
@@ -230,6 +233,8 @@ async function shoot(stage: Stage, full: boolean, dir: string): Promise<PageShot
     }
   }
   let bytes = image.toPNG()
+  // 从 PNG 再读一遍：屏幕缩放不是 100% 时，这样拿到的才是实际像素
+  const exact = nativeImage.createFromBuffer(bytes)
   let mimeType: PageShot['mimeType'] = 'image/png'
   if (bytes.byteLength > MAX_BYTES) {
     bytes = image.toJPEG(85)
@@ -247,12 +252,13 @@ async function shoot(stage: Stage, full: boolean, dir: string): Promise<PageShot
       return reply.text()
     }
   })
+  const opinions = measurePage(raw, elements, { ...exact.getSize(), data: exact.toBitmap() })
   const hash = createHash('sha256').update(bytes).digest('hex')
   const title = raw.title.trim()
   marks.delete(hash)
-  marks.set(hash, { title, elements })
+  marks.set(hash, { title, elements, opinions })
   while (marks.size > 40) marks.delete(marks.keys().next().value!)
-  return { hash, mimeType, dataURL: `data:${mimeType};base64,${bytes.toString('base64')}`, url: raw.url, title, width: size.w, height: size.h, viewport: { w: normal.w, h: normal.h }, full, elements }
+  return { hash, mimeType, dataURL: `data:${mimeType};base64,${bytes.toString('base64')}`, url: raw.url, title, width: size.w, height: size.h, viewport: { w: normal.w, h: normal.h }, full, elements, opinions }
 }
 
 /** 页面窗口里正看着的那一页。最小化时拉不高，拍整页要先还原 */

@@ -216,6 +216,8 @@ export async function drawOps(
     throw err
   }
 
+  if (proposalId && plan.pageReviews) return fail('invalid', 'review_page only lists opinions for the user to tick, nothing changes until they do. Send it with canvas_draw instead of canvas_propose')
+
   const refNameEn = (ref: string): string => {
     const node = graph.nodes.find((n) => n.ref === ref)
     if (node) return `${node.id}${node.label ? ` ("${node.label}")` : ''}`
@@ -380,6 +382,7 @@ export async function drawOps(
       changed: {
         updated: plan.updates.filter((u) => !u.relayout).length + plan.textEdits.length,
         ...(plan.frameEdits?.length ? { frames_renamed: plan.frameEdits.length } : {}),
+        ...(plan.pageReviews ? { opinions: plan.pageReviews.reduce((sum, review) => sum + review.opinions.length, 0) } : {}),
         styled: plan.styles.length,
         moved: plan.moves.length,
         deleted: plan.deletes.length,

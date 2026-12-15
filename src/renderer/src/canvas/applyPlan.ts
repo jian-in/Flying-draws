@@ -7,6 +7,8 @@ import { frameLayoutStamp, frameMemberIds, isFrameKind, layoutFrameBoxes, type D
 import { type Api, type HiddenMap, type AuthorFilter, type SkeletonList, type SceneEl, type Loose, patch } from './types'
 import { unmaskElements, elementBox, USER_BUSY_WAIT_MS, DEFERRED_NOTICE_MS, sleep, userIsBusy, showElements, AGENT_COLOR, PROPOSAL_OPACITY } from './scene'
 import { extractSeats, isDynamicSeats, applyAuthorFilter, masking } from './filters'
+import { patchPage } from './pageShots'
+import { addOpinions } from '../../../shared/pageReview'
 
 // 元素在这一批改动里的几何变化。箭头跟随、标签重定位都只看这张表。
 // pureTranslate 为 true 表示形状和大小都没变，只是整体平移了 (dx, dy)；
@@ -761,7 +763,10 @@ export async function applyPlan(
     return newElementWith(el, { boundElements: [...(el.boundElements ?? []), ...add] })
   }
 
-  const kept = applyChanges(current.map(withArrows), plan)
+  const reviewed = (el: SceneEl): SceneEl => (plan.pageReviews ?? []).reduce(
+    (now, review) => (review.elementId === el.id ? patchPage(now, (page) => addOpinions(page, review.opinions, agent ?? 'agent')) : now), el
+  )
+  const kept = applyChanges(current.map((el) => reviewed(withArrows(el))), plan)
   const freshWithArrows = fresh.map(withArrows)
   // 直接绘制时，新连线的两端按页面上的真实最终框体（含刚自动扩宽、刚平移的节点）再贴一次，保留主进程算好的中间绕障拐点
   const settledScene = proposalId
@@ -795,6 +800,6 @@ export async function applyPlan(
       captureUpdate: CaptureUpdateAction.IMMEDIATELY // 用户可以用撤销去掉 agent 画的这一批
     })
   }
-  const shown = new Set([...fresh, ...markerElements, ...ghostElements].map((el) => el.id))
+  const shown = new Set([...[...fresh, ...markerElements, ...ghostElements].map((el) => el.id), ...(plan.pageReviews ?? []).map((review) => review.elementId)])
   showElements(api, nextAll.filter((el) => shown.has(el.id)), Boolean(proposalId))
 }
