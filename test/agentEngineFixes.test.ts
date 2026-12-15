@@ -21,7 +21,11 @@ function makeFakeFuxiService(
   requestImpl: (method: string, params: Record<string, unknown>) => Promise<unknown>
 ) {
   const service = new AgentService({ home, executable: () => { throw new Error('不应启动真实内核') }, mcpServers: {} })
-  t.after(() => service.close().catch(() => undefined))
+  // 关的时候还会落一次盘：关完再删一遍，不在临时目录里留文件夹
+  t.after(async () => {
+    await service.close().catch(() => undefined)
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  })
   const live = service as unknown as {
     client: unknown
     acpClient: unknown
