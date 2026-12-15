@@ -51,3 +51,12 @@ test('中间有验不了的步骤时，和更早的步骤比，并说明是哪�
   assert.deepEqual([...mismatches.keys()], [2])
   assert.equal(mismatches.get(2)?.since, 0)
 })
+
+test('概率里默认的 p+q=1 不算错；用了它也对不上的照样标', () => {
+  const S = String.raw
+  const last = (...lines: string[]) => check(lines.map((latex) => ({ latex }))).at(-1)
+  assert.equal(last('p^2q+pq^2', '=pq'), 'unchecked')
+  assert.equal(last('p^2q+pq^2', '=2pq'), 'mismatch')
+  assert.equal(last('(p+q)^2+1', '=p^2+2pq+q^2+2'), 'mismatch')
+  assert.equal(last(S`\sin A\cos B+\cos A\sin B+A+B+C`, S`=\sin C+A+B+C`), 'unchecked')
+})

@@ -215,6 +215,9 @@ test('第二步起必须写依据；步数、依据长度和 id 冲突都在展�
   const empty = expandDerivations([{ op: 'add_derivation', steps: [] }])
   assert.ok('error' in empty)
 
+  const blank = expandDerivations([{ op: 'add_derivation', steps: [{ latex: 'a=b' }, { why: '化简' }] }])
+  assert.ok('error' in blank && /steps\[1\]: "latex" is empty/.test(blank.error))
+
   const clash = expandDerivations([
     { op: 'add_math', id: 'd_2', latex: 'z' },
     { op: 'add_derivation', id: 'd', steps: [{ latex: 'a' }, { latex: 'b', why: '化简' }] }

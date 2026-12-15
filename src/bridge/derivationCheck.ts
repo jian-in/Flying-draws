@@ -151,26 +151,8 @@ function differentFamilies(a: Expression, b: Expression, constants: readonly str
   return false
 }
 
-/** 大家默认、常常不写出来的关系：概率里 p+q=1，三角形里 A+B+C=\pi */
-const CONVENTIONS: [letters: string[], apply: (values: Values) => Record<string, number>][] = [
-  [['p', 'q'], ({ p }) => ({ p: p / 8, q: 1 - p / 8 })],
-  [['A', 'B', 'C'], ({ A, B }) => ({ A: A / 6, B: B / 6, C: Math.PI - (A + B) / 6 })]
-]
-function holdsByConvention(a: Expression, b: Expression): boolean {
-  return CONVENTIONS.some(([letters, apply]) => {
-    if (!letters.every((name) => a.variables.has(name) || b.variables.has(name))) return false
-    const [first, second] = [a, b].map((e): Expression => {
-      const { value } = e
-      const under = (values: Values): Values => ({ ...values, ...apply(values) })
-      const all = new Set([...e.variables, ...letters])
-      return isGrid(value) ? { ...e, variables: all, value: { ...value, at: (values, base) => value.at(under(values), base) } } : { ...e, variables: all, value: (values, base) => value(under(values), base) }
-    })
-    return compare(first, second, true).kind === 'equal'
-  })
-}
-
-/** identical：依据已经说明是恒等变形，一边凭空少了字母也算错 */
-function compare(first: Expression, second: Expression, identical = false): Comparison {
+/** 随机取值代入两边来比 */
+function sample(first: Expression, second: Expression, identical: boolean): Comparison {
   if (sizeOf(first.value) !== sizeOf(second.value)) return UNKNOWN
   let [a, b] = [first, second]
   const primitives = [...a.antiderivatives, ...b.antiderivatives]
@@ -186,14 +168,14 @@ function compare(first: Expression, second: Expression, identical = false): Comp
   const integers = new Set([...a.integers, ...b.integers])
   const approximate = a.approximate || b.approximate
   const rounding = a.rounding + b.rounding
-  const sample = sampler(names, integers)
+  const pick = sampler(names, integers)
   // \log 没写底数时可能是 e 也可能是 10，两种读法都对不上才算不等
   const bases = a.logs || b.logs ? [Math.E, 10] : [Math.E]
   const cols = isGrid(a.value) ? a.value.cols : 1
   let witness: EqualityMismatch | undefined
   let [same, agreeing, weak, different] = [0, 0, 0, 0]
   const run = (trial: number, signed = false): void => {
-    const values = sample(trial, signed)
+    const values = pick(trial, signed)
     const verdicts: Verdict[] = []
     let found: EqualityMismatch | undefined
     for (const base of bases) {
@@ -232,7 +214,31 @@ function compare(first: Expression, second: Expression, identical = false): Comp
   if (different < needed || !witness) return UNKNOWN
   const constants = primitives.length || identical || first.given || second.given ? [] : names.filter((name) => /^C(?:_|$)/.test(name))
   if (constants.length && !differentFamilies(a, b, constants)) return UNKNOWN
-  return holdsByConvention(first, second) ? UNKNOWN : { kind: 'mismatch', witness }
+  return { kind: 'mismatch', witness }
+}
+
+/** 大家默认、常常不写出来的关系：概率里 p+q=1，三角形里 A+B+C=\pi */
+const CONVENTIONS: [letters: string[], apply: (values: Values) => Record<string, number>][] = [
+  [['p', 'q'], ({ p }) => ({ p: p / 8, q: 1 - p / 8 })],
+  [['A', 'B', 'C'], ({ A, B }) => ({ A: A / 6, B: B / 6, C: Math.PI - (A + B) / 6 })]
+]
+function holdsByConvention(a: Expression, b: Expression): boolean {
+  return CONVENTIONS.some(([letters, apply]) => {
+    if (!letters.every((name) => a.variables.has(name) || b.variables.has(name))) return false
+    const [first, second] = [a, b].map((e): Expression => {
+      const { value } = e
+      const under = (values: Values): Values => ({ ...values, ...apply(values) })
+      const part: Expression['value'] = isGrid(value) ? { ...value, at: (values, base) => value.at(under(values), base) } : (values, base) => value(under(values), base)
+      return { ...e, value: part, variables: new Set([...e.variables, ...letters]), abstract: false }
+    })
+    return sample(first, second, true).kind === 'equal'
+  })
+}
+
+/** identical：依据已经说明是恒等变形，一边凭空少了字母也算错 */
+function compare(a: Expression, b: Expression, identical = false): Comparison {
+  const result = sample(a, b, identical)
+  return result.kind === 'mismatch' && holdsByConvention(a, b) ? UNKNOWN : result
 }
 
 /** 初等变换前后的矩阵：行变换看行最简形，列变换看列最简形，没说清楚是哪种就只看秩 */
@@ -358,7 +364,7 @@ const covers = (letters: ReadonlySet<string>, names: ReadonlySet<string>): boole
  * 键和下标都是原始步骤的零基下标。
  */
 export function verifyDerivation(steps: readonly Step[]): { mismatches: Map<number, EqualityMismatch>; status: StepCheck[] } {
-  const lines = steps.map(({ latex }) => readLine(latex))
+  const lines = steps.map((step) => (typeof step?.latex === 'string' ? readLine(step.latex) : null))
   const mismatches = new Map<number, EqualityMismatch>()
   const status: StepCheck[] = steps.map(() => 'unchecked')
   const known: Known = { matrices: new Map(), functions: new Map() }
@@ -535,7 +541,14 @@ export function verifyDerivation(steps: readonly Step[]): { mismatches: Map<numb
 
   withBudget(MAX_EVALUATIONS, () => {
     for (const [index, step] of steps.entries()) {
-      const results = check(step, index)
+      let results: Comparison[] = []
+      try {
+        results = check(step, index)
+      } catch {
+        // 验算只是附带的，出了意外也不能挡住画图
+        main = start()
+        aside = previous = null
+      }
       const mismatch = results.find((r) => r.kind === 'mismatch')
       if (mismatch?.kind === 'mismatch') {
         mismatches.set(index, mismatch.witness)
