@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,7 +19,10 @@ const target = join(source, 'target', 'flyingdraws')
 const command = ['build', '--locked', '-p', 'fuxi-main', '--target-dir', target]
 if (!debug) command.push('--release')
 if (!args.includes('--online')) command.push('--offline')
-const built = spawnSync('cargo', command, { cwd: source, stdio: 'inherit', windowsHide: true })
+// 编译器会把源码和依赖的本机路径写进程序（报错时标位置用）。换成中性的名字，发布出去不带用户名和目录；后面的优先
+const remap = [[homedir(), 'home'], [process.env.CARGO_HOME || join(homedir(), '.cargo'), 'cargo'], [source, 'fuxi']]
+const rustflags = [...(process.env.RUSTFLAGS?.split(/\s+/).filter(Boolean) ?? []), ...remap.map(([from, to]) => `--remap-path-prefix=${from}=${to}`)]
+const built = spawnSync('cargo', command, { cwd: source, stdio: 'inherit', windowsHide: true, env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: rustflags.join('\x1f') } })
 if (built.error) throw built.error
 if (built.status !== 0) process.exit(built.status ?? 1)
 const filename = process.platform === 'win32' ? 'fuxi.exe' : 'fuxi'

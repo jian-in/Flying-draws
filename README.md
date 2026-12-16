@@ -12,7 +12,7 @@ Flying draws 是一个本地桌面画布，基于 Electron 和 Excalidraw，中�
 - **自带 Agent**：点标题栏的「内置 Agent」，用随包的 Fuxi 内核直接改你的项目。截图、批注、每一版的结果和改动记录都留在画布上，做第二轮、第三轮时不用把背景再讲一遍。
 - **给别的 Agent 当画布**：通过 MCP 接入 Claude Code、Codex、Cursor、Antigravity 等客户端。Agent 能读懂你画的框、线和圈，也能把它的想法先画成提议，等你确认。
 
-目前是早期版本，只在 Windows x64 上测过。
+目前只支持 Windows x64，macOS 和 Linux 没有测过。
 
 ## 学习模式和编程模式
 
