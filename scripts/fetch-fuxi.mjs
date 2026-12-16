@@ -12,11 +12,11 @@ import { gunzipSync } from 'node:zlib'
 const execFileAsync = promisify(execFile)
 
 const REPO = 'jian-in/Flying-draws'
-const RELEASE_TAG = 'fuxi-kernel-0.5.0'
+const RELEASE_TAG = 'fuxi-kernel-0.5.1'
 const ASSET_NAME = 'fuxi-win32-x64.exe.gz'
 const DEFAULT_URL = `https://github.com/${REPO}/releases/download/${RELEASE_TAG}/${ASSET_NAME}`
-const SOURCE_COMMIT = '5322cf30de13ef7d8e787c3c5e15bd36daba13d2'
-const DEFAULT_EXE_SHA256 = '2aec0d2412795263893ce8768095baceaee4c2d457d57b713a726b85ec6b0cc4'
+const SOURCE_COMMIT = '6731c41af453cc3ada972233e1d6516178e4268b'
+const DEFAULT_EXE_SHA256 = 'bff6b57a8fd13e9405a82e410f04fa2448312f36ef371c54f92bd10fb26e8826'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const rawArgs = process.argv.slice(2)
