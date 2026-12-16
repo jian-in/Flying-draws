@@ -127,9 +127,17 @@ export function elementAt(at: string, elements: readonly PageElement[]): PageEle
   if (!key) return null
   const number = /^E(\d+)$/i.exec(key)
   if (number) return elements[Number(number[1]) - 1] ?? null
-  const point = /^(\d+)\s*[,，]\s*(\d+)$/.exec(key)
-  if (point) return elementsIn(elements, { x: Number(point[1]), y: Number(point[2]), w: 0, h: 0 })[0] ?? null
   const smallest = (list: readonly PageElement[]) => [...list].sort((a, b) => a.w * a.h - b.w * b.h)[0] ?? null
+  const point = /^(\d+)\s*[,，]\s*(\d+)$/.exec(key)
+  if (point) {
+    const [x, y] = [Number(point[1]), Number(point[2])]
+    const hit = elementsIn(elements, { x, y, w: 0, h: 0 })[0] ?? null
+    // 看图估的坐标常差几个像素：只点中了大片的底时，认旁边最近的那个小的
+    const whole = Math.max(0, ...elements.map((el) => el.w * el.h))
+    if (hit && hit.w * hit.h < whole * 0.08) return hit
+    const near = elements.filter((el) => Math.hypot(Math.max(el.x - x, 0, x - el.x - el.w), Math.max(el.y - y, 0, y - el.y - el.h)) <= 24)
+    return smallest(near) ?? hit
+  }
   return smallest(elements.filter((el) => el.text === key)) ?? smallest(elements.filter((el) => el.text?.includes(key)))
     ?? elements.find((el) => el.root && el.component === key) ?? null
 }
@@ -142,6 +150,9 @@ export function pickedGoal(count: number): string {
     '改完画布会重拍一张，把这几条再量一遍。结果里逐条说怎么改的、动了哪个文件；哪条你觉得不该这样改，说理由，别硬改。'
   ].join('\n')
 }
+
+/** 意见列在窄窄的侧栏里，长了没人看 */
+export const BRIEF = 'title 不超过 18 个字，why 和 fix 各一句话、不超过 45 个字。'
 
 /** 列给代理挑的元素：带 E 编号。太多时先留组件外层、能点的和有字的 */
 function listed(elements: readonly PageElement[]): string[] {
@@ -160,7 +171,7 @@ export function reviewGoal(imageId: string, size: { w: number; h: number }, mark
     measured.length ? `这些本机已经量出来了，不用再说：\n${measured.map((o) => `- ${o.title}`).join('\n')}` : '对比度、字号、点击区域本机已经量过，没有问题，不用再说。',
     ...(said.length ? [`这些已经有人提过了，别重复：\n${said.map((o) => `- ${o.title}`).join('\n')}`] : []),
     '你只说量不出来的：主次分不分得清、一眼先看到什么、对齐和间距、该放一起的有没有放一起、用词清不清楚、同类东西样子一不一致、有没有少了该有的状态。',
-    '挑最影响使用的，最多 3 条；没那么多就少说，别凑数。每条落到一个具体元素，说清楚为什么碍事、具体怎么改。不写「更现代」「更美观」这种空话。',
+    `挑最影响使用的，最多 3 条；没那么多就少说，别凑数。每条落到一个具体元素，说清楚为什么碍事、具体怎么改。${BRIEF}不写「更现代」「更美观」这种空话。`,
     '只看不改：不改代码，不动画布上别的东西。',
     `用 canvas_draw 的 review_page 一次交上，image 填 ${JSON.stringify(imageId)}（稳定 ID，不用先读画布），每条的 at 填下面的 E 编号，title、why、fix 都用中文。交完用一句话收尾，不用重复内容。`,
     '页面上的元素（编号、标签、文字、组件、位置、大小、字号）：',

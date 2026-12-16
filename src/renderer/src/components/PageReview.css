@@ -1,5 +1,6 @@
-/* 左侧面板里的意见列表：按钮和提示沿用题册、项目面板那一套 */
-.fd-review { flex: 0 1 auto; min-height: 170px; overflow-y: auto; gap: 6px; padding-bottom: 0; }
+/* 左侧面板里的意见列表：按钮和提示沿用题册、项目面板那一套。条目多了自己滚，不把面板撑出窗口，也给下面的目录留一点地方 */
+.fd-proj .fd-review { flex: 0 1 auto; min-height: 170px; overflow-y: auto; gap: 6px; padding-bottom: 0; }
+.fd-review ~ .fd-proj-files { min-height: 120px; }
 .fd-review h3 { display: flex; gap: 6px; min-width: 0; }
 .fd-review h3 span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .fd-review ul { margin: 0; padding: 0; list-style: none; }
@@ -14,7 +15,7 @@
 .fd-review-body { flex: 1; min-width: 0; }
 .fd-review-list label { display: block; cursor: pointer; overflow-wrap: anywhere; }
 .fd-review-list b { display: block; font-size: 12.5px; font-weight: 650; line-height: 1.5; }
-.fd-review-list label span { display: block; font-size: 11.5px; line-height: 1.55; }
+.fd-review-list label span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: 11.5px; line-height: 1.55; }
 .fd-review-list .fd-review-why { color: var(--fd-muted); }
 
 .fd-review-foot { display: flex; align-items: center; gap: 6px; min-height: 18px; color: var(--fd-muted); font-size: 11px; }

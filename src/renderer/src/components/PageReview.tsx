@@ -68,7 +68,7 @@ export function PageReview({ api, shot, busy, onFix, onAsk, onReshoot }: {
                 >{n}</button>
               </div>
               <div className="fd-review-body">
-                <label htmlFor={`${ids}${n}`}>
+                <label htmlFor={`${ids}${n}`} title={`${o.title}\n${o.why}\n${o.fix}`}>
                   <b>{o.title}</b>
                   <span className="fd-review-why">{o.why}</span>
                   <span>{o.fix}</span>

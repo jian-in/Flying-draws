@@ -1220,8 +1220,8 @@ const reviewOp = z.object({
       z.object({
         at: z.string().trim().max(80).optional().describe('The element: its visible text, component name, "x,y" in image pixels, or an E number if the task lists them. Omit for the whole page.'),
         title: z.string().trim().min(1).max(60).describe('The problem in a few words.'),
-        why: z.string().trim().min(1).max(200).describe('Why it gets in the way.'),
-        fix: z.string().trim().min(1).max(200).describe('The concrete change to make.')
+        why: z.string().trim().min(1).max(200).describe('Why it gets in the way, one short sentence.'),
+        fix: z.string().trim().min(1).max(200).describe('The concrete change to make, one short sentence.')
       })
     )
     .min(1)

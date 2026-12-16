@@ -49,8 +49,8 @@ test('看不清的按钮：说出颜色和数字，给出刚好够用的底色',
   const pixels = paint(900, 500, '#f4f5f7', [{ x: 730, y: 43, w: 76, h: 31, color: '#b9c7e8' }])
   const { opinions: [one, ...rest], elements } = measure([item(730, 43, 76, 31, { tag: 'button.add', text: '新建任务', component: 'App', source: 'src/App.jsx:18', look: { ...ink('#ffffff', 13), tap: { w: 76, h: 31 } } })], pixels)
   assert.equal(rest.length, 0)
-  assert.deepEqual([one.id, one.title, one.why], ['contrast|#ffffff|#b9c7e8', '「新建任务」按钮看不清', '白字配浅蓝底，对比度 1.6，至少要 4.5，字也只有 13px'])
-  const suggested = /把底色调到 (#[0-9a-f]{6})，字放大到 14px 以上/.exec(one.fix)![1]
+  assert.deepEqual([one.id, one.title, one.why], ['contrast|#ffffff|#b9c7e8', '「新建任务」按钮看不清', '白字配浅蓝底，对比度 1.6，至少要 4.5'])
+  const suggested = /^把底色调到 (#[0-9a-f]{6})$/.exec(one.fix)![1]
   const reached = contrastOf(rgb(suggested), [255, 255, 255])
   assert.ok(reached >= 4.5 && reached < 5.2, `给的颜色刚好够用：${reached}`)
   assert.equal(colorName(rgb(suggested)), '蓝', `还是蓝的，没有压成灰：${suggested}`)
@@ -105,6 +105,13 @@ test('一行小字装在大容器里：只框那行字；按钮照样框整个',
     item(20, 200, 76, 31, { tag: 'button', text: '提交', look: { ...ink('#c9cdd4'), line: { x: 32, y: 207, w: 52, h: 18 } } })
   ], paint(900, 500, '#ffffff'))
   assert.deepEqual(opinions.map((o) => o.boxes[0]).sort((a, b) => a.y - b.y), [{ x: 10, y: 70, w: 80, h: 16 }, { x: 20, y: 200, w: 76, h: 31 }])
+})
+
+test('字号只在真的太小时才提：12px 的辅助小字改颜色就够，不劝人放大', () => {
+  const faint = (size: number) => measure([item(20, 20, 120, 20, { text: '比昨天多 3 道', look: ink('#b4bbc7', size) })], paint(900, 500, '#ffffff')).opinions[0]
+  assert.match(faint(12).fix, /^把字色调到 #[0-9a-f]{6}$/)
+  assert.match(faint(10).why, /字也只有 10px$/)
+  assert.match(faint(10).fix, /，字放大到 12px 以上$/)
 })
 
 test('手机宽度按手指的大小量；页面被撑宽时指出是谁', () => {
@@ -176,10 +183,11 @@ test('代理再补一次：说过的同一条换成新的，打过的勾留着',
   ])
 })
 
-test('代理说的「哪个元素」：编号、文字、组件名、坐标都认', () => {
+test('代理说的「哪个元素」：编号、文字、组件名、坐标都认，坐标差几个像素的认旁边那个', () => {
   const at = (text: string) => elementAt(text, MARK.elements)?.tag
   assert.deepEqual(['E2', '「新建任务」', '完成', '新建', 'TaskCard', '750, 60'].map(at), ['button.add', 'button.add', 'button.done', 'button.add', 'article.card', 'button.add'])
   assert.deepEqual(['E99', '不存在', '', '5000,5000'].map(at), [undefined, undefined, undefined, undefined])
+  assert.deepEqual(['712,60', '750,85', '400,450'].map(at), ['button.add', 'button.add', 'main'], '点偏一点认旁边的按钮，四周什么都没有才算整块')
 })
 
 test('交给代理的话：只照打勾的改；补意见时不重复量过的', () => {

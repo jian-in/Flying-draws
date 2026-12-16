@@ -191,8 +191,9 @@ export const COLLECT_SCRIPT = String.raw`(() => {
     if (disabled(el)) look.off = true
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag) && !/^(hidden|submit|button|reset|image|checkbox|radio|range|color|file)$/.test(type) && !(el.labels && el.labels.length)
       && !['aria-label', 'aria-labelledby', 'placeholder', 'title'].some(name => (el.getAttribute(name) || '').trim())
-      // 旁边写着字的也算有说明，哪怕没和它绑在一起；外层是一大片内容的不算旁边
-      && ![el.parentElement, el.parentElement && el.parentElement.parentElement].some(box => { const words = box ? (box.innerText || '').trim().length : 0; return words && words < 80 })) look.bare = true
+      // 旁边写着字的也算有说明，哪怕没和它绑在一起；标题、按钮和链接不是在说明它
+      && ![el.previousElementSibling, el.nextElementSibling, el.parentElement && el.parentElement.previousElementSibling].some(near => near && !/^(H[1-6]|BUTTON|A|SCRIPT|STYLE)$/.test(near.tagName) && clean(near.innerText))
+      && ![...(el.parentElement ? el.parentElement.childNodes : [])].some(node => node.nodeType === 3 && node.data.trim())) look.bare = true
     if (tag === 'IMG' && el.complete && !el.naturalWidth && el.getAttribute('src')) look.broken = true
     return look
   }
@@ -211,8 +212,14 @@ export const COLLECT_SCRIPT = String.raw`(() => {
         if (near && near.root === undefined) near.root = near.component !== (parent && parent.places[0] && parent.places[0].component)
         const text = textOf(el)
         const same = parent && Math.abs(b.x - parent.x) <= 2 && Math.abs(b.y - parent.y) <= 2 && Math.abs(b.w - parent.w) <= 2 && Math.abs(b.h - parent.h) <= 2
-        // 只起包裹作用、和外层一样大的不记
-        if (!same || text || (near && near.root)) out.push(rec = { ...b, tag: el.tagName.toLowerCase() + selector(el), text, places, look: lookOf(el, cs, r, alpha) })
+        // 只起包裹作用、和外层一样大的不记；外层只是给输入框、按钮这些套了个壳的，记里面的，不记壳
+        const control = /^(INPUT|SELECT|TEXTAREA|BUTTON|A|IMG)$/.test(el.tagName)
+        if (!same || text || control || (near && near.root)) {
+          rec = { ...b, tag: el.tagName.toLowerCase() + selector(el), text, places, look: lookOf(el, cs, r, alpha) }
+          const shell = same && control && !parent.text && !(parent.places[0] && parent.places[0].root) ? out.indexOf(parent) : -1
+          if (shell < 0) out.push(rec)
+          else out[shell] = rec
+        }
         // 外层没超、自己先超出去的，就是它撑宽了页面
         if (over && !outside && (!widest || r.right > widest.right)) widest = { right: r.right, index: out.indexOf(rec) }
       }

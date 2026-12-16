@@ -21,6 +21,7 @@
   .sliced { height: 37px; } .short { height: 48px; }
   .wide-grip { position: relative; } .wide-grip::after { content: ""; position: absolute; inset: -10px; }
   .is-disabled { color: #ccc; }
+  .shell { width: fit-content; } .bare { display: block; }
 </style>
 </head>
 <body>
@@ -32,7 +33,7 @@
   <div class="clip cut">这一行字比框宽，后半截看不到了</div>
   <div class="sliced">框的高度写死了，第二行字被拦腰切成两半</div>
   <button class="close">关</button>
-  <input class="bare">
+  <header><h3>标题不是说明</h3><div class="shell"><input class="bare"></div><button>按钮也不是</button></header>
   <img class="lost" src="not-here.png" width="40" height="30">
   <div class="banner">比屏幕还宽的横幅</div>
 

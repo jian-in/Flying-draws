@@ -9,6 +9,7 @@ import {
   type ImageRegionAnnotation
 } from '../shared/agent.ts'
 import { GRADE_GOAL_LEAD } from '../shared/handwriting.ts'
+import { BRIEF } from '../shared/pageReview.ts'
 import type { BoardMode } from '../shared/codeMode.ts'
 
 export const ALLOWED_LIMIT = 50
@@ -119,8 +120,8 @@ export function canvasPrompt(
   const visual = pageImage?.meta?.page
     ? [
         `这是在页面截图上${annotated.length ? '圈出' : '打勾选定'}的视觉改动，截图是画布从 ${pageImage.meta.url} 拍的。${annotated.length ? '标注后面写着圈住的元素' : '「用户打了勾要改」后面写着是哪个元素'}和它在源码里的位置，先去那里看；行号来自开发服务器，可能差一两行。` +
-          '改完不用你起开发服务器或截图：画布会照原样重拍一张放在旁边，由用户对照。结果里说明改了哪些文件、为什么这样改，不要宣称视觉效果已经通过。',
-        `用户没提到、但你看到明显影响使用的地方，不要直接动手改：挑一两条用 canvas_draw 的 review_page 钉到这张截图上（image 填 ${JSON.stringify(pageImage.ref)}），由用户打勾决定改不改。对比度、字号、点击区域画布已经量过，不用提；没有值得说的就不提。`
+          '改完不用你起开发服务器、构建或截图：画布会照原样重拍一张放在旁边，由用户对照。结果里说明改了哪些文件、为什么这样改，不要宣称视觉效果已经通过。',
+        `用户没提到、但你看到明显影响使用的地方，不要直接动手改：挑一两条用 canvas_draw 的 review_page 钉到这张截图上（image 填 ${JSON.stringify(pageImage.ref)}），由用户打勾决定改不改。${BRIEF}对比度、字号、点击区域画布已经量过，不用提；没有值得说的就不提。`
       ]
     : annotated.length
     ? [

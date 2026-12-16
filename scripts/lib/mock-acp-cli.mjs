@@ -431,12 +431,12 @@ function runMockServer() {
           }
         }
 
-        // 「照打勾的改」：照每条意见给的颜色和字号改示例项目（test/fixtures/code-demo）的样式
+        // 「照打勾的改」：照每条意见给的颜色改示例项目（test/fixtures/code-demo）的样式
         if (/^照用户打了勾的 \d+ 条意见改这个页面/.test(text) && sessionCwd) {
           const target = join(sessionCwd, 'src', 'app.css')
           let css = readFileSync(target, 'utf8')
           for (const [, part, color] of text.matchAll(/用户打了勾要改：.*把(底|字)色调到 (#[0-9a-f]{6})/g)) {
-            css = part === '底' ? css.replace(/(\.add \{ background: )#\w+/, `$1${color}`).replace(/(\.add \{.*font-size: )13px/, '$114px') : css.replace(/(\.card p \{ margin: 0; color: )#\w+/, `$1${color}`)
+            css = part === '底' ? css.replace(/(\.add \{ background: )#\w+/, `$1${color}`) : css.replace(/(\.card p \{ margin: 0; color: )#\w+/, `$1${color}`)
           }
           writeFileSync(target, css, 'utf8')
           send({

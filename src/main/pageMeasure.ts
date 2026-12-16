@@ -128,12 +128,13 @@ function contrastProblem(look: Look, el: PageElement, ground: Rgb): Found | null
   const pale = luminance(ink) > 0.75
   const inkFix = pale ? null : adjusted(ink, ground, need)
   const groundFix = inkFix ? null : adjusted(ground, ink, need)
-  const tiny = size < 14 ? `，字也只有 ${oneDigit(size)}px` : ''
+  // 12、13 的辅助小字颜色够了就看得清，不劝人放大，免得和正文分不出主次
+  const tiny = size < 12
   return {
     kind: 'contrast', el, cause: `${hex(ink)}|${hex(ground)}`, score: WEIGHT.contrast + (need / ratio) * 12 + (look.tap ? 12 : 0),
     title: (who) => `${who}${ratio < 3 ? '看不清' : '偏淡，看着费劲'}`,
-    why: `${colorName(ink)}字配${colorName(ground)}底，对比度 ${oneDigit(ratio)}，至少要 ${need}${tiny}`,
-    fix: `${inkFix ? `把字色调到 ${hex(inkFix)}` : groundFix ? `把底色调到 ${hex(groundFix)}` : '字和底换成差别大的两种颜色'}${size < 14 ? '，字放大到 14px 以上' : ''}`
+    why: `${colorName(ink)}字配${colorName(ground)}底，对比度 ${oneDigit(ratio)}，至少要 ${need}${tiny ? `，字也只有 ${oneDigit(size)}px` : ''}`,
+    fix: `${inkFix ? `把字色调到 ${hex(inkFix)}` : groundFix ? `把底色调到 ${hex(groundFix)}` : '字和底换成差别大的两种颜色'}${tiny ? '，字放大到 12px 以上' : ''}`
   }
 }
 
