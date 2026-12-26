@@ -1,16 +1,41 @@
-# Flying draws
+<p align="center"><img src="resources/icon/icon.svg" width="88" alt=""></p>
 
-在画布上圈出要改的地方，让 Agent 去改代码，改完的结果回到同一张画布上，你接着圈下一处。
+<h1 align="center">Flying draws</h1>
 
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.19-339933.svg)](package.json)
+<p align="center">
+  <b>话说不清，就画出来。</b><br>
+  在画布上圈出要改的地方，让 Agent 去改代码，改完的结果回到同一张画布上，你接着圈下一处。
+</p>
 
-![Flying draws：画布上是 Agent 画出的提议，等你确认；右边是内置 Agent 面板](docs/assets/hero.png)
+<p align="center">简体中文 · <a href="README.en.md">English</a></p>
+
+<p align="center">
+  <a href="https://github.com/jian-in/Flying-draws/releases/latest"><b>下载 Windows 版</b></a> ·
+  <a href="https://github.com/jian-in/Flying-draws/releases/download/v1.0.1/flying-draws-film.mp4">看完整短片</a> ·
+  <a href="#从源码运行">从源码运行</a> ·
+  <a href="#接入外部-agent">接入 Claude Code、Codex、Cursor</a>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/Node.js-%3E%3D20.19-339933.svg" alt="Node.js"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/jian-in/Flying-draws/releases/download/v1.0.1/flying-draws-film.mp4"><img src="docs/assets/film-teaser.webp" width="100%" alt="短片片段：画布上画出的纸飞机飞了起来；圈住一个灰按钮，页面翻过来改好代码；几个 Agent 一起画出一家汽水店；几千架纸飞机排成「画出来，就会飞」"></a><br>
+  <sub>短片片段，点图看完整版（70 秒，有声音）。这是动画，不是录屏。</sub>
+</p>
+
+**下面这张是真实结果。** 同一个小页面，勾了 5 条意见，内置 Agent 改了两轮：按钮上的字，对比度从 2.1 提到 5.4；辅助小字从 1.9 提到 6.2，都是改完在本机重新量的（网页无障碍标准要求 4.5 以上）。连同补意见那一轮，一共不到一分半钟，按高峰价估算约 0.26 元（`deepseek-flash`）。
+
+![同一个错题本页面：改之前按钮和小字发白、两列宽窄不一；改完之后文字清楚、每张卡片只有一个主按钮、两列等宽。下排是同一张卡片的放大对照](docs/assets/code-mode-before-after.png)
 
 Flying draws 是一个本地桌面画布，基于 Electron 和 Excalidraw，中文手写字体随包带着，断网也能画。它有两种用法：
 
 - **自带 Agent**：点标题栏的「内置 Agent」，用随包的 Fuxi 内核直接改你的项目。截图、批注、每一版的结果和改动记录都留在画布上，做第二轮、第三轮时不用把背景再讲一遍。
 - **给别的 Agent 当画布**：通过 MCP 接入 Claude Code、Codex、Cursor、Antigravity 等客户端。Agent 能读懂你画的框、线和圈，也能把它的想法先画成提议，等你确认。
+
+![Flying draws：画布上是 Agent 画出的提议，等你确认；右边是内置 Agent 面板](docs/assets/hero.png)
 
 目前只支持 Windows x64，macOS 和 Linux 没有测过。
 
@@ -29,9 +54,7 @@ Flying draws 是一个本地桌面画布，基于 Electron 和 Excalidraw，中�
 
 ![编程模式：截图上钉着编号，左边列出量出来的问题和改法，圈住的按钮标出它写在 App.jsx 第 18 行](docs/assets/code-mode.png)
 
-下面是一个示例小页面的改前改后。勾了 5 条意见：3 条是本机量出来的（按钮和辅助文字看不清、删除按钮太小），2 条是 Agent 看图提的（三个按钮分不出主次、两列不一样宽）。内置 Agent 用 `deepseek-flash`，补意见一轮、改两轮，一共不到一分半钟，按高峰价估算约 0.26 元。
-
-![同一个错题本页面：改之前按钮和小字发白、两列宽窄不一；改完之后文字清楚、每张卡片只有一个主按钮、两列等宽](docs/assets/code-mode-before-after.png)
+开头那张对比图就是这样改出来的。勾的 5 条意见里，3 条是本机量出来的（按钮和辅助文字看不清、删除按钮太小），2 条是 Agent 看图提的（三个按钮分不出主次、两列不一样宽）。内置 Agent 用 `deepseek-flash`，补意见一轮、改两轮。
 
 对比度按 WCAG 的算法，底色取截图上的真实像素。压在图片和渐变上、看不准底色的不判断，停用的控件、代码块、省略号和有意收起来的文字也不算问题：宁可少说，不说错。
 
